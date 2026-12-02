@@ -127,7 +127,7 @@ close with `Escape`, and restore focus to their opener.
 **White** or **Night** and set density under **Appearance**. A rejected move
 returns the card to its original stage and shows the server's reason.
 
-## CLI
+##  CLI
 
 ```bash
 kanban roles list                                 # show role assignments
