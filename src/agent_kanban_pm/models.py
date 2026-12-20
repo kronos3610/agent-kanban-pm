@@ -2,6 +2,7 @@ import enum
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     Column,
     DateTime,
@@ -300,6 +301,7 @@ class AgentSession(Base):
     command = Column(Text, nullable=True)
     model = Column(String(255), nullable=True)
     resolved_model = Column(String(255), nullable=True)
+    observed_models = Column(JSON, nullable=True)
     mode = Column(String(50), nullable=True)
     started_at = Column(DateTime, default=lambda: datetime.now(UTC))
     ended_at = Column(DateTime, nullable=True)

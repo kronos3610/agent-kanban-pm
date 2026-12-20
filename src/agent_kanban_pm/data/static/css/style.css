@@ -1417,3 +1417,22 @@ a:hover {
     padding-top: .45rem;
 }
 .usage-token-total dd { font-size: .9rem; }
+
+.usage-models {
+    margin-top: .7rem;
+    color: var(--text-secondary);
+    font-size: .75rem;
+}
+.usage-models > div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: .25rem .45rem;
+    margin-top: .3rem;
+}
+.usage-models code {
+    font-size: .76rem;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    color: var(--text-primary);
+}

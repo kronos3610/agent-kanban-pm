@@ -1293,6 +1293,8 @@ class AssignmentLauncher:
             env["KANBAN_AGENT_NAME"] = agent.name
             env["KANBAN_AGENT_ROLE"] = session.assigned_role or "worker"
             env["KANBAN_SESSION_ID"] = str(session.id)
+            env["KANBAN_AGENT_ID"] = str(session.agent_id)
+            env["KANBAN_USAGE_URL"] = f"{self.api_base.rstrip('/')}/agents/sessions/{session.id}/usage"
             env["KANBAN_RUN_TOKEN"] = session.run_token
             env["KANBAN_API_BASE"] = self.api_base
             name = spec["runner_name"]

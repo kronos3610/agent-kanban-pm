@@ -294,15 +294,58 @@ and account quota to `POST /agents/quota`; repeat reports update the same
 ledger row instead of double-counting it. Usage and quota endpoints never
 store prompts or response content.
 
+Dashboard and workbench cards list **Observed** model IDs from session
+telemetry, including switches during a run. **CLI default** comes from readable
+local CLI settings at refresh time. **Configured** and **Requested** reflect
+role choices and session requests. These settings never substitute for an
+observed model when calculating cost. A CLI that reports no model and has no
+readable preference shows “Model unreported”.
+
 Collectors check running sessions about every 30 seconds, retry shortly after
 exit and scan up to 30 missed sessions on startup. The dashboard shows coverage.
 New managed Codex jobs carry a public correlation ID in the prompt. Claude jobs
 use a session UUID. Workspace and time matches are approximate. Ambiguous matches
 stay unavailable. A repeated external ID is updated in place. When multiple
-sources describe a session, exact attribution takes priority, followed by reports,
-local databases, transcripts and terminal summaries. Reports should use cumulative
-input including cache and output including reasoning. Use one stable external ID
+sources describe a session, explicit token reports take precedence. Among local
+observations, exact attribution wins, followed by database, transcript and
+terminal sources. Include cache tokens in input and reasoning tokens in output. Use one stable external ID
 per component or the default `session` for an overall total.
+
+#### Telemetry API
+
+Use the existing Kanban instance authentication. Managed tasks receive
+`KANBAN_USAGE_URL`, `KANBAN_AGENT_ID`, `KANBAN_SESSION_ID` and `KANBAN_API_BASE`.
+Set `X-Entity-ID` to the agent ID when reporting. The run token is separate
+from API authentication. Never include prompts, commands or credentials in a report.
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /agents/{agent_id}/models` | Observed, requested, role-configured, CLI default and adapter-declared models |
+| `GET /agents/{agent_id}/capabilities` | Roles, modes, capabilities, model selection and available telemetry |
+| `POST /agents/sessions/{session_id}/usage` | Cumulative snapshot or one immutable usage event |
+| `GET /agents/usage` | Current totals, coverage, model IDs, quota and costs |
+| `GET /agents/usage/stream` | Server-sent `usage` events containing complete snapshots |
+| `POST /agents/quota`, `GET /agents/quota` | Account quota observations and latest windows |
+| `GET /pricing` | Dated standard USD rates per million tokens, including applicable context tiers |
+
+Usage totals and the stream accept `agent_id`, `project_id` and `task_id` filters.
+Model discovery accepts project and task filters. Each new stream starts with a
+snapshot. Replace the previous snapshot on receipt. Dashboard and project
+WebSockets signal `agent_usage_updated` after a write commits. Clients refetch
+the ledger on that signal, on reconnect and periodically for reconciliation.
+
+For a CLI hook that reports one provider request at a time, send a JSON body
+like this to `KANBAN_USAGE_URL` using the provider request ID as `event_id`.
+
+```json
+{"mode":"delta","event_id":"turn-42","model":"gpt-5.4","input_tokens":120,"cache_read_tokens":30,"output_tokens":25,"reasoning_tokens":5}
+```
+
+The example contributes 145 tokens. Replaying it returns the original row with
+`changed: false`. Reusing that ID with different data returns HTTP 409.
+For cumulative snapshots omit `mode` and `event_id`. Cumulative token counts
+cannot decrease. Choose one reporting mode per session. Include `cost_usd`
+when available. The server estimates supported model costs otherwise.
 
 | CLI | Local telemetry |
 |---|---|
