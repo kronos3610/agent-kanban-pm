@@ -41,7 +41,6 @@ from agent_kanban_pm.models import (
     AgentSession,
     AgentSessionStatus,
     AgentStatusType,
-    ApprovalType,
     LeaseStatus,
     Stage,
     Task,
@@ -61,10 +60,7 @@ from agent_kanban_pm.runtime.process_launcher import (
     session_state,
 )
 from agent_kanban_pm.runtime.prompt_patterns import (
-    approval_label,
-    approval_message,
     detect_prompt,
-    prompt_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -76,7 +72,6 @@ _pane_cursor: dict[int, str] = {}
 # Per-session pending approval id, so we don't re-file the same prompt.
 _pending_approvals: dict[int, int] = {}
 _last_prompt: dict[int, str] = {}
-_delivered_approvals: dict[int, int] = {}
 _checkpoint_cursor: dict[int, str] = {}
 
 
@@ -85,7 +80,6 @@ def reset_streamer():
     _pane_cursor.clear()
     _pending_approvals.clear()
     _last_prompt.clear()
-    _delivered_approvals.clear()
     _checkpoint_cursor.clear()
 
 
@@ -673,26 +667,6 @@ async def _finalize_failed_session(session: AgentSession, pane: str, exit_code: 
     return True
 
 
-async def _resolve_session_id_for_approval(approval_id: int) -> str | None:
-    async with async_session_maker() as db:
-        result = await db.execute(select(AgentApproval).filter(AgentApproval.id == approval_id))
-        approval = result.scalar_one_or_none()
-        if not approval or approval.status == AgentApprovalStatus.PENDING:
-            return None
-        return approval.status.value, approval.response_message or ""
-
-
-async def _get_latest_session_approval(session_id: int) -> AgentApproval | None:
-    async with async_session_maker() as db:
-        result = await db.execute(
-            select(AgentApproval)
-            .filter(AgentApproval.session_id == session_id)
-            .order_by(desc(AgentApproval.requested_at))
-            .limit(1)
-        )
-        return result.scalar_one_or_none()
-
-
 async def gc_leak_worktrees() -> None:
     """Prune only worktrees never referenced by a session, and only if clean."""
     try:
@@ -760,11 +734,10 @@ def _clear_session_state(session_id: int) -> None:
     _pane_cursor.pop(session_id, None)
     _pending_approvals.pop(session_id, None)
     _last_prompt.pop(session_id, None)
-    _delivered_approvals.pop(session_id, None)
     _checkpoint_cursor.pop(session_id, None)
 
 
-async def _stream_one_session(session: AgentSession, agent_name: str) -> None:  # noqa: PLR0911
+async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
     from agent_kanban_pm.runtime.task_runner import launch_spec, receipt_state, runner_name
 
     if session.launch_spec_json:
@@ -920,110 +893,53 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:  
     if pane:
         _pane_cursor[session.id] = pane[-400:]
 
-    # --- Approval queue capture (per-task tmux) -----------------------------
+    if not pane.strip():
+        return  # Empty captures can be transport errors, never acknowledgements.
     detection = detect_prompt(pane)
-    if not detection:
-        _last_prompt.pop(session.id, None)
-        return
-    prompt_line, approval_type, yes_reply, no_reply = detection
-    identity = prompt_identity(prompt_line)
-    continuous_prompt = _last_prompt.get(session.id) == identity
-    _last_prompt[session.id] = identity
-
-    latest_approval = await _get_latest_session_approval(session.id)
-    pending_id = _pending_approvals.get(session.id)
-    same_prompt = bool(latest_approval and prompt_identity(latest_approval.command or "") == identity)
-    if same_prompt and latest_approval.status == AgentApprovalStatus.PENDING:
-        _pending_approvals[session.id] = latest_approval.id
-        return
-    if same_prompt and latest_approval.status != AgentApprovalStatus.PENDING:
-        if _delivered_approvals.get(session.id) == latest_approval.id and continuous_prompt:
-            return  # Do not replay the same resolved decision every poll.
-        if pending_id == latest_approval.id:
-            resolved = await _resolve_session_id_for_approval(pending_id)
-            if resolved is not None:
-                decision, response_message = resolved
-                # An approval note is for the audit trail, not a keystroke in a
-                # menu. Menu replies are fixed so the requested choice is honored.
-                menu_reply = yes_reply.startswith("keys:") or no_reply.startswith("keys:")
-                if decision == "approved":
-                    reply = yes_reply if menu_reply else response_message.strip() or yes_reply
-                elif decision == "rejected":
-                    reply = no_reply if menu_reply else response_message.strip() or no_reply
-                else:
-                    reply = no_reply
-                await asyncio.to_thread(send_prompt_reply, tmux_session, reply)
-                _delivered_approvals[session.id] = pending_id
-                _pending_approvals.pop(session.id, None)
-            return
-        # A previous approval was already consumed, or the process restarted
-        # after resolution. Require a fresh decision instead of reusing it.
-
-    if approval_type == "system":
+    line, kind = detection[:2] if detection else (None, None)
+    auto = False
+    if kind == "system":
         from agent_kanban_pm.runtime.preferences import AUTONOMY_AUTO, load_preferences
 
         prefs = load_preferences()
-        autonomy = prefs.autonomy_for_role(session.assigned_role) if prefs else None
-        if autonomy == AUTONOMY_AUTO:
-            await asyncio.to_thread(send_prompt_reply, tmux_session, yes_reply)
-            _last_prompt.pop(session.id, None)
-            logger.info("Auto-accepted system disclaimer for session #%s (role=%s)", session.id, session.assigned_role)
-            return
+        auto = bool(prefs and prefs.autonomy_for_role(session.assigned_role) == AUTONOMY_AUTO)
+    from agent_kanban_pm.runtime.prompt_patterns import deliver_if_current
+    from agent_kanban_pm.services.prompt_delivery import observe_prompt, record_delivery
 
-    try:
-        resolved_approval_type = ApprovalType(approval_type)
-    except ValueError:
-        resolved_approval_type = ApprovalType.OTHER
-
+    slot = f"task:{session.id}"
+    previous = _pending_approvals.get(session.id)
     async with async_session_maker() as db:
-        approval = AgentApproval(
-            project_id=session.project_id,
-            task_id=session.task_id,
-            session_id=session.id,
-            agent_id=session.agent_id,
-            approval_type=resolved_approval_type,
-            title=f"task #{session.task_id}: {approval_label(prompt_line, approval_type)}",
-            message=approval_message(prompt_line, approval_type),
-            command=prompt_line,
-            status=AgentApprovalStatus.PENDING,
-        )
-        db.add(approval)
-        row = (await db.execute(select(AgentSession).filter(AgentSession.id == session.id))).scalar_one_or_none()
-        if row and row.status != AgentSessionStatus.BLOCKED:
-            row.status = AgentSessionStatus.BLOCKED
-            row.last_seen_at = datetime.now(UTC)
-        await db.flush()
-        event_bus.enqueue(
-            db,
-            EventType.AGENT_APPROVAL_REQUESTED.value,
-            {
-                "approval_id": approval.id,
-                "project_id": session.project_id,
-                "task_id": session.task_id,
-                "session_id": session.id,
-                "agent_id": session.agent_id,
-                "approval_type": approval_type,
-                "title": approval.title,
-                "message": approval.message,
-                "command": approval.command,
-            },
-            project_id=session.project_id,
-            entity_id=session.agent_id,
-        )
+        result = await observe_prompt(db, session.id, session.agent_id, slot, None if auto else line, kind, previous)
         await db.commit()
-        await db.refresh(approval)
-        approval_id = approval.id
-    _pending_approvals[session.id] = approval_id
-    logger.info(
-        "Filed approval #%s for task session #%s (type=%s): %r",
-        approval_id,
-        session.id,
-        approval_type,
-        prompt_line,
-    )
+    if result.get("ended"):
+        return
+    if result.get("id"):
+        _pending_approvals[session.id] = result["id"]
+    else:
+        _pending_approvals.pop(session.id, None)
+    if not auto:
+        _last_prompt.pop(session.id, None)
+    if auto and _last_prompt.get(session.id) != line:
+        _last_prompt[session.id] = line
+        await asyncio.to_thread(
+            deliver_if_current, tmux_session, detection, "approved", capture_pane, detect_prompt, send_prompt_reply
+        )
+    if result.get("decision"):
+        outcome = await asyncio.to_thread(
+            deliver_if_current,
+            tmux_session,
+            detection,
+            result["decision"],
+            capture_pane,
+            detect_prompt,
+            send_prompt_reply,
+        )
+        async with async_session_maker() as db:
+            await record_delivery(db, slot, result["id"], outcome)
+            await db.commit()
 
 
-async def session_streamer_loop(poll_seconds: int = 5):
+async def session_streamer_loop(poll_seconds: int = 2):
     """Background task: stream pane output of active per-task tmux sessions."""
     if not _tmux_available():
         logger.info("no process runner available — session streamer disabled")

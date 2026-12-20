@@ -591,6 +591,11 @@ class AgentApproval(Base):
     """
 
     __tablename__ = "agent_approvals"
+    __table_args__ = (Index("uq_agent_approvals_prompt_slot", "prompt_slot", unique=True),)
+    # Only the currently displayed terminal prompt occupies a slot.
+    prompt_slot = Column(String(255), nullable=True)
+    delivery_state = Column(String(32), nullable=True)
+    delivery_at = Column(DateTime, nullable=True)
 
     id = Column(Integer, primary_key=True)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)

@@ -177,14 +177,46 @@
     // --- Approval Queue ---
     var allPendingApprovals = [];
     var currentApprovalId = null;
-    var boardLoadedAt = Date.now();
+    var approvalRequestSerial = 0;
+    var approvalQueueReady = false;
+    var reviewNextApproval = false;
+    var resolvingApprovals = new Set();
+    var approvalDrafts = new Map();
+
+    function presentNextApproval() {
+        if (!reviewNextApproval || currentApprovalId || !allPendingApprovals.length) return;
+        if (document.querySelector('.modal-overlay[aria-hidden="false"]')) return;
+        reviewNextApproval = false;
+        openApprovalPopup(allPendingApprovals[0].id);
+    }
     async function fetchAgentApprovals() {
+        var serial = ++approvalRequestSerial;
         try {
-            var response = await fetch('/agents/approvals?project_id=' + PROJECT_ID + '&status_filter=pending&limit=50', { headers: window.entityHeaders() });
-            var pending = response.ok ? await response.json() : [];
+            var response = await fetch('/agents/approvals?project_id=' + PROJECT_ID + '&all_pending=true', { headers: window.entityHeaders() });
+            if (!response.ok) throw new Error('Approval queue unavailable');
+            var pending = await response.json();
+            if (serial !== approvalRequestSerial) return;
+            var previous = new Set(allPendingApprovals.map(function(a) { return a.id; }));
+            var ids = new Set(pending.map(function(a) { return a.id; }));
+            if (approvalQueueReady) {
+                pending.forEach(function(a) {
+                    if (previous.has(a.id)) return;
+                    reviewNextApproval = true;
+                    showToast('Approval needed: ' + a.title, 'warning');
+                    sendOSNotification('Approval Requested', a.title, a.task_id);
+                });
+            }
+            approvalQueueReady = true;
+            if (currentApprovalId && !ids.has(currentApprovalId)) {
+                closeApprovalPopup();
+                reviewNextApproval = true;
+            }
+            if (!pending.length) reviewNextApproval = false;
+            approvalDrafts.forEach(function(_, id) { if (!ids.has(id)) approvalDrafts.delete(id); });
             updateApprovalsBadge(pending.length);
             allPendingApprovals = pending;
             updateHeaderBell(pending);
+            presentNextApproval();
 
             // Update per-task approval indicators
             document.querySelectorAll('.kanban-task-revamp').forEach(function(card) {
@@ -210,7 +242,7 @@
         if (listEl) {
             if (!pending.length) { listEl.innerHTML = '<p class="text-secondary" style="font-size:0.8rem;">No pending approvals.</p>'; }
             else {
-                listEl.innerHTML = pending.slice(0, 10).map(function(a) {
+                listEl.innerHTML = pending.map(function(a) {
                     return '<div class="insight-item" style="cursor:pointer;border-left:3px solid #fbbf24;" onclick="openApprovalPopup(' + a.id + ')"><div style="display:flex;justify-content:space-between;align-items:center;"><span class="insight-title">' + escapeHtml(a.title || a.approval_type) + '</span><span style="background:#fbbf24;color:#111;padding:0.1rem 0.5rem;border-radius:1rem;font-size:0.7rem;font-weight:700;">pending</span></div><div class="insight-meta">' + escapeHtml(a.approval_type) + ' \u00B7 ' + (a.task_id ? 'Task #' + a.task_id + ' \u00B7 ' : '') + timeAgo(a.requested_at) + '</div></div>';
                 }).join('');
             }
@@ -223,7 +255,11 @@
         el.innerHTML = approvals.map(function(a) { return renderApprovalItem(a, withControls); }).join('');
     }
     async function resolveApproval(approvalId, decision) {
-        var note = (document.getElementById('approval-popup-note') || {}).value || (document.getElementById('approval-note-' + approvalId) || {}).value || '';
+        if (resolvingApprovals.has(approvalId)) return;
+        resolvingApprovals.add(approvalId);
+        var fromPopup = currentApprovalId === approvalId;
+        var note = (document.getElementById(fromPopup ? 'approval-popup-note' : 'approval-note-' + approvalId) || {}).value || '';
+        if (fromPopup) setApprovalBusy(true);
         var resolvedApproval = allPendingApprovals.find(function(a) { return String(a.id) === String(approvalId); });
         try {
             await apiFetch('/agents/approvals/' + approvalId + '/resolve', {
@@ -232,13 +268,22 @@
                 body: JSON.stringify({ decision: decision, response_message: note || null })
             }, 'Failed to resolve approval');
             showToast('Approval ' + decision, 'success');
-            closeApprovalPopup();
-            currentApprovalId = null;
-            fetchAgentApprovals();
+            if (currentApprovalId === approvalId) {
+                closeApprovalPopup();
+                reviewNextApproval = true;
+            }
+            approvalDrafts.delete(approvalId);
+            await fetchAgentApprovals();
             if (activeTaskId && (!resolvedApproval || !resolvedApproval.task_id || Number(resolvedApproval.task_id) === Number(activeTaskId))) {
                 fetchTaskApprovals(activeTaskId);
             }
-        } catch(e) { showToast('Error: ' + e.message, 'error'); }
+        } catch(e) {
+            showToast('Error: ' + e.message, 'error');
+            await fetchAgentApprovals();
+        } finally {
+            resolvingApprovals.delete(approvalId);
+            if (currentApprovalId === approvalId) setApprovalBusy(false);
+        }
     }
 
     // --- Open workspace ---

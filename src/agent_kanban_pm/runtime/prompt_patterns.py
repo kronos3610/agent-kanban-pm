@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import re
+import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -232,12 +233,25 @@ def load_patterns() -> list[PromptPattern]:
 
 
 def prompt_identity(prompt_line: str) -> str:
-    """Ignore cursor movement when comparing the same on-screen menu."""
+    """Only the known browser menu maps cursor movement to equivalent actions."""
     if "Claude wants to use your browser" in prompt_line:
-        return "claude-browser-extension-setup"
-    if "❯" in prompt_line:
         return "\n".join(line.strip().removeprefix("❯").strip() for line in prompt_line.splitlines())
     return prompt_line
+
+
+def deliver_if_current(name, observed, decision, capture, detector, send):
+    """Recheck the selection and use only the configured action, never a human note."""
+    if decision not in {"approved", "rejected"}:
+        return "uncertain"
+    try:
+        fresh = detector(capture(name, lines=200))
+        if not fresh or fresh[1] != observed[1] or prompt_identity(fresh[0]) != prompt_identity(observed[0]):
+            return "uncertain"
+        send(name, fresh[2] if decision == "approved" else fresh[3])
+    except (OSError, ValueError, subprocess.SubprocessError):
+        logger.exception("Could not confirm prompt delivery to %s", name)
+        return "uncertain"
+    return "sent"
 
 
 def approval_label(prompt_line: str, approval_type: str) -> str:
@@ -274,20 +288,36 @@ def detect_prompt(pane_text: str) -> tuple[str, str, str, str] | None:
     lines = [ln.rstrip() for ln in pane_text.splitlines() if ln.strip()]
     if not lines:
         return None
-    tail = "\n".join(lines[-12:])
+    # Completed menus can remain visible above new terminal output.
+    for index in range(len(lines) - 2, max(-1, len(lines) - 81), -1):
+        if lines[index].lstrip(" ❯").startswith("Don't ask again") and any(
+            "Claude wants to use your browser" in text for text in lines[max(0, index - 80) : index]
+        ):
+            lines = lines[index + 1 :]
+            break
+    # Expanded menus may put their question well above the visible choices.
+    # Keep ordinary pattern matching near the bottom to avoid stale scrollback.
+    window = lines[-12:]
+    if any(line.lstrip().startswith("❯ ") for line in window):
+        for index in range(len(lines) - 1, max(-1, len(lines) - 81), -1):
+            if "Claude wants to use your browser" in lines[index]:
+                window = lines[index:]
+                break
+    tail = "\n".join(window)
     for pattern in load_patterns():
         match = pattern.regex.search(tail)
         if match:
             approve_reply, reject_reply = pattern.approve_reply, pattern.reject_reply
             if pattern.approval_type == "external_access" and "Claude wants to use your browser" in tail:
                 selected = re.search(r"(?m)^\s*❯\s*(Install extension|Not now|Don't ask again)", tail)
-                if selected:
-                    approve_reply, reject_reply = {
-                        "install extension": ("keys:Enter", "keys:Down,Enter"),
-                        "not now": ("keys:Up,Enter", "keys:Enter"),
-                        "don't ask again": ("keys:Up,Up,Enter", "keys:Up,Enter"),
-                    }[selected.group(1).lower()]
-            return tail[-1000:], pattern.approval_type, approve_reply, reject_reply
+                if not selected:
+                    return None
+                approve_reply, reject_reply = {
+                    "install extension": ("keys:Enter", "keys:Down,Enter"),
+                    "not now": ("keys:Up,Enter", "keys:Enter"),
+                    "don't ask again": ("keys:Up,Up,Enter", "keys:Up,Enter"),
+                }[selected.group(1).lower()]
+            return tail, pattern.approval_type, approve_reply, reject_reply
 
     # Catch new CLI menus with a highlighted choice even if the wording is
     # unknown. An idle input box also shows "❯ text" (a placeholder or a draft),
@@ -309,7 +339,7 @@ def detect_prompt(pane_text: str) -> tuple[str, str, str, str] | None:
         if is_rule(before) or is_rule(after):
             continue
         if is_choice(before) or is_choice(after):
-            return tail[-1000:], "other", "keys:Enter", "keys:Escape"
+            return tail, "other", "keys:Enter", "keys:Escape"
     return None
 
 

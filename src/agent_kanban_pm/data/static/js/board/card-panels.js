@@ -30,20 +30,23 @@
     }
 
     // --- Task approvals in card ---
+    var taskApprovalSerial = {};
     async function fetchTaskApprovals(taskId) {
+        var serial = taskApprovalSerial[taskId] = (taskApprovalSerial[taskId] || 0) + 1;
         try {
-            var resp = await fetch('/agents/approvals?task_id=' + taskId + '&status_filter=pending&limit=20', {
+            var resp = await fetch('/agents/approvals?task_id=' + taskId + '&all_pending=true', {
                 headers: window.entityHeaders()
             });
             if (!resp.ok) return;
             var approvals = await resp.json();
+            if (taskApprovalSerial[taskId] !== serial) return;
             var pending = approvals;
             var el = document.getElementById('task-approvals-list-' + taskId);
             if (!el) return;
             if (!pending.length) {
                 el.innerHTML = '<p class="text-secondary" style="font-size:0.8rem;">No pending approvals for this task.</p>';
             } else {
-                el.innerHTML = pending.slice(0, 10).map(function(a) {
+                el.innerHTML = pending.map(function(a) {
                     return renderApprovalItem(a, true);
                 }).join('');
             }
@@ -153,27 +156,10 @@
     function approvalById(approvalId) {
         return allPendingApprovals.find(function(a) { return String(a.id || a.approval_id) === String(approvalId); }) || null;
     }
-    function cacheApprovalFromEvent(data) {
-        if (!data) return null;
-        var approval = {
-            id: data.id || data.approval_id,
-            project_id: data.project_id,
-            task_id: data.task_id,
-            session_id: data.session_id,
-            agent_id: data.agent_id,
-            approval_type: data.approval_type || 'other',
-            title: data.title || data.approval_type || 'Approval needed',
-            message: data.message || '',
-            command: data.command || '',
-            diff_content: data.diff_content || '',
-            status: data.status || 'pending',
-            requested_at: data.requested_at || new Date().toISOString()
-        };
-        if (!approval.id) return null;
-        var existing = approvalById(approval.id);
-        if (existing) Object.assign(existing, approval);
-        else allPendingApprovals.unshift(approval);
-        return approval;
+    function setApprovalBusy(busy) {
+        ['approve', 'reject', 'note'].forEach(function(key) {
+            document.getElementById('approval-popup-' + key).disabled = busy;
+        });
     }
     function renderApprovalPopup(a) {
         var title = document.getElementById('approval-popup-title');
@@ -181,7 +167,7 @@
         var note = document.getElementById('approval-popup-note');
         if (!title || !body) return;
         title.textContent = a.title || a.approval_type || 'Approval needed';
-        if (note) note.value = '';
+        if (note) note.value = approvalDrafts.get(a.id) || '';
         var fields = [
             ['Type', a.approval_type || 'other'],
             ['Agent', a.agent_id ? '#' + a.agent_id : 'unknown'],
@@ -198,6 +184,7 @@
             command + diff;
     }
     function openApprovalPopup(approvalId) {
+        if (currentApprovalId) return;
         var approval = approvalById(approvalId);
         if (!approval) {
             fetchAgentApprovals().then(function() {
@@ -208,6 +195,7 @@
         }
         currentApprovalId = approval.id || approval.approval_id;
         renderApprovalPopup(approval);
+        setApprovalBusy(resolvingApprovals.has(currentApprovalId));
         openModal('approval-popup-overlay');
         var dd = document.getElementById('bell-dropdown');
         if (dd) dd.style.display = 'none';
@@ -216,11 +204,10 @@
         var approval = allPendingApprovals.find(function(a) { return String(a.task_id) === String(taskId); });
         if (approval) openApprovalPopup(approval.id);
     }
-    function openApprovalPopupFromEvent(data) {
-        var approval = cacheApprovalFromEvent(data);
-        if (approval) openApprovalPopup(approval.id);
-    }
     function closeApprovalPopup() {
+        if (currentApprovalId) approvalDrafts.set(currentApprovalId, document.getElementById('approval-popup-note').value);
+        currentApprovalId = null;
+        reviewNextApproval = false;
         closeModal('approval-popup-overlay');
     }
     function resolveCurrentApproval(decision) {

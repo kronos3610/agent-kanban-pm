@@ -172,6 +172,7 @@ async def get_agent_sessions(
     project_id: int | None = None,
     task_id: int | None = None,
     active_only: bool = False,
+    standing_only: bool = False,
     limit: int = 50,
     db: AsyncSession = Depends(get_db),
 ):
@@ -185,6 +186,8 @@ async def get_agent_sessions(
         query = query.filter(AgentSession.task_id == task_id)
     if active_only:
         query = query.filter(AgentSession.ended_at.is_(None))
+    if standing_only:
+        query = query.filter(AgentSession.launch_spec_json.is_(None))
 
     result = await db.execute(query.limit(limit))
     return result.scalars().all()
