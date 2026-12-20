@@ -1,0 +1,50 @@
+name: qwen
+display_name: "Qwen Code"
+version: "1.0"
+
+# Flags are taken from Qwen Code's published CLI reference (settings page,
+# "Command-Line Arguments", and the headless and approval-mode guides), not
+# from a local install. `kanban doctor` checks them against `qwen --help`.
+invoke:
+  command: qwen
+  info_flag: "--version"
+  model_flag: "--model"
+
+capabilities: [code, analysis, debugging, testing, refactoring]
+
+models:
+  - id: qwen-default
+    context_window: 256000
+
+protocol: stdio
+
+auth:
+  type: none
+roles: [worker, ui, test, diff_review]
+modes: [supervised, auto, headless]
+
+reporting:
+  heartbeat_interval: 30
+
+chat_designer:
+  # `qwen --prompt <text>` is the headless form.
+  prompt_flag: "-p"
+  stdin: false
+  output_format: "stdout"
+  timeout_seconds: 300
+
+role_command:
+  args: []
+  # --yolo is superseded by --approval-mode=yolo and the two cannot be mixed.
+  auto_args: ["--approval-mode=yolo"]
+
+task_command:
+  # --prompt-interactive, not --prompt: supervised runs need the interactive
+  # UI so approval prompts render in the tmux pane. Qwen Code defaults to its
+  # own "auto" approval mode in a trusted folder; set approval mode to
+  # `default` in Qwen's settings if every tool call should ask.
+  args: ["--prompt-interactive={prompt}"]
+  auto_args: ["--approval-mode=yolo"]
+
+owns: ['*']
+review_only: false

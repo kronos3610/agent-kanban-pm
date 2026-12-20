@@ -39,13 +39,14 @@ POPULAR_CLI_TOOLS = [
     ("codex", "Codex CLI"),
     ("opencode", "OpenCode"),
     ("aider", "Aider"),
-    ("goose", "Goose"),
-    ("crush", "Crush"),
-    ("continue", "Continue"),
-    ("amp", "Amp"),
     ("cursor-agent", "Cursor Agent"),
     ("qwen", "Qwen Code"),
+    ("goose", "Goose"),
+    ("droid", "Droid"),
 ]
+
+# Adapters that shipped only as unverified stubs and are no longer bundled.
+RETIRED_STUB_ADAPTERS = ("continue", "crush")
 
 
 # ---------------------------------------------------------------------------
@@ -218,6 +219,14 @@ def copy_bundled_adapters():
     if not BUNDLED_ADAPTERS_DIR.exists():
         logger.warning(f"Bundled adapters dir not found: {BUNDLED_ADAPTERS_DIR}")
         return
+
+    for name in RETIRED_STUB_ADAPTERS:
+        stale = USER_ADAPTERS_DIR / f"{name}.yaml"
+        # Only the stub as shipped (1.0) is set aside; an adapter the user
+        # completed and bumped is theirs and keeps loading.
+        if stale.exists() and _adapter_version(stale) == "1.0":
+            stale.rename(stale.with_suffix(".yaml.bak-retired"))
+            logger.info(f"Set aside retired stub adapter {stale.name}")
 
     for src in BUNDLED_ADAPTERS_DIR.glob("*.yaml"):
         dst = USER_ADAPTERS_DIR / src.name
