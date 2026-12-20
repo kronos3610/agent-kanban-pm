@@ -173,7 +173,7 @@ def test_git_pr_and_completion_blocker_require_verified_pr_artifact():
                 await db.commit()
 
                 blocker = await completion_blocker(db, pr_sess, t, r_stage, d_stage, actor=actor)
-                assert blocker == "Missing required outputs: final_summary"
+                assert blocker == "Waiting for the pull request to be merged on GitHub"
 
                 pr_sess.handoff_artifacts_json = json.dumps(
                     [
@@ -790,3 +790,20 @@ def test_cmd_audit_applies_agent_filter_before_limit(capsys):
         out = json.loads(capsys.readouterr().out)
         assert len(out) >= 1
         assert any(row["message"] == "older target entry" for row in out)
+
+
+def test_supervisor_agent_needs_independent_sign_off():
+    from types import SimpleNamespace
+
+    import pytest
+
+    from agent_kanban_pm.auth import independent_supervisor
+    from agent_kanban_pm.models import EntityType, Role
+    from agent_kanban_pm.services.coordination import authorize_review_update
+
+    actor = SimpleNamespace(id=23, entity_type=EntityType.AGENT, role=Role.MANAGER, is_active=True)
+    assert not independent_supervisor(actor, 23)
+    assert independent_supervisor(actor, 24)
+    with pytest.raises(PermissionError):
+        authorize_review_update(SimpleNamespace(requester_id=23, reviewer_id=23), actor)
+    authorize_review_update(SimpleNamespace(requester_id=24, reviewer_id=None), actor)

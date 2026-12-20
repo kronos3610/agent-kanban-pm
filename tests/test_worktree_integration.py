@@ -515,3 +515,14 @@ def test_task_git_diff_keeps_original_base_after_default_branch_advances(tmp_pat
     assert pinned is not None
     assert pinned["diff"] == original["diff"]
     assert pinned["base_revision"] == original["base_revision"]
+
+
+def test_prune_keeps_ignored_local_files(tmp_path):
+    project = tmp_path / "repo"
+    _init_repo(project)
+    wt = tmp_path / "wt"
+    assert _create_git_worktree(str(project), wt, branch_name="task")
+    (project / ".git" / "info" / "exclude").write_text("private.local\n")
+    (wt / "private.local").write_text("do not delete")
+    assert not prune_git_worktree(str(project), wt)
+    assert (wt / "private.local").read_text() == "do not delete"

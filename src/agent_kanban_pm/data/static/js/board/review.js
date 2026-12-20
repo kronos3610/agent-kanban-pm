@@ -27,9 +27,24 @@
         var el = document.getElementById('task-git-diff-' + taskId);
         var source = document.getElementById('task-git-diff-source-' + taskId);
         if (!el || !source) return;
+        el.landingPreview = data.landing || data.can_finish_without_merge ? {
+            merge: Boolean(data.landing), landing: data.landing, session_id: data.session_id, version: data.version
+        } : null;
+        var box = document.getElementById('task-decision-' + taskId);
+        if (box) {
+            var accept = box.querySelector('[data-accept-task]');
+            accept.disabled = !el.landingPreview;
+            accept.textContent = data.can_finish_without_merge ? 'Mark done without merging' : 'Accept and merge';
+            if (!box.dataset.guidance) box.dataset.guidance = box.querySelector('.task-review-guidance').textContent;
+            box.querySelector('.task-review-guidance').textContent = box.dataset.guidance;
+            if (data.can_finish_without_merge) {
+                box.querySelector('.task-review-guidance').textContent = 'No task branch is available. Mark done records your decision without changing Git.';
+            }
+        }
         var sourceLabel = {worktree: 'Live task worktree', branch: 'Committed task branch', review: 'Saved review snapshot'};
         source.textContent = sourceLabel[data.source] || 'Unavailable';
         if (data.branch) source.textContent += ' · ' + data.branch;
+        if (data.landing) source.textContent += ' → ' + data.landing.target;
         if (!data.diff) {
             el.innerHTML = '<p class="text-secondary task-diff-empty">' +
                 escapeHtml(data.message || 'No changes from the task base.') + '</p>';
@@ -43,13 +58,21 @@
     }
     async function fetchTaskGitDiff(taskId) {
         var source = document.getElementById('task-git-diff-source-' + taskId);
+        var view = document.getElementById('task-git-diff-' + taskId);
+        if (!view) return;
+        view.landingPreview = null;
+        var serial = (view.requestSerial || 0) + 1;
+        view.requestSerial = serial;
+        var accept = document.querySelector('#task-decision-' + taskId + ' [data-accept-task]');
+        if (accept) accept.disabled = true;
         if (source) source.textContent = 'Loading…';
         try {
             var resp = await fetch('/agents/projects/' + PROJECT_ID + '/tasks/' + taskId + '/git-diff');
             if (!resp.ok) throw new Error('Could not load Git diff (' + resp.status + ')');
-            renderTaskGitDiff(taskId, await resp.json());
+            var data = await resp.json();
+            if (view.isConnected && view.requestSerial === serial) renderTaskGitDiff(taskId, data);
         } catch(e) {
-            renderTaskGitDiff(taskId, {source: 'none', diff: '', message: e.message});
+            if (view.isConnected && view.requestSerial === serial) renderTaskGitDiff(taskId, {source: 'none', diff: '', message: e.message});
         }
     }
     function refreshTaskGitDiff(taskId) {
@@ -112,7 +135,12 @@
         return note ? note.value.trim() : '';
     }
     window.acceptTask = function(taskId, btn) {
-        taskDecision(taskId, btn, '/accept', {note: taskDecisionNote(taskId)}, 'Could not accept the task')
+        var preview = document.getElementById('task-git-diff-' + taskId)?.landingPreview;
+        if (!preview) {
+            showToast('Refresh the Git diff before accepting. Use a manual move for tasks without a branch.', 'error');
+            return;
+        }
+        taskDecision(taskId, btn, '/accept', Object.assign({note: taskDecisionNote(taskId)}, preview), 'Could not accept the task')
             .then(function(result) {
                 showToast('Task accepted. ' + (result.summary || ''), 'success');
                 return refreshBoardFromServer();

@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_kanban_pm.auth import get_current_entity, is_supervisor
+from agent_kanban_pm.auth import get_current_entity, independent_supervisor
 from agent_kanban_pm.db import get_db
 from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
@@ -146,7 +146,9 @@ async def resolve_agent_approval(
     if approval.status != AgentApprovalStatus.PENDING:
         raise HTTPException(status_code=409, detail=f"Approval already {approval.status.value}")
 
-    if payload.decision != AgentApprovalStatus.CANCELLED and not is_supervisor(current_entity):
+    if payload.decision != AgentApprovalStatus.CANCELLED and not independent_supervisor(
+        current_entity, approval.agent_id
+    ):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="An agent cannot approve or reject an approval request; the human or orchestrator decides",

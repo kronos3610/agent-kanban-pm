@@ -181,3 +181,18 @@ def test_ui_edit_rejects_invalid_status_instead_of_raising_server_error():
             headers=headers,
         )
         assert response.status_code == 422
+
+
+def test_creation_uses_workflow_status_and_requires_explicit_completion():
+    with TestClient(app) as client:
+        _, headers = tests_helper.local_owner_headers(client)
+        project = _create_approved_project(client, headers, "Creation consistency")
+        stages = {s["workflow_key"]: s["id"] for s in project["stages"]}
+        for endpoint in ("/tasks", "/ui/tasks/create"):
+            data = {"title": "Creation", "project_id": project["id"], "stage_id": stages["review"]}
+            response = client.post(endpoint, json=data, headers=headers)
+            assert response.is_success, response.text
+            result = response.json()
+            assert result.get("task", result)["status"] == "in_review"
+            for extra in ({"status": "pending"}, {"stage_id": stages["done"]}):
+                assert client.post(endpoint, json={**data, **extra}, headers=headers).status_code == 422

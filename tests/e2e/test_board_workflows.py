@@ -162,6 +162,11 @@ def test_drag_and_keyboard_card_movement(page: Page, live_server: str, api: http
     card = page.locator(f"#task-card-{task_id}")
     expect(card).to_be_visible()
     assert card.evaluate("el => getComputedStyle(el, '::before').backgroundColor") == "rgb(100, 116, 139)"
+    expect(card).to_have_attribute("data-version", "0")
+    card.press("Enter")
+    expect(page.locator("#task-detail-panel")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#task-detail-panel")).to_be_hidden()
     todo_zone = page.locator('.kanban-column-revamp[data-stage-name="To Do"] .kanban-drop-zone-revamp')
     card.drag_to(todo_zone)
     _complete_workflow_override(page, "Queue this card for browser movement coverage.")
@@ -169,6 +174,7 @@ def test_drag_and_keyboard_card_movement(page: Page, live_server: str, api: http
     expect(page.locator("#toast")).to_contain_text("Task moved to To Do")
     assert card.evaluate("el => getComputedStyle(el, '::before').backgroundColor") == "rgb(59, 130, 246)"
 
+    expect(card).to_have_attribute("data-version", "1")
     card.focus()
     card.press("ArrowRight")
     _complete_workflow_override(page, "Start this card for keyboard movement coverage.")
@@ -1654,6 +1660,23 @@ def test_reviews_tab_can_send_a_task_back_and_accept_it(page: Page, live_server:
     page.goto(f"{live_server}/ui/projects/{project_id}/board?task={task_id}")
     panel = page.locator("#task-detail-panel")
     panel.get_by_role("tab", name="Reviews").click()
-    panel.locator(f"#task-decision-{task_id}").get_by_role("button", name="Accept and merge").click()
+    panel.locator(f"#task-decision-{task_id}").get_by_role("button", name="Mark done without merging").click()
     expect(page.locator(".toast").filter(has_text="Task accepted")).to_be_visible()
     assert stage_of_task() == board["stages"]["Done"]
+
+
+def test_live_remote_creation_and_deletion(page, live_server, api):
+    board = _prepare_board(api)
+    page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
+    expect(page.locator("#board-connection-status")).to_have_text("Live")
+    response = api.post(
+        "/tasks",
+        json={"project_id": board["project_id"], "title": "Remote card", "stage_id": board["stages"]["Backlog"]},
+        headers=board["headers"],
+    )
+    response.raise_for_status()
+    task_id = response.json()["id"]
+    card = page.locator(f"#task-card-{task_id}")
+    expect(card).to_be_visible()
+    api.delete(f"/tasks/{task_id}", headers=board["headers"]).raise_for_status()
+    expect(card).to_have_count(0)

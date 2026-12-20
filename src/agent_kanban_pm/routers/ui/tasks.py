@@ -2,7 +2,7 @@ import json
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import ValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -27,6 +27,7 @@ from agent_kanban_pm.models import (
 from agent_kanban_pm.runtime.stage_identity import STAGE_STATUSES
 from agent_kanban_pm.runtime.task_transitions import coerce_task_status, validate_task_transition
 from agent_kanban_pm.schemas import ChatPlanRequest, TaskCreate, TaskUpdate
+from agent_kanban_pm.services.task_review import implementation_session as _implementation_session
 from agent_kanban_pm.services.tasks import (
     TaskReferenceError,
     TaskTransitionError,
@@ -168,6 +169,7 @@ async def ui_move_task(
         "task_id": task_id,
         "stage_id": new_stage_id,
         "status": task.status.value,
+        "task": {"id": task.id, "version": task.version},
         "stage_policy_hint": auto_policy_hint,
         "transition_warning": transition_warning,
     }
@@ -182,7 +184,6 @@ async def ui_create_task(
 
     try:
         task_data = TaskCreate.model_validate(body)
-        task_status = coerce_task_status(body.get("status", TaskStatus.PENDING))
     except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"Invalid task: {exc}")
 
@@ -197,7 +198,6 @@ async def ui_create_task(
         task = await create_task_record(
             db,
             **task_data.model_dump(),
-            status=task_status,
             created_by=current_entity.id,
         )
     except TaskReferenceError as exc:
@@ -612,8 +612,12 @@ async def ui_request_git_pr(
         .order_by(AgentSession.id.desc())
         .limit(1)
     )
+    from agent_kanban_pm.runtime.review_gate import pull_request_state
+
+    # A handoff whose pull request was closed or moved on can be requested again.
     if current_session is not None and (
-        current_session.ended_at is None or current_session.status == AgentSessionStatus.DONE
+        current_session.ended_at is None
+        or (current_session.status == AgentSessionStatus.DONE and pull_request_state(current_session) != "rejected")
     ):
         return {
             "ok": True,
@@ -749,25 +753,6 @@ async def ui_request_git_pr(
 # Finishing a task: accept the work, or send it back
 # ---------------------------------------------------------------------------
 
-_REVIEW_ROLES = ("test", "diff_review", "git_pr")
-
-
-async def _implementation_session(db: AsyncSession, task_id: int):
-    """The latest session that produced the task's work, with its agent."""
-    row = (
-        await db.execute(
-            select(AgentSession, Entity)
-            .join(Entity, AgentSession.agent_id == Entity.id)
-            .where(
-                AgentSession.task_id == task_id,
-                func.coalesce(AgentSession.assigned_role, "worker").notin_(_REVIEW_ROLES),
-            )
-            .order_by(AgentSession.id.desc())
-            .limit(1)
-        )
-    ).first()
-    return (row[0], row[1]) if row else (None, None)
-
 
 async def _load_task_for_decision(db: AsyncSession, task_id: int, actor: Entity):
     from agent_kanban_pm.models import EntityType
@@ -838,7 +823,7 @@ async def ui_accept_task(
 
     from agent_kanban_pm.models import DiffReviewStatus
     from agent_kanban_pm.runtime.assignment_launcher import _task_branch_name
-    from agent_kanban_pm.services.task_review import TaskMergeError, describe_landing, land_task_branch
+    from agent_kanban_pm.services.task_review import TaskMergeError, cleanup_landing, describe_landing, land_task_branch
 
     body = await _parse_json_dict(request)
     merge = body.get("merge", True) is not False
@@ -852,8 +837,25 @@ async def ui_accept_task(
     project = await db.get(Project, task.project_id)
     session, agent = await _implementation_session(db, task_id)
 
+    if body.get("version") != task.version or body.get("session_id") != (session.id if session else None):
+        raise HTTPException(status_code=409, detail="The implementation or task changed. Refresh the diff.")
     landing = None
-    if merge and project and project.path and session is not None:
+    if merge:
+        if not project or not project.path or session is None or not isinstance(body.get("landing"), dict):
+            raise HTTPException(status_code=409, detail="Refresh the Git diff or explicitly finish without merging.")
+        if session.status != AgentSessionStatus.DONE:
+            raise HTTPException(status_code=409, detail="The implementation or task changed. Refresh the diff.")
+        # Hold the SQLite writer reservation through landing. A concurrent decision
+        # must lose this comparison before it can touch Git.
+        reserved = await db.execute(
+            update(Task)
+            .where(Task.id == task.id, Task.version == task.version)
+            .values(version=Task.version, updated_at=Task.updated_at)
+        )
+        latest, _ = await _implementation_session(db, task_id)
+        if not reserved.rowcount or latest is None or latest.id != session.id:
+            raise HTTPException(status_code=409, detail="The task changed. Refresh the diff.")
+        await _load_task_for_decision(db, task_id, current_entity)
         try:
             landing = await asyncio.to_thread(
                 land_task_branch,
@@ -862,14 +864,11 @@ async def ui_accept_task(
                 _task_branch_name(task, agent),
                 task_id=task.id,
                 title=task.title,
+                expected=body["landing"],
             )
         except TaskMergeError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
-    summary = (
-        describe_landing(landing)
-        if landing
-        else ("Marked done without merging." if not merge else "No agent work to merge.")
-    )
+    summary = describe_landing(landing) if landing else "Marked done without merging."
 
     await _close_pending_reviews(db, task_id, current_entity, DiffReviewStatus.APPROVED, note)
     reason = f"Accepted by {current_entity.name}. {summary}" + (f" Note: {note}" if note else "")
@@ -886,6 +885,13 @@ async def ui_accept_task(
         raise HTTPException(status_code=409, detail=f"{summary} The task could not be marked Done: {exc}")
     db.add(TaskLog(task_id=task.id, log_type="handoff", message=reason))
     await db.commit()
+    if landing:
+        try:
+            await asyncio.to_thread(cleanup_landing, project.path, body["landing"], landing)
+        except (TaskMergeError, OSError):
+            logger.warning("Retaining Git workspace after landing task %s", task_id, exc_info=True)
+        if not landing["branch_deleted"]:
+            summary += " Task branch retained for inspection."
     return {"ok": True, "task_id": task_id, "stage_id": done.id, "summary": summary, "landing": landing}
 
 

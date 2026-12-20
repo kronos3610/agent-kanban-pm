@@ -105,6 +105,7 @@ class TaskBase(BaseModel):
 
 
 class TaskCreate(TaskBase):
+    status: TaskStatus | None = None
     project_id: int
     parent_task_id: int | None = None
     stage_id: int | None = None

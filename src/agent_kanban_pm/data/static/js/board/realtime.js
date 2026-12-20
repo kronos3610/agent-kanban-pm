@@ -102,6 +102,14 @@
             }
             if (!msg || typeof msg !== 'object') return;
             var msgData = msg.data || {};
+            var existingCard = document.getElementById('task-card-' + msgData.task_id);
+            if ((msg.event_type === 'task_created' && !existingCard) ||
+                    (msg.event_type === 'task_deleted' && existingCard) ||
+                    (msg.event_type === 'task_updated' && msgData.title &&
+                     existingCard?.querySelector('.task-title-revamp')?.textContent !== msgData.title)) {
+                clearTimeout(socket.boardChangeTimer);
+                socket.boardChangeTimer = setTimeout(refreshBoardFromServer, 250);
+            }
             console.log('WS Message:', msg);
             if (msg.event_type === 'task_updated' || msg.event_type === 'task_moved') {
                 var data = msgData;

@@ -122,7 +122,7 @@ async def create_task_record(  # noqa: PLR0913
     required_skills: str | None = None,
     priority: int = 0,
     sequence_order: int | None = None,
-    status: TaskStatus = TaskStatus.PENDING,
+    status: TaskStatus | None = None,
 ) -> Task:
     """Build and add a valid task without committing the adapter transaction."""
     actor = await db.get(Entity, created_by)
@@ -133,6 +133,15 @@ async def create_task_record(  # noqa: PLR0913
         stage_id=stage_id,
         parent_task_id=parent_task_id,
     )
+    from agent_kanban_pm.runtime.stage_identity import STAGE_STATUSES
+
+    stage = await db.get(Stage, stage_id) if stage_id else None
+    expected = STAGE_STATUSES.get(stage.key) if stage else None
+    if expected == "completed" or status == TaskStatus.COMPLETED:
+        raise TaskReferenceError("Create the task in an earlier stage and complete it through a review decision")
+    if expected and status is not None and status.value != expected:
+        raise TaskReferenceError("Task status does not match the destination stage")
+    status = status or TaskStatus(expected or "pending")
     task = Task(
         title=title,
         description=description,

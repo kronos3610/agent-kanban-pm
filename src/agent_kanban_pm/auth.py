@@ -59,6 +59,10 @@ async def get_current_entity(
 current_actor = get_current_entity
 
 
+def independent_supervisor(entity: Entity | None, requester_id: int) -> bool:
+    return is_supervisor(entity) and (entity.entity_type == EntityType.HUMAN or entity.id != requester_id)
+
+
 def is_supervisor(entity: Entity | None) -> bool:
     """True for the human and for the agent labelled as orchestrator.
 

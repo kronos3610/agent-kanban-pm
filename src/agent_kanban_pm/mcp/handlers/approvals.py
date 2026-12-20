@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import select
 
-from agent_kanban_pm.auth import is_supervisor
+from agent_kanban_pm.auth import independent_supervisor
 from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
@@ -145,7 +145,9 @@ class ApprovalHandlers:
             if approval.status != AgentApprovalStatus.PENDING:
                 return {"error": f"Approval already {approval.status.value}"}
 
-            if decision != AgentApprovalStatus.CANCELLED and not is_supervisor(self.caller_entity):
+            if decision != AgentApprovalStatus.CANCELLED and not independent_supervisor(
+                self.caller_entity, approval.agent_id
+            ):
                 return {
                     "error": "An agent cannot approve or reject an approval request; the human or orchestrator decides"
                 }

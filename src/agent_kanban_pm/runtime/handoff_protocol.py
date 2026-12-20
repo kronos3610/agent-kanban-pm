@@ -493,6 +493,6 @@ def build_handoff_instructions(agent_name: str, workspace_path: str | Path) -> s
         f"- {review_line}\n"
         "- Keep task_id, project_id, session_id, and run_token unchanged; they identify this exact run.\n"
         "- Fill STATUS.md with state, handoff_ready, current_agent, summary, outputs, artifacts, self-contained signals_to_next, and blockers.\n"
-        "- A git_pr handoff must include an artifact like {kind: pull_request, provider: github, url: https://github.com/owner/repo/pull/123}; the server verifies its merged state and head revision.\n"
+        "- A git_pr handoff must include an artifact like {kind: pull_request, provider: github, url: https://github.com/owner/repo/pull/123}; the server verifies its head revision and destination. The pull request may still be open at handoff: the task completes once it is merged on GitHub.\n"
         "- When work is ready for another agent or the human, set handoff_ready: true and state: done, completed, or review. If blocked, record blockers and leave handoff_ready: false."
     )
