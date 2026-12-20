@@ -9,16 +9,18 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Dict, List, Optional, Any
+from typing import Any
 
-from sqlalchemy import select, desc, func
+from sqlalchemy import desc, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_kanban_pm.models import StagePolicy, ReviewMode, Stage, Project
+from agent_kanban_pm.models import ReviewMode, Stage, StagePolicy
+from agent_kanban_pm.runtime.stage_identity import normalize_stage_key  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_POLICIES: Dict[str, Dict[str, Any]] = {
+DEFAULT_POLICIES: dict[str, dict[str, Any]] = {
     "backlog": {
         "on_enter_roles": ["orchestrator"],
         "required_outputs": ["task_split", "role_hints"],
@@ -56,22 +58,16 @@ DEFAULT_POLICIES: Dict[str, Dict[str, Any]] = {
     },
 }
 
-from agent_kanban_pm.runtime.stage_identity import normalize_stage_key  # compatibility export
 
-
-async def seed_default_policies(db: AsyncSession, project_id: int) -> List[StagePolicy]:
-    result = await db.execute(
-        select(StagePolicy).filter(StagePolicy.project_id == project_id)
-    )
+async def seed_default_policies(db: AsyncSession, project_id: int) -> list[StagePolicy]:
+    result = await db.execute(select(StagePolicy).filter(StagePolicy.project_id == project_id))
     existing = result.scalars().all()
     if existing:
         return list(existing)
 
-    stages_result = await db.execute(
-        select(Stage).filter(Stage.project_id == project_id).order_by(Stage.order)
-    )
+    stages_result = await db.execute(select(Stage).filter(Stage.project_id == project_id).order_by(Stage.order))
     stages = stages_result.scalars().all()
-    policies: List[StagePolicy] = []
+    policies: list[StagePolicy] = []
 
     for stage in stages:
         key = stage.key
@@ -89,55 +85,61 @@ async def seed_default_policies(db: AsyncSession, project_id: int) -> List[Stage
         db.add(policy)
         policies.append(policy)
 
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        existing_retry = (
+            (await db.execute(select(StagePolicy).filter(StagePolicy.project_id == project_id))).scalars().all()
+        )
+        if existing_retry:
+            return list(existing_retry)
+        raise
     return policies
 
 
-async def get_stage_policies(
-    db: AsyncSession, project_id: int
-) -> List[StagePolicy]:
-    result = await db.execute(
-        select(StagePolicy).filter(StagePolicy.project_id == project_id)
-    )
+async def get_stage_policies(db: AsyncSession, project_id: int) -> list[StagePolicy]:
+    result = await db.execute(select(StagePolicy).filter(StagePolicy.project_id == project_id))
     return list(result.scalars().all())
 
 
-async def get_stage_policy_for_stage(
-    db: AsyncSession, project_id: int, stage_id: int
-) -> Optional[StagePolicy]:
+async def get_stage_policy_for_stage(db: AsyncSession, project_id: int, stage_id: int) -> StagePolicy | None:
     result = await db.execute(
-        select(StagePolicy).filter(
+        select(StagePolicy)
+        .filter(
             StagePolicy.project_id == project_id,
             StagePolicy.stage_id == stage_id,
         )
+        .order_by(StagePolicy.id.asc())
+        .limit(1)
     )
-    return result.scalar_one_or_none()
+    return result.scalars().first()
 
 
-def policy_roles(policy: Optional[StagePolicy]) -> List[str]:
+def policy_roles(policy: StagePolicy | None) -> list[str]:
     if not policy or not policy.on_enter_roles_json:
         return []
     return json.loads(policy.on_enter_roles_json)
 
 
-def policy_outputs(policy: Optional[StagePolicy]) -> List[str]:
+def policy_outputs(policy: StagePolicy | None) -> list[str]:
     if not policy or not policy.required_outputs_json:
         return []
     return json.loads(policy.required_outputs_json)
 
 
 def validate_transition(
-    from_policy: Optional[StagePolicy],
-    to_policy: Optional[StagePolicy],
+    from_policy: StagePolicy | None,
+    to_policy: StagePolicy | None,
     move_initiator: str = "human",
     has_required_outputs: bool = True,
     has_diff_review: bool = False,
     is_critical: bool = False,
-) -> Optional[str]:
+) -> str | None:
     if to_policy and to_policy.requires_orchestrator_move and move_initiator not in ("orchestrator", "human", "owner"):
         return f"Stage '{to_policy.stage_key}' requires orchestrator or human to move cards"
 
-    if to_policy and to_policy.review_mode == ReviewMode.HUMAN and move_initiator != "human" and move_initiator != "owner":
+    if to_policy and to_policy.review_mode == ReviewMode.HUMAN and move_initiator not in {"human", "owner"}:
         return f"Stage '{to_policy.stage_key}' requires human review"
 
     if to_policy and to_policy.review_mode == ReviewMode.AUTO_THEN_HUMAN_FOR_CRITICAL:
@@ -172,11 +174,11 @@ CRITICAL_FILE_PATTERNS = (
 
 
 async def gather_transition_context(
-    db: "AsyncSession",
+    db: AsyncSession,
     task_id: int,
     project_id: int,
     *,
-    work_revision: Optional[str] = None,
+    work_revision: str | None = None,
 ) -> dict:
     """Gather real has_diff_review and is_critical values for a task move.
 
@@ -188,7 +190,7 @@ async def gather_transition_context(
         that match the target stage's required_outputs list (or if the
         target stage has no required outputs).
     """
-    from agent_kanban_pm.models import DiffReview, DiffReviewStatus, AgentActivity, ActivityType
+    from agent_kanban_pm.models import AgentActivity, DiffReview, DiffReviewStatus
 
     review_query = select(DiffReview).where(
         DiffReview.task_id == task_id,
@@ -201,7 +203,8 @@ async def gather_transition_context(
     ).limit(1)
     latest_review = (await db.execute(review_query)).scalar_one_or_none()
     has_diff_review = bool(
-        latest_review and latest_review.status == DiffReviewStatus.APPROVED
+        latest_review
+        and latest_review.status == DiffReviewStatus.APPROVED
         and (work_revision is None or latest_review.diff_sha256)
     )
     is_critical = bool(latest_review and latest_review.is_critical)
@@ -229,13 +232,14 @@ async def gather_transition_context(
 
 
 def check_required_outputs(
-    to_policy: Optional[StagePolicy],
+    to_policy: StagePolicy | None,
     task_id: int,
 ) -> bool:
     """Return True if the target stage has no required outputs, or if we
     assume outputs are present (we cannot fully verify without parsing
     activity entries). Callers should use gather_transition_context to
-    get a richer check when the to_policy declares required_outputs."""
+    get a richer check when the to_policy declares required_outputs.
+    """
     if not to_policy or not to_policy.required_outputs_json:
         return True
     required = json.loads(to_policy.required_outputs_json)

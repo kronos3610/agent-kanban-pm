@@ -7,9 +7,11 @@ import os
 import shlex
 import shutil
 import subprocess
+import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Mapping, Optional
+from typing import Literal
 
 from agent_kanban_pm.runtime.pty_manager import pty_manager
 
@@ -25,7 +27,7 @@ class RunnerState:
     """Observed process state, kept separate from task completion state."""
 
     status: Literal["running", "exited", "missing", "unknown"]
-    exit_code: Optional[int] = None
+    exit_code: int | None = None
 
     @property
     def running(self) -> bool:
@@ -55,7 +57,7 @@ def tmux_send_literal(
         return
     if _tmux_paste_text(session_name, text, check=check):
         return
-    chunks = [text[i:i + chunk_size] for i in range(0, len(text), chunk_size)]
+    chunks = [text[i : i + chunk_size] for i in range(0, len(text), chunk_size)]
     for chunk in chunks:
         result = subprocess.run(
             ["tmux", "send-keys", "-t", session_name, "-l", chunk],
@@ -77,25 +79,31 @@ def _tmux_paste_text(session_name: str, text: str, *, check: bool) -> bool:
     tmux cannot do stdin buffering, so the caller can fall back to
     send-keys chunks. Requires tmux >= 3.2 for `load-buffer -`.
     """
+    buffer_name = f"kanban-{uuid.uuid4().hex[:12]}"
     try:
         result = subprocess.run(
-            ["tmux", "load-buffer", "-"],
+            ["tmux", "load-buffer", "-b", buffer_name, "-"],
             input=text.encode("utf-8"),
             capture_output=True,
             timeout=10,
         )
         if result.returncode != 0:
-            raise subprocess.CalledProcessError(
-                result.returncode, ["tmux", "load-buffer", "-"], stderr=result.stderr
+            raise subprocess.CalledProcessError(  # noqa: TRY301
+                result.returncode, ["tmux", "load-buffer", "-b", buffer_name, "-"], stderr=result.stderr
             )
         subprocess.run(
-            ["tmux", "paste-buffer", "-t", session_name, "-d"],
+            ["tmux", "paste-buffer", "-b", buffer_name, "-t", session_name, "-d"],
             capture_output=True,
             check=True,
             timeout=10,
         )
         return True
     except Exception as exc:
+        subprocess.run(
+            ["tmux", "delete-buffer", "-b", buffer_name],
+            capture_output=True,
+            timeout=3,
+        )
         if check:
             raise
         logger.debug("tmux paste-buffer fallback to send-keys for %s: %s", session_name, exc)
@@ -111,7 +119,11 @@ def tmux_session_state(session_name: str) -> RunnerState:
     try:
         result = subprocess.run(
             [
-                "tmux", "display-message", "-p", "-t", session_name,
+                "tmux",
+                "display-message",
+                "-p",
+                "-t",
+                session_name,
                 "#{pane_dead}:#{pane_dead_status}",
             ],
             capture_output=True,
@@ -158,11 +170,7 @@ def tmux_kill_session(session_name: str) -> bool:
 
 
 def shell_env_prefix(env: Mapping[str, str], prefix: str = "KANBAN_") -> str:
-    return " ".join(
-        f"{key}={shlex.quote(value)}"
-        for key, value in env.items()
-        if key.startswith(prefix)
-    )
+    return " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items() if key.startswith(prefix))
 
 
 def shell_command(args: list[str]) -> str:
@@ -174,7 +182,7 @@ def start_tmux_session(
     session_name: str,
     cwd: str | Path,
     args: list[str],
-    env: Optional[Mapping[str, str]] = None,
+    env: Mapping[str, str] | None = None,
     kill_existing: bool = True,
 ) -> None:
     """Start a detached tmux session and run a shell-escaped command in it."""
@@ -189,32 +197,37 @@ def start_tmux_session(
         check=True,
         timeout=10,
     )
-    # Keep the pane after the CLI exits so the streamer can capture its final
-    # output and read pane_dead_status. Set this before starting the CLI.
-    subprocess.run(
-        ["tmux", "set-option", "-t", session_name, "remain-on-exit", "on"],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    env_prefix = shell_env_prefix(env or os.environ)
-    command = shell_command(args)
-    # Replace the bootstrap shell so tmux observes the CLI process exit.
-    command = f"exec {command}"
-    if env_prefix:
-        command = f"{env_prefix} {command}"
-    tmux_send_literal(session_name, command, check=True)
-    subprocess.run(
-        ["tmux", "send-keys", "-t", session_name, "Enter"],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
+    try:
+        # Keep the pane after the CLI exits so the streamer can capture its final
+        # output and read pane_dead_status. Set this before starting the CLI.
+        subprocess.run(
+            ["tmux", "set-option", "-t", session_name, "remain-on-exit", "on"],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        env_prefix = shell_env_prefix(env or os.environ)
+        command = shell_command(args)
+        # Replace the bootstrap shell so tmux observes the CLI process exit.
+        command = f"exec {command}"
+        if env_prefix:
+            command = f"{env_prefix} {command}"
+        tmux_send_literal(session_name, command, check=True)
+        subprocess.run(
+            ["tmux", "send-keys", "-t", session_name, "Enter"],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+    except Exception:
+        tmux_kill_session(session_name)
+        raise
 
 
 # ---------------------------------------------------------------------------
 # Unified Execution Runner APIs (tmux with PTY subprocess fallback)
 # ---------------------------------------------------------------------------
+
 
 def runner_available() -> bool:
     """Returns True if a runner is available (tmux or native PTY fallback)."""
@@ -253,11 +266,11 @@ def start_session(
     session_name: str,
     cwd: str | Path,
     args: list[str],
-    env: Optional[Mapping[str, str]] = None,
+    env: Mapping[str, str] | None = None,
     kill_existing: bool = True,
 ) -> None:
     """Spawns a background process session (using tmux if available, else PTY)."""
-    if kill_existing and has_session(session_name):
+    if kill_existing and session_state(session_name).status != "missing":
         kill_session(session_name)
 
     if tmux_available():
@@ -312,9 +325,7 @@ def send_prompt_reply(session_name: str, reply: str) -> None:
         )
     else:
         sequences = {"Up": "\x1b[A", "Down": "\x1b[B", "Enter": "\r", "Escape": "\x1b"}
-        pty_manager.send_text(
-            session_name, "".join(sequences[key] for key in keys), press_enter=False
-        )
+        pty_manager.send_text(session_name, "".join(sequences[key] for key in keys), press_enter=False)
 
 
 def send_text(session_name: str, text: str, press_enter: bool = True) -> None:

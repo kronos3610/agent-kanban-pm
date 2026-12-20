@@ -1,32 +1,37 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc
-from typing import List, Optional
-from datetime import UTC, datetime
 import asyncio
-import logging
 import json
+import logging
+import re
 import subprocess
+from datetime import UTC, datetime
 
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.db import get_db
+from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
-    Entity, EntityType, Project, UserContribution,
     ContributionType,
+    Entity,
+    EntityType,
+    Project,
+    UserContribution,
 )
 from agent_kanban_pm.schemas import (
-    UserContributionCreate, UserContributionResponse,
+    UserContributionCreate,
+    UserContributionResponse,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
-from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-def _parse_github_datetime(value: Optional[str]) -> Optional[datetime]:
+def _parse_github_datetime(value: str | None) -> datetime | None:
     if not value:
         return None
-    return datetime.fromisoformat(value.replace("Z", "+00:00")).replace(tzinfo=None)
+    return datetime.fromisoformat(value).replace(tzinfo=None)
 
 
 def _run_project_command(command: list[str], cwd: str) -> str:
@@ -41,12 +46,11 @@ def _run_project_command(command: list[str], cwd: str) -> str:
     return result.stdout.strip()
 
 
-def _github_repo_from_remote(remote_url: str) -> Optional[str]:
+def _github_repo_from_remote(remote_url: str) -> str | None:
     remote_url = remote_url.strip()
     if not remote_url:
         return None
-    if remote_url.endswith(".git"):
-        remote_url = remote_url[:-4]
+    remote_url = remote_url.removesuffix(".git")
     if remote_url.startswith("git@github.com:"):
         return remote_url.split("git@github.com:", 1)[1]
     marker = "github.com/"
@@ -68,14 +72,14 @@ def _discover_github_repos(workspace_path: str) -> list[str]:
     return repos
 
 
-def _github_current_user(workspace_path: str) -> Optional[str]:
+def _github_current_user(workspace_path: str) -> str | None:
     try:
         return _run_project_command(["gh", "api", "user", "--jq", ".login"], workspace_path)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
         return None
 
 
-def _git_config_value(workspace_path: str, key: str) -> Optional[str]:
+def _git_config_value(workspace_path: str, key: str) -> str | None:
     try:
         value = _run_project_command(["git", "config", key], workspace_path)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError):
@@ -85,6 +89,7 @@ def _git_config_value(workspace_path: str, key: str) -> Optional[str]:
 
 def _gh_available() -> bool:
     import shutil as _shutil
+
     return _shutil.which("gh") is not None
 
 
@@ -116,17 +121,19 @@ def _git_local_commits(workspace_path: str, author: str, limit: int = 50) -> lis
         if len(parts) < 3:
             continue
         sha, when, subject = parts[0], parts[1], "\t".join(parts[2:])
-        commits.append({
-            "sha": sha,
-            "title": subject,
-            "url": None,
-            "createdAt": when,
-            "updatedAt": when,
-        })
+        commits.append(
+            {
+                "sha": sha,
+                "title": subject,
+                "url": None,
+                "createdAt": when,
+                "updatedAt": when,
+            }
+        )
     return commits
 
 
-def _is_git_pr_role(entity: Optional[Entity]) -> bool:
+def _is_git_pr_role(entity: Entity | None) -> bool:
     """Check if the given entity is assigned the git_pr role in preferences.
 
     Per AGENTS.md: Git/PR operations are assigned only to the Git PR Agent.
@@ -135,6 +142,7 @@ def _is_git_pr_role(entity: Optional[Entity]) -> bool:
     if not entity:
         return False
     from agent_kanban_pm.runtime.preferences import load_preferences
+
     prefs = load_preferences()
     if not prefs:
         return True
@@ -143,17 +151,12 @@ def _is_git_pr_role(entity: Optional[Entity]) -> bool:
         return True
     if roles and not roles.git_pr:
         return True
-    if not roles and prefs.manager and prefs.manager.agent == entity.name:
-        return True
-    return False
+    return bool(not roles and prefs.manager and prefs.manager.agent == entity.name)
 
 
-@router.get("/projects/{project_id}/contributions", response_model=List[UserContributionResponse])
+@router.get("/projects/{project_id}/contributions", response_model=list[UserContributionResponse])
 async def get_project_contributions(
-    project_id: int,
-    entity_id: Optional[int] = None,
-    limit: int = 50,
-    db: AsyncSession = Depends(get_db)
+    project_id: int, entity_id: int | None = None, limit: int = 50, db: AsyncSession = Depends(get_db)
 ):
     query = (
         select(UserContribution)
@@ -166,22 +169,25 @@ async def get_project_contributions(
     return result.scalars().all()
 
 
+_GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+
+
 @router.post("/projects/{project_id}/contributions/sync/github")
 async def sync_github_contributions(
     project_id: int,
-    author: Optional[str] = None,
+    author: str | None = None,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Sync GitHub PRs/issues authored by the current GitHub user into contribution records."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    if author is not None and not _GITHUB_LOGIN_RE.match(author):
+        raise HTTPException(status_code=422, detail="Invalid GitHub author username")
 
     if current_entity.entity_type != EntityType.HUMAN and not _is_git_pr_role(current_entity):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only humans or the assigned Git PR role may sync GitHub contribution visibility. "
-                   "Branch, push, and PR creation remain isolated to the Git PR role.",
+            "Branch, push, and PR creation remain isolated to the Git PR role.",
         )
 
     project_result = await db.execute(select(Project).filter(Project.id == project_id))
@@ -204,27 +210,27 @@ async def sync_github_contributions(
         asyncio.to_thread(_gh_available),
     )
     local_author = local_name or local_email
-    gh_authenticated = (
-        await asyncio.to_thread(_gh_authenticated, project.path)
-        if gh_present else False
-    )
+    gh_authenticated = await asyncio.to_thread(_gh_authenticated, project.path) if gh_present else False
     github_author = author or (
-        await asyncio.to_thread(_github_current_user, project.path)
-        if gh_authenticated else None
+        await asyncio.to_thread(_github_current_user, project.path) if gh_authenticated else None
     )
     commit_author = local_author or github_author
     if not commit_author and not github_author:
         raise HTTPException(
             status_code=422,
-            detail=("Could not determine local git author from git config user.name or user.email. "
-                    "Pass ?author=<login> for GitHub enrichment, or configure local git identity.")
+            detail=(
+                "Could not determine local git author from git config user.name or user.email. "
+                "Pass ?author=<login> for GitHub enrichment, or configure local git identity."
+            ),
         )
 
     synced = 0
     seen = 0
     errors: list[str] = []
     if gh_present and not gh_authenticated:
-        errors.append("gh CLI is installed but not authenticated; PR/issue/review sync skipped and local git commits were synced instead")
+        errors.append(
+            "gh CLI is installed but not authenticated; PR/issue/review sync skipped and local git commits were synced instead"
+        )
     if gh_authenticated and not github_author:
         errors.append("Could not determine current GitHub user from gh; PR/issue/review sync skipped")
 
@@ -263,42 +269,67 @@ async def sync_github_contributions(
         if commit_author:
             # Local git is the baseline path and follows the same identity/config
             # users rely on for ordinary git operations.
-            local_commits = await asyncio.to_thread(
-                _git_local_commits, project.path, commit_author, 50
-            )
+            local_commits = await asyncio.to_thread(_git_local_commits, project.path, commit_author, 50)
             for entry in local_commits:
                 sha = entry.get("sha") or ""
                 if not sha:
                     continue
-                pending_contributions.append((
-                    ContributionType.COMMIT,
-                    f"{repo}@{sha}",
-                    entry,
-                ))
+                pending_contributions.append(
+                    (
+                        ContributionType.COMMIT,
+                        f"{repo}@{sha}",
+                        entry,
+                    )
+                )
 
         if gh_authenticated and github_author:
             for contribution_type, command in (
-                (ContributionType.PULL_REQUEST, [
-                    "gh", "pr", "list",
-                    "--repo", repo,
-                    "--author", github_author,
-                    "--state", "all",
-                    "--limit", "100",
-                    "--json", "number,title,state,url,updatedAt,createdAt,headRefName,baseRefName",
-                ]),
-                (ContributionType.ISSUE, [
-                    "gh", "issue", "list",
-                    "--repo", repo,
-                    "--author", github_author,
-                    "--state", "all",
-                    "--limit", "100",
-                    "--json", "number,title,state,url,updatedAt,createdAt",
-                ]),
+                (
+                    ContributionType.PULL_REQUEST,
+                    [
+                        "gh",
+                        "pr",
+                        "list",
+                        "--repo",
+                        repo,
+                        "--author",
+                        github_author,
+                        "--state",
+                        "all",
+                        "--limit",
+                        "100",
+                        "--json",
+                        "number,title,state,url,updatedAt,createdAt,headRefName,baseRefName",
+                    ],
+                ),
+                (
+                    ContributionType.ISSUE,
+                    [
+                        "gh",
+                        "issue",
+                        "list",
+                        "--repo",
+                        repo,
+                        "--author",
+                        github_author,
+                        "--state",
+                        "all",
+                        "--limit",
+                        "100",
+                        "--json",
+                        "number,title,state,url,updatedAt,createdAt",
+                    ],
+                ),
             ):
                 try:
                     output = await asyncio.to_thread(_run_project_command, command, project.path)
                     items = json.loads(output or "[]")
-                except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
+                except (
+                    subprocess.CalledProcessError,
+                    subprocess.TimeoutExpired,
+                    FileNotFoundError,
+                    json.JSONDecodeError,
+                ) as exc:
                     errors.append(f"{repo} {contribution_type.value}: {exc}")
                     continue
                 for item in items:
@@ -309,47 +340,71 @@ async def sync_github_contributions(
                 output = await asyncio.to_thread(
                     _run_project_command,
                     [
-                        "gh", "search", "prs",
-                        "--repo", repo,
-                        "--reviewed-by", github_author,
-                        "--limit", "100",
-                        "--json", "number,title,state,url,updatedAt,createdAt",
+                        "gh",
+                        "search",
+                        "prs",
+                        "--repo",
+                        repo,
+                        "--reviewed-by",
+                        github_author,
+                        "--limit",
+                        "100",
+                        "--json",
+                        "number,title,state,url,updatedAt,createdAt",
                     ],
                     project.path,
                 )
                 review_prs = json.loads(output or "[]")
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
+            except (
+                subprocess.CalledProcessError,
+                subprocess.TimeoutExpired,
+                FileNotFoundError,
+                json.JSONDecodeError,
+            ) as exc:
                 errors.append(f"{repo} review: {exc}")
                 review_prs = []
             for pr in review_prs:
                 external_id = f"{repo}#{pr['number']}/review:{github_author}"
-                pending_contributions.append((
-                    ContributionType.REVIEW,
-                    external_id,
-                    {
-                        "title": f"Reviewed PR #{pr['number']}: {pr.get('title', '')}",
-                        "url": pr.get("url"),
-                        "state": pr.get("state"),
-                        "createdAt": pr.get("createdAt"),
-                        "updatedAt": pr.get("updatedAt"),
-                    },
-                ))
+                pending_contributions.append(
+                    (
+                        ContributionType.REVIEW,
+                        external_id,
+                        {
+                            "title": f"Reviewed PR #{pr['number']}: {pr.get('title', '')}",
+                            "url": pr.get("url"),
+                            "state": pr.get("state"),
+                            "createdAt": pr.get("createdAt"),
+                            "updatedAt": pr.get("updatedAt"),
+                        },
+                    )
+                )
 
             # Commits authored by the user across the repo (gh search).
             try:
                 output = await asyncio.to_thread(
                     _run_project_command,
                     [
-                        "gh", "search", "commits",
-                        "--repo", repo,
-                        "--author", github_author,
-                        "--limit", "100",
-                        "--json", "sha,commit,url",
+                        "gh",
+                        "search",
+                        "commits",
+                        "--repo",
+                        repo,
+                        "--author",
+                        github_author,
+                        "--limit",
+                        "100",
+                        "--json",
+                        "sha,commit,url",
                     ],
                     project.path,
                 )
                 commits = json.loads(output or "[]")
-            except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError, json.JSONDecodeError) as exc:
+            except (
+                subprocess.CalledProcessError,
+                subprocess.TimeoutExpired,
+                FileNotFoundError,
+                json.JSONDecodeError,
+            ) as exc:
                 errors.append(f"{repo} commit: {exc}")
                 commits = []
             for entry in commits:
@@ -360,24 +415,27 @@ async def sync_github_contributions(
                 message = commit_meta.get("message", "")
                 first_line = message.splitlines()[0] if message else sha[:7]
                 committed = (commit_meta.get("author") or {}).get("date")
-                pending_contributions.append((
-                    ContributionType.COMMIT,
-                    f"{repo}@{sha}",
-                    {
-                        "title": first_line,
-                        "url": entry.get("url"),
-                        "state": "committed",
-                        "createdAt": committed,
-                        "updatedAt": committed,
-                    },
-                ))
+                pending_contributions.append(
+                    (
+                        ContributionType.COMMIT,
+                        f"{repo}@{sha}",
+                        {
+                            "title": first_line,
+                            "url": entry.get("url"),
+                            "state": "committed",
+                            "createdAt": committed,
+                            "updatedAt": committed,
+                        },
+                    )
+                )
         elif not gh_present:
             errors.append(f"{repo}: gh CLI not installed; PR/issue/review sync skipped")
 
     for contribution_type, external_id, item in pending_contributions:
         await _upsert(contribution_type, external_id, item)
 
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.USER_CONTRIBUTION_LOGGED.value,
         {
             "project_id": project_id,
@@ -388,7 +446,7 @@ async def sync_github_contributions(
             "created": synced,
         },
         project_id=project_id,
-        entity_id=current_entity.id
+        entity_id=current_entity.id,
     )
     await db.commit()
 
@@ -404,26 +462,25 @@ async def sync_github_contributions(
     }
 
 
-@router.post("/projects/{project_id}/contributions", response_model=UserContributionResponse, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/projects/{project_id}/contributions", response_model=UserContributionResponse, status_code=status.HTTP_201_CREATED
+)
 async def log_project_contribution(
     project_id: int,
     contribution: UserContributionCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     if contribution.project_id != project_id:
         raise HTTPException(status_code=422, detail="Path project_id and body project_id must match")
     if contribution.entity_id is None:
         contribution.entity_id = current_entity.id
-    if not is_owner_or_manager(current_entity) and contribution.entity_id != current_entity.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only log your own contributions")
 
     db_contribution = UserContribution(**contribution.model_dump())
     db.add(db_contribution)
     await db.flush()
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.USER_CONTRIBUTION_LOGGED.value,
         {
             "contribution_id": db_contribution.id,
@@ -435,7 +492,7 @@ async def log_project_contribution(
             "status": db_contribution.status,
         },
         project_id=project_id,
-        entity_id=db_contribution.entity_id
+        entity_id=db_contribution.entity_id,
     )
     await db.commit()
     await db.refresh(db_contribution)

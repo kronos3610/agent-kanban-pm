@@ -17,8 +17,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
-import tests_helper  # noqa: F401  — autouse cleanup listeners
-
+import tests_helper  # noqa: F401  (imported for its side effects or fixtures)
 from agent_kanban_pm.app import app
 from agent_kanban_pm.models import ActivityType
 
@@ -35,9 +34,7 @@ def seeded(client):
     owner = client.get("/entities/me").json()
     headers = {"X-Entity-ID": str(owner["id"])}
 
-    project = client.post(
-        "/projects", json={"name": "Audit Test", "description": "d"}, headers=headers
-    ).json()
+    project = client.post("/projects", json={"name": "Audit Test", "description": "d"}, headers=headers).json()
     task = client.post(
         "/tasks",
         json={"title": "Audit task", "description": "d", "project_id": project["id"]},
@@ -94,9 +91,7 @@ def seeded(client):
 
 
 def test_launch_record_keeps_the_command_line(client, seeded):
-    feed = client.get(
-        f"/agents/activity?task_id={seeded['task_id']}", headers=seeded["headers"]
-    ).json()
+    feed = client.get(f"/agents/activity?task_id={seeded['task_id']}", headers=seeded["headers"]).json()
     launches = [row for row in feed if row["source"] == "assignment_launcher"]
     assert launches, f"no launch row in {feed}"
     assert "--dangerously-skip-permissions" in launches[0]["command"]
@@ -104,9 +99,7 @@ def test_launch_record_keeps_the_command_line(client, seeded):
 
 
 def test_launch_record_keeps_the_autonomy_it_ran_under(client, seeded):
-    feed = client.get(
-        f"/agents/activity?task_id={seeded['task_id']}", headers=seeded["headers"]
-    ).json()
+    feed = client.get(f"/agents/activity?task_id={seeded['task_id']}", headers=seeded["headers"]).json()
     launches = [row for row in feed if row["source"] == "assignment_launcher"]
     payload = json.loads(launches[0]["payload_json"])
     assert payload["autonomy"] == "auto"
@@ -119,9 +112,7 @@ def test_launch_record_keeps_the_autonomy_it_ran_under(client, seeded):
 
 
 def test_feed_filters_by_task(client, seeded):
-    feed = client.get(
-        f"/agents/activity?task_id={seeded['task_id']}", headers=seeded["headers"]
-    ).json()
+    feed = client.get(f"/agents/activity?task_id={seeded['task_id']}", headers=seeded["headers"]).json()
     assert len(feed) >= 2
     assert all(row["task_id"] == seeded["task_id"] for row in feed)
 
@@ -148,9 +139,7 @@ def test_feed_can_return_only_rows_that_recorded_a_command(client, seeded):
 
 
 def test_feed_rejects_an_unknown_activity_type(client, seeded):
-    response = client.get(
-        "/agents/activity?activity_type=not-a-real-type", headers=seeded["headers"]
-    )
+    response = client.get("/agents/activity?activity_type=not-a-real-type", headers=seeded["headers"])
     assert response.status_code == 422
 
 
@@ -176,15 +165,15 @@ def test_activity_feed_requires_authentication():
 
 def test_audit_command_is_registered_with_its_filters():
     """The CLI is the path a human uses when the server is down."""
-    from agent_kanban_pm.cli import cmd_audit, main  # noqa: F401
-    import agent_kanban_pm.cli as cli_module
     import argparse
     import inspect
 
+    import agent_kanban_pm.cli as cli_module
+    from agent_kanban_pm.cli import cmd_audit, main  # noqa: F401  (imported for its side effects or fixtures)
+
     source = inspect.getsource(cli_module.main)
     assert '"audit"' in source, "audit subcommand not registered"
-    for flag in ("--auto", "--commands", "--project", "--task", "--agent",
-                 "--since", "--limit", "--json"):
+    for flag in ("--auto", "--commands", "--project", "--task", "--agent", "--since", "--limit", "--json"):
         assert flag in source, f"audit is missing {flag}"
     assert isinstance(argparse.ArgumentParser(), argparse.ArgumentParser)
 
@@ -199,6 +188,5 @@ def test_audit_reads_the_database_not_the_http_api():
     assert "async_session_maker" in source
     for networked in ("httpx", "requests", "urlopen", "api_base"):
         assert networked not in source, (
-            f"cmd_audit reaches for {networked}; the trail must be readable "
-            f"with the server down"
+            f"cmd_audit reaches for {networked}; the trail must be readable with the server down"
         )

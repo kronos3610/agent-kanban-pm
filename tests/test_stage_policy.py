@@ -8,19 +8,23 @@ Covers AGENTS.md §11 tasks:
 """
 
 import json
-import pytest
 from datetime import UTC, datetime
 
+import pytest
+
 from agent_kanban_pm.models import (
-    StagePolicy, ReviewMode, Project, Stage, Task, TaskStatus,
-    Entity, EntityType, Role, ApprovalStatus, AgentSession,
-    AgentSessionStatus, OrchestrationDecision, DecisionType,
+    DecisionType,
+    ReviewMode,
+    StagePolicy,
 )
-from agent_kanban_pm.schemas import StagePolicyCreate, StagePolicyUpdate, StagePolicyResponse
 from agent_kanban_pm.runtime.stage_policy import (
-    normalize_stage_key, DEFAULT_POLICIES, validate_transition,
-    seed_default_policies, policy_roles, policy_outputs,
+    DEFAULT_POLICIES,
+    normalize_stage_key,
+    policy_outputs,
+    policy_roles,
+    validate_transition,
 )
+from agent_kanban_pm.schemas import StagePolicyCreate, StagePolicyResponse, StagePolicyUpdate
 
 
 class TestStagePolicyModel:
@@ -125,7 +129,10 @@ class TestStagePolicyHelpers:
 
     def test_policy_roles_from_json(self):
         policy = StagePolicy(
-            id=1, project_id=1, stage_id=1, stage_key="review",
+            id=1,
+            project_id=1,
+            stage_id=1,
+            stage_key="review",
             on_enter_roles_json=json.dumps(["diff_review", "test"]),
         )
         assert policy_roles(policy) == ["diff_review", "test"]
@@ -135,7 +142,10 @@ class TestStagePolicyHelpers:
 
     def test_policy_outputs_from_json(self):
         policy = StagePolicy(
-            id=1, project_id=1, stage_id=1, stage_key="review",
+            id=1,
+            project_id=1,
+            stage_id=1,
+            stage_key="review",
             required_outputs_json=json.dumps(["test_result"]),
         )
         assert policy_outputs(policy) == ["test_result"]
@@ -144,8 +154,11 @@ class TestStagePolicyHelpers:
 class TestTransitionValidation:
     def test_transition_orchestrator_allowed_to_orchestrator_only_stage(self):
         to_policy = StagePolicy(
-            project_id=1, stage_id=1, stage_key="backlog",
-            on_enter_roles_json="[]", required_outputs_json="[]",
+            project_id=1,
+            stage_id=1,
+            stage_key="backlog",
+            on_enter_roles_json="[]",
+            required_outputs_json="[]",
             requires_orchestrator_move=True,
         )
         result = validate_transition(
@@ -157,8 +170,11 @@ class TestTransitionValidation:
 
     def test_transition_worker_blocked_from_orchestrator_move_stage(self):
         to_policy = StagePolicy(
-            project_id=1, stage_id=1, stage_key="review",
-            on_enter_roles_json="[]", required_outputs_json="[]",
+            project_id=1,
+            stage_id=1,
+            stage_key="review",
+            on_enter_roles_json="[]",
+            required_outputs_json="[]",
             requires_orchestrator_move=True,
         )
         result = validate_transition(
@@ -171,8 +187,11 @@ class TestTransitionValidation:
 
     def test_transition_human_always_allowed(self):
         to_policy = StagePolicy(
-            project_id=1, stage_id=1, stage_key="review",
-            on_enter_roles_json="[]", required_outputs_json="[]",
+            project_id=1,
+            stage_id=1,
+            stage_key="review",
+            on_enter_roles_json="[]",
+            required_outputs_json="[]",
             requires_orchestrator_move=True,
         )
         result = validate_transition(
@@ -184,8 +203,11 @@ class TestTransitionValidation:
 
     def test_transition_critical_review_requires_human(self):
         to_policy = StagePolicy(
-            project_id=1, stage_id=1, stage_key="done",
-            on_enter_roles_json="[]", required_outputs_json="[]",
+            project_id=1,
+            stage_id=1,
+            stage_key="done",
+            on_enter_roles_json="[]",
+            required_outputs_json="[]",
             review_mode=ReviewMode.AUTO_THEN_HUMAN_FOR_CRITICAL,
             requires_orchestrator_move=True,
         )
@@ -200,7 +222,9 @@ class TestTransitionValidation:
 
     def test_transition_missing_required_outputs(self):
         to_policy = StagePolicy(
-            project_id=1, stage_id=1, stage_key="in_progress",
+            project_id=1,
+            stage_id=1,
+            stage_key="in_progress",
             on_enter_roles_json="[]",
             required_outputs_json=json.dumps(["implementation_plan"]),
             requires_orchestrator_move=True,
@@ -216,8 +240,11 @@ class TestTransitionValidation:
 
     def test_transition_review_mode_human_blocks_worker(self):
         to_policy = StagePolicy(
-            project_id=1, stage_id=1, stage_key="done",
-            on_enter_roles_json="[]", required_outputs_json="[]",
+            project_id=1,
+            stage_id=1,
+            stage_key="done",
+            on_enter_roles_json="[]",
+            required_outputs_json="[]",
             review_mode=ReviewMode.HUMAN,
             requires_orchestrator_move=True,
         )
@@ -255,9 +282,12 @@ class TestArchitectureCleanup:
 
     def test_finalize_session_does_not_complete_task(self):
         """Verify _finalize_completed_session does not change task status
-        or stage — it only marks the session done and records activity."""
-        from agent_kanban_pm.runtime.session_streamer import _finalize_completed_session
+        or stage — it only marks the session done and records activity.
+        """
         import inspect
+
+        from agent_kanban_pm.runtime.session_streamer import _finalize_completed_session
+
         source = inspect.getsource(_finalize_completed_session)
         assert "TaskStatus.COMPLETED" not in source
         assert "task.status" not in source or "task.status == TaskStatus.COMPLETED" in source
@@ -265,23 +295,29 @@ class TestArchitectureCleanup:
 
     def test_assign_orphaned_tasks_is_report_only(self):
         """Verify assign_orphaned_tasks is report-only: does not auto-assign."""
-        from agent_kanban_pm.runtime.assignment_launcher import AssignmentLauncher
         import inspect
+
+        from agent_kanban_pm.runtime.assignment_launcher import AssignmentLauncher
+
         source = inspect.getsource(AssignmentLauncher.assign_orphaned_tasks)
         assert "Auto-assigned" not in source or "Reported" in source
         assert "Orchestrator or human should assign" in source
 
     def test_scan_and_advance_does_not_move_cards(self):
         """Verify scan_and_advance_completed_tasks does not move cards."""
-        from agent_kanban_pm.runtime.assignment_launcher import AssignmentLauncher
         import inspect
+
+        from agent_kanban_pm.runtime.assignment_launcher import AssignmentLauncher
+
         source = inspect.getsource(AssignmentLauncher.scan_and_advance_completed_tasks)
         assert "task.stage_id" not in source
         assert "Auto-advanced" not in source
 
     def test_assignment_launcher_supports_non_git_workspace_fallback(self):
-        from agent_kanban_pm.runtime.assignment_launcher import AssignmentLauncher
         import inspect
+
+        from agent_kanban_pm.runtime.assignment_launcher import AssignmentLauncher
+
         source = inspect.getsource(AssignmentLauncher._launch_for_assignment)
         assert "workspace_path = project.path" in source
         assert "project workspace" in source
@@ -289,10 +325,13 @@ class TestArchitectureCleanup:
     @pytest.mark.asyncio
     async def test_assignment_event_preserves_explicit_role(self, monkeypatch):
         from agent_kanban_pm.runtime.assignment_launcher import AssignmentLauncher
+
         launcher = AssignmentLauncher()
         calls = []
+
         async def launch(task_id, agent_id, assigned_role=None, **kwargs):
             calls.append((task_id, agent_id, assigned_role))
+
         monkeypatch.setattr(launcher, "launch_for_assignment", launch)
         await launcher.handle_event({"data": {"task_id": 7, "entity_id": 9, "role": "diff_review"}})
         assert calls == [(7, 9, "diff_review")]

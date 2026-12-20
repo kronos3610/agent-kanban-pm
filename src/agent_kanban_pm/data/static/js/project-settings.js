@@ -16,7 +16,7 @@ function showSettingsToast(message, type) {
     try {
       await apiFetch('/ui/projects/' + PROJECT_ID + '/edit', {
         method: 'PATCH',
-        headers: {'Content-Type': 'application/json', 'x-entity-id': CURRENT_ENTITY_ID},
+        headers: window.entityHeaders({'Content-Type': 'application/json'}),
         body: JSON.stringify({name: name, description: desc, path: path})
       }, 'Failed to save settings');
       if (feedback) {
@@ -40,7 +40,7 @@ function showSettingsToast(message, type) {
     if (!confirmed) return;
     apiFetch('/ui/projects/' + PROJECT_ID, {
       method: 'DELETE',
-      headers: {'x-entity-id': CURRENT_ENTITY_ID}
+      headers: window.entityHeaders()
     }, 'Failed to delete project').then(function() {
       window.location.href = '/ui/projects';
     }).catch(function(err) {

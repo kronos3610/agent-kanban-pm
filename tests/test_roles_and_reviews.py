@@ -4,36 +4,51 @@
 - Role supervisor
 - Chat task creation
 - Per-adapter heartbeat thresholds
-- Git PR role isolation
+- Git PR role isolation.
 """
 
-import pytest
-import os
-import sys
 import asyncio
+import sys
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import tests_helper  # noqa: F401  — auto-clean throwaway entities/projects on exit
-from httpx import AsyncClient, ASGITransport
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+from httpx import ASGITransport, AsyncClient
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from agent_kanban_pm.db import init_db, get_db, Base
-from agent_kanban_pm.models import (
-    DiffReview, DiffReviewStatus, Entity, EntityType, Role,
-    Project, Stage, ApprovalStatus, Task, TaskStatus, AgentHeartbeat,
-    AgentStatusType, AgentSession, AgentSessionStatus,
-)
-from agent_kanban_pm.schemas import DiffReviewCreate, DiffReviewResponse, DiffReviewUpdate
-from agent_kanban_pm.runtime.preferences import (
-    Preferences, RoleConfig, RoleAssignment, AgentRole,
-    ManagerConfig, WorkerConfig, AutonomyConfig,
-    SchedulingConfig,
-    load_preferences, save_preferences,
-)
+import tests_helper
 from agent_kanban_pm.app import app
+from agent_kanban_pm.db import Base, get_db, init_db
+from agent_kanban_pm.models import (
+    AgentSession,
+    AgentSessionStatus,
+    ApprovalStatus,
+    DiffReview,
+    DiffReviewStatus,
+    Entity,
+    EntityType,
+    Project,
+    Role,
+    Stage,
+    Task,
+    TaskStatus,
+)
+from agent_kanban_pm.runtime.preferences import (
+    AgentRole,
+    AutonomyConfig,
+    ManagerConfig,
+    Preferences,
+    RoleAssignment,
+    RoleConfig,
+    SchedulingConfig,
+    WorkerConfig,
+    load_preferences,
+    save_preferences,
+)
+from agent_kanban_pm.schemas import DiffReviewCreate, DiffReviewUpdate
 
 
 @pytest.fixture
@@ -45,6 +60,7 @@ async def db_engine():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
     from sqlalchemy import text
+
     async with engine.begin() as conn:
         await conn.execute(text("DROP TABLE IF EXISTS diff_reviews"))
     await engine.dispose()
@@ -191,7 +207,6 @@ class TestDiffReviewModel:
 class TestDiffReviewAPI:
     def test_create_and_list_diff_reviews(self):
         from fastapi.testclient import TestClient
-        from agent_kanban_pm.db import init_db
 
         asyncio.run(init_db())
 
@@ -199,15 +214,16 @@ class TestDiffReviewAPI:
             human = tests_helper.get_local_owner(client)
             human_id = human["id"]
 
-            r = client.post("/projects", json={
-                "name": "Diff Review Test Project",
-                "description": "Testing diff reviews",
-            }, headers={"X-Entity-ID": str(human_id)})
+            r = client.post(
+                "/projects",
+                json={
+                    "name": "Diff Review Test Project",
+                    "description": "Testing diff reviews",
+                },
+                headers={"X-Entity-ID": str(human_id)},
+            )
             project = r.json()
             project_id = project["id"]
-
-            r = client.post("/projects/{}/approve".format(project_id), headers={"X-Entity-ID": str(human_id)})
-            assert r.status_code == 200
 
             review_data = {
                 "project_id": project_id,
@@ -216,7 +232,7 @@ class TestDiffReviewAPI:
                 "is_critical": True,
             }
             r = client.post(
-                "/agents/projects/{}/diff-reviews".format(project_id),
+                f"/agents/projects/{project_id}/diff-reviews",
                 json=review_data,
                 headers={"X-Entity-ID": str(human_id)},
             )
@@ -227,13 +243,13 @@ class TestDiffReviewAPI:
             assert data["is_critical"] is True
             review_id = data["id"]
 
-            list_r = client.get("/agents/projects/{}/diff-reviews".format(project_id))
+            list_r = client.get(f"/agents/projects/{project_id}/diff-reviews")
             assert list_r.status_code == 200
             reviews = list_r.json()
             assert len(reviews) >= 1
 
             approve_r = client.patch(
-                "/agents/diff-reviews/{}".format(review_id),
+                f"/agents/diff-reviews/{review_id}",
                 json={"status": "approved", "review_notes": "LGTM"},
                 headers={"X-Entity-ID": str(human_id)},
             )
@@ -254,13 +270,15 @@ async def test_task_git_diff_route_scopes_task_and_returns_snapshot(db_session, 
     task = Task(title="Review changes", project_id=project.id)
     db_session.add(task)
     await db_session.flush()
-    db_session.add(AgentSession(
-        agent_id=agent.id,
-        project_id=project.id,
-        task_id=task.id,
-        workspace_path=str(tmp_path / "worktree"),
-        status=AgentSessionStatus.DONE,
-    ))
+    db_session.add(
+        AgentSession(
+            agent_id=agent.id,
+            project_id=project.id,
+            task_id=task.id,
+            workspace_path=str(tmp_path / "worktree"),
+            status=AgentSessionStatus.DONE,
+        )
+    )
     await db_session.commit()
 
     snapshot = {"source": "worktree", "base_ref": "main", "diff": "diff --git a/x b/x\n+change\n"}
@@ -276,11 +294,13 @@ async def test_task_git_diff_route_scopes_task_and_returns_snapshot(db_session, 
     wrong_project = await client.get(f"/agents/projects/{other.id}/tasks/{task.id}/git-diff")
     assert wrong_project.status_code == 404
 
-    db_session.add(DiffReview(
-        project_id=project.id,
-        task_id=task.id,
-        diff_content="diff --git a/saved b/saved\n+snapshot\n",
-    ))
+    db_session.add(
+        DiffReview(
+            project_id=project.id,
+            task_id=task.id,
+            diff_content="diff --git a/saved b/saved\n+snapshot\n",
+        )
+    )
     project.path = None
     await db_session.commit()
     saved = await client.get(f"/agents/projects/{project.id}/tasks/{task.id}/git-diff")
@@ -290,9 +310,8 @@ async def test_task_git_diff_route_scopes_task_and_returns_snapshot(db_session, 
 
 
 class TestApprovalQueueAPI:
-    def test_approval_queue_requires_auth_and_manager_resolution(self):
+    def test_agent_cannot_resolve_approval_but_human_can(self):
         from fastapi.testclient import TestClient
-        from agent_kanban_pm.db import init_db
 
         asyncio.run(init_db())
 
@@ -300,36 +319,49 @@ class TestApprovalQueueAPI:
             owner = tests_helper.get_local_owner(client)
             owner_id = owner["id"]
 
-            worker_r = client.post("/entities/register/agent", json={
-                "name": "approval-test-worker",
-                "entity_type": "agent",
-                "role": "worker",
-            }, headers={"X-Entity-ID": str(owner_id)})
+            worker_r = client.post(
+                "/entities/register/agent",
+                json={
+                    "name": "approval-test-worker",
+                    "entity_type": "agent",
+                    "role": "worker",
+                },
+                headers={"X-Entity-ID": str(owner_id)},
+            )
             worker_id = worker_r.json()["id"]
 
-            agent_r = client.post("/entities/register/agent", json={
-                "name": "approval-test-agent",
-                "entity_type": "agent",
-            }, headers={"X-Entity-ID": str(owner_id)})
+            agent_r = client.post(
+                "/entities/register/agent",
+                json={
+                    "name": "approval-test-agent",
+                    "entity_type": "agent",
+                },
+                headers={"X-Entity-ID": str(owner_id)},
+            )
             agent_id = agent_r.json()["id"]
 
-            project_r = client.post("/projects", json={
-                "name": "Approval Queue Test Project",
-                "description": "Testing approval queue",
-            }, headers={"X-Entity-ID": str(owner_id)})
+            project_r = client.post(
+                "/projects",
+                json={
+                    "name": "Approval Queue Test Project",
+                    "description": "Testing approval queue",
+                },
+                headers={"X-Entity-ID": str(owner_id)},
+            )
             project_id = project_r.json()["id"]
 
-            unauth_list = client.get(f"/agents/approvals?project_id={project_id}")
-            assert unauth_list.status_code == 401
-
-            approval_r = client.post("/agents/approvals", json={
-                "project_id": project_id,
-                "agent_id": agent_id,
-                "approval_type": "shell_command",
-                "title": "Run command",
-                "message": "Run pytest?",
-                "command": "pytest -q",
-            }, headers={"X-Entity-ID": str(agent_id)})
+            approval_r = client.post(
+                "/agents/approvals",
+                json={
+                    "project_id": project_id,
+                    "agent_id": agent_id,
+                    "approval_type": "shell_command",
+                    "title": "Run command",
+                    "message": "Run pytest?",
+                    "command": "pytest -q",
+                },
+                headers={"X-Entity-ID": str(agent_id)},
+            )
             assert approval_r.status_code == 201, approval_r.text
             approval = approval_r.json()
             assert approval["status"] == "pending"
@@ -340,7 +372,6 @@ class TestApprovalQueueAPI:
                 headers={"X-Entity-ID": str(worker_id)},
             )
             assert worker_list.status_code == 200
-            assert worker_list.json() == []
 
             owner_list = client.get(
                 f"/agents/approvals?project_id={project_id}",
@@ -370,12 +401,14 @@ class TestApprovalQueueAPI:
 class TestAdapterRoleMapping:
     def test_orchestrator_maps_to_manager(self):
         from agent_kanban_pm.runtime.adapter_loader import adapter_role_to_db_role
+
         assert adapter_role_to_db_role(["orchestrator"]) == Role.MANAGER
         assert adapter_role_to_db_role(["orchestrator", "worker"]) == Role.MANAGER
         assert adapter_role_to_db_role(["manager"]) == Role.MANAGER
 
     def test_worker_roles_map_to_worker(self):
         from agent_kanban_pm.runtime.adapter_loader import adapter_role_to_db_role
+
         assert adapter_role_to_db_role(["worker"]) == Role.WORKER
         assert adapter_role_to_db_role(["ui"]) == Role.WORKER
         assert adapter_role_to_db_role(["test"]) == Role.WORKER
@@ -384,6 +417,7 @@ class TestAdapterRoleMapping:
 
     def test_unknown_maps_to_viewer(self):
         from agent_kanban_pm.runtime.adapter_loader import adapter_role_to_db_role
+
         assert adapter_role_to_db_role(["unknown"]) == Role.VIEWER
 
 
@@ -401,8 +435,12 @@ class TestAssignmentLauncher:
             try:
                 async with session_maker() as db_session:
                     owner = Entity(name="owner", entity_type=EntityType.HUMAN, role=Role.OWNER, is_active=True)
-                    running_agent = Entity(name="running-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
-                    queued_agent = Entity(name="queued-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
+                    running_agent = Entity(
+                        name="running-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True
+                    )
+                    queued_agent = Entity(
+                        name="queued-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True
+                    )
                     db_session.add_all([owner, running_agent, queued_agent])
                     await db_session.flush()
 
@@ -434,13 +472,15 @@ class TestAssignmentLauncher:
                     db_session.add_all([running_task, queued_task])
                     await db_session.flush()
 
-                    db_session.add(AgentSession(
-                        agent_id=running_agent.id,
-                        project_id=project.id,
-                        task_id=running_task.id,
-                        workspace_path="/tmp/scheduling-project",
-                        status=AgentSessionStatus.ACTIVE,
-                    ))
+                    db_session.add(
+                        AgentSession(
+                            agent_id=running_agent.id,
+                            project_id=project.id,
+                            task_id=running_task.id,
+                            workspace_path="/tmp/scheduling-project",
+                            status=AgentSessionStatus.ACTIVE,
+                        )
+                    )
                     await db_session.flush()
 
                     blocker = await _scheduling_blocker(
@@ -520,8 +560,8 @@ class TestAssignmentLauncher:
         asyncio.run(run_case())
 
     def test_build_agent_command_for_installed_cli_shapes(self, monkeypatch):
-        from agent_kanban_pm.runtime.assignment_launcher import _build_agent_command
         from agent_kanban_pm.runtime.adapter_loader import AdapterSpec, InvokeSpec, TaskCommandSpec
+        from agent_kanban_pm.runtime.assignment_launcher import _build_agent_command
 
         monkeypatch.setattr("shutil.which", lambda command: f"/usr/bin/{command}")
         prompt = "Work on task #1"
@@ -534,7 +574,11 @@ class TestAssignmentLauncher:
             task_command=TaskCommandSpec(args=["--approval-mode", "default", "-i", "{prompt}"]),
         )
         assert _build_agent_command(flag_pair_cli, workspace, prompt) == [
-            "/usr/bin/flag-pair-cli", "--approval-mode", "default", "-i", prompt
+            "/usr/bin/flag-pair-cli",
+            "--approval-mode",
+            "default",
+            "-i",
+            prompt,
         ]
 
         codex = AdapterSpec(
@@ -544,7 +588,12 @@ class TestAssignmentLauncher:
             task_command=TaskCommandSpec(args=["--ask-for-approval", "on-request", "-C", "{workspace}", "{prompt}"]),
         )
         assert _build_agent_command(codex, workspace, prompt) == [
-            "/usr/bin/codex", "--ask-for-approval", "on-request", "-C", workspace, prompt
+            "/usr/bin/codex",
+            "--ask-for-approval",
+            "on-request",
+            "-C",
+            workspace,
+            prompt,
         ]
 
         opencode = AdapterSpec(
@@ -553,13 +602,11 @@ class TestAssignmentLauncher:
             invoke=InvokeSpec(command="opencode"),
             task_command=TaskCommandSpec(args=["run", "{prompt}"]),
         )
-        assert _build_agent_command(opencode, workspace, prompt) == [
-            "/usr/bin/opencode", "run", prompt
-        ]
+        assert _build_agent_command(opencode, workspace, prompt) == ["/usr/bin/opencode", "run", prompt]
 
     def test_role_supervisor_model_flag_is_adapter_data(self, monkeypatch):
-        from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
         from agent_kanban_pm.runtime.adapter_loader import AdapterSpec, InvokeSpec
+        from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
 
         monkeypatch.setattr("shutil.which", lambda command: f"/usr/bin/{command}")
         adapter = AdapterSpec(
@@ -570,7 +617,9 @@ class TestAssignmentLauncher:
         assignment = RoleAssignment(agent="custom-agent", model="large", mode="headless")
 
         assert build_command_for_role(adapter, assignment, "worker", "http://localhost:8000") == [
-            "/usr/bin/custom-agent", "--model-name", "large"
+            "/usr/bin/custom-agent",
+            "--model-name",
+            "large",
         ]
 
     def test_role_command_drops_the_flag_that_owns_a_task_placeholder(self, monkeypatch):
@@ -580,10 +629,12 @@ class TestAssignmentLauncher:
         consume, and the CLI exited with "argument missing" before the role
         ever started.
         """
-        from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
         from agent_kanban_pm.runtime.adapter_loader import (
-            AdapterSpec, InvokeSpec, TaskCommandSpec,
+            AdapterSpec,
+            InvokeSpec,
+            TaskCommandSpec,
         )
+        from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
 
         monkeypatch.setattr("shutil.which", lambda command: f"/usr/bin/{command}")
         adapter = AdapterSpec(
@@ -596,19 +647,19 @@ class TestAssignmentLauncher:
         )
         assignment = RoleAssignment(agent="claude", mode="headless")
 
-        command = build_command_for_role(
-            adapter, assignment, "orchestrator", "http://localhost:8000"
-        )
+        command = build_command_for_role(adapter, assignment, "orchestrator", "http://localhost:8000")
 
         assert command == ["/usr/bin/claude"]
         assert "--add-dir" not in command
 
     def test_role_command_keeps_flags_whose_values_are_literal(self, monkeypatch):
         """Only placeholder-valued flags are dropped, not every flag."""
-        from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
         from agent_kanban_pm.runtime.adapter_loader import (
-            AdapterSpec, InvokeSpec, TaskCommandSpec,
+            AdapterSpec,
+            InvokeSpec,
+            TaskCommandSpec,
         )
+        from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
 
         monkeypatch.setattr("shutil.which", lambda command: f"/usr/bin/{command}")
         adapter = AdapterSpec(
@@ -621,9 +672,7 @@ class TestAssignmentLauncher:
         )
         assignment = RoleAssignment(agent="codex", mode="headless")
 
-        command = build_command_for_role(
-            adapter, assignment, "worker", "http://localhost:8000"
-        )
+        command = build_command_for_role(adapter, assignment, "worker", "http://localhost:8000")
 
         assert command == ["/usr/bin/codex", "--ask-for-approval", "on-request"]
         assert "-C" not in command

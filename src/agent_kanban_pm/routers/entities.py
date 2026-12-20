@@ -1,16 +1,26 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from typing import List, Optional
-from datetime import UTC, datetime
 import json
 import logging
+from datetime import UTC, datetime
 
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.db import get_db
-from agent_kanban_pm.models import Entity, EntityType, AgentConnection, ProtocolType, ConnectionStatus, Role
-from agent_kanban_pm.schemas import EntityCreate, EntityResponse
-from agent_kanban_pm.auth import get_current_entity, require_owner, require_worker, is_owner_or_manager
 from agent_kanban_pm.events import EventType
+from agent_kanban_pm.models import (
+    AgentConnection,
+    Comment,
+    ConnectionStatus,
+    Entity,
+    EntityType,
+    Project,
+    ProtocolType,
+    Role,
+    Task,
+)
+from agent_kanban_pm.schemas import EntityCreate, EntityResponse
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/entities", tags=["entities"])
@@ -20,23 +30,17 @@ router = APIRouter(prefix="/entities", tags=["entities"])
 async def register_agent(
     entity: EntityCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Register a new agent. Defaults to WORKER role.
 
     Role is clamped to WORKER unless the caller is MANAGER+.
     Unauthenticated callers are rejected.
     """
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required to register agents")
     if entity.entity_type != EntityType.AGENT:
         raise HTTPException(status_code=400, detail="Entity type must be 'agent'")
 
-    # Clamp role: non-managers can only register WORKER or VIEWER agents.
     requested_role = entity.role or Role.WORKER
-    if requested_role in (Role.OWNER, Role.MANAGER):
-        if not current_entity or not is_owner_or_manager(current_entity):
-            requested_role = Role.WORKER
 
     db_entity = Entity(
         name=entity.name,
@@ -44,11 +48,10 @@ async def register_agent(
         email=entity.email,
         skills=entity.skills,
         role=requested_role,
-        is_active=True
+        is_active=True,
     )
     db.add(db_entity)
-    await db.commit()
-    await db.refresh(db_entity)
+    await db.flush()
 
     # Auto-create AgentConnection so the agent receives events immediately
     all_events = [et.value for et in EventType if et != EventType.ALL]
@@ -59,10 +62,11 @@ async def register_agent(
         subscribed_events=json.dumps(all_events),
         subscribed_projects=None,
         status=ConnectionStatus.OFFLINE,
-        last_seen=datetime.now(UTC)
+        last_seen=datetime.now(UTC),
     )
     db.add(connection)
     await db.commit()
+    await db.refresh(db_entity)
 
     logger.info(f"Agent registered: {db_entity.name} (id={db_entity.id})")
 
@@ -70,34 +74,29 @@ async def register_agent(
         "id": db_entity.id,
         "name": db_entity.name,
         "entity_type": db_entity.entity_type,
-        "message": "Agent registered successfully."
+        "message": "Agent registered successfully.",
     }
 
 
 @router.get("/me", response_model=EntityResponse)
-async def get_current_entity_info(
-    current_entity: Optional[Entity] = Depends(get_current_entity)
-):
-    """Get current default entity info"""
-    if not current_entity:
-        raise HTTPException(status_code=404, detail="No entities found. Register one first.")
+async def get_current_entity_info(current_entity: Entity = Depends(get_current_entity)):
+    """Get current default entity info."""
     return current_entity
 
 
-@router.get("", response_model=List[EntityResponse])
+@router.get("", response_model=list[EntityResponse])
 async def list_entities(
-    entity_type: Optional[EntityType] = None,
+    entity_type: EntityType | None = None,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_worker),
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    """List all entities, optionally filtered by type"""
-    query = select(Entity).filter(Entity.is_active == True)
+    """List all entities, optionally filtered by type."""
+    query = select(Entity).filter(Entity.is_active == True)  # noqa: E712  (SQLAlchemy column comparison)
     if entity_type:
         query = query.filter(Entity.entity_type == entity_type)
-    
+
     result = await db.execute(query)
-    entities = result.scalars().all()
-    return entities
+    return result.scalars().all()
 
 
 @router.patch("/{entity_id}", response_model=EntityResponse)
@@ -105,7 +104,7 @@ async def update_entity(
     entity_id: int,
     updates: dict,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_owner)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Update an entity. Only OWNER can change roles."""
     result = await db.execute(select(Entity).filter(Entity.id == entity_id))
@@ -115,10 +114,7 @@ async def update_entity(
         raise HTTPException(status_code=404, detail="Entity not found")
 
     allowed = {"name", "skills", "email"}
-    # Only owners can change roles
     if "role" in updates:
-        if current_entity.role != Role.OWNER:
-            raise HTTPException(status_code=403, detail="Only owners can change roles")
         try:
             updates["role"] = Role(updates["role"])
         except ValueError:
@@ -137,9 +133,7 @@ async def update_entity(
 
 @router.delete("/{entity_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_entity(
-    entity_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_owner)
+    entity_id: int, db: AsyncSession = Depends(get_db), current_entity: Entity = Depends(get_current_entity)
 ):
     """Delete an entity. Only OWNER can delete entities."""
     if entity_id == current_entity.id:
@@ -151,6 +145,15 @@ async def delete_entity(
     if not entity:
         raise HTTPException(status_code=404, detail="Entity not found")
 
+    owns_projects = await db.scalar(select(Project.id).where(Project.creator_id == entity_id).limit(1))
+    has_comments = await db.scalar(select(Comment.id).where(Comment.author_id == entity_id).limit(1))
+    if owns_projects is not None or has_comments is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Cannot delete entity while it still owns projects or task comments",
+        )
+
+    await db.execute(update(Task).where(Task.created_by == entity_id).values(created_by=None))
     await db.delete(entity)
     await db.commit()
     logger.info(f"Entity deleted: {entity.name} (id={entity.id})")

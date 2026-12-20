@@ -8,16 +8,23 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
 from datetime import UTC, datetime
-from typing import Any, Iterable, List, Optional
+from pathlib import Path
+from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
-from agent_kanban_pm.runtime.adapter_loader import AdapterSpec, BUNDLED_ADAPTERS_DIR, discover_popular_clis, load_adapter
+from agent_kanban_pm.runtime.adapter_loader import (
+    BUNDLED_ADAPTERS_DIR,
+    AdapterSpec,
+    discover_popular_clis,
+    load_adapter,
+)
 from agent_kanban_pm.runtime.preferences import Preferences, load_preferences
 
 logger = logging.getLogger(__name__)
@@ -59,24 +66,70 @@ class StatusFrontmatter(BaseModel):
     Used for validation and structured access. Unknown fields are preserved
     via model_config so agent-written extra keys are not discarded.
     """
+
     model_config = {"extra": "allow"}
 
     state: str = "assigned"
     handoff_ready: bool = False
-    task_id: Optional[int] = None
-    project_id: Optional[int] = None
-    session_id: Optional[int] = None
-    run_token: Optional[str] = None
-    current_agent: Optional[str] = None
-    assigned_role: Optional[str] = None
-    workspace_path: Optional[str] = None
+    task_id: int | None = None
+    project_id: int | None = None
+    session_id: int | None = None
+    run_token: str | None = None
+    current_agent: str | None = None
+    assigned_role: str | None = None
+    workspace_path: str | None = None
     summary: str = ""
-    outputs: List[str] = Field(default_factory=list)
-    artifacts: List[dict[str, Any]] = Field(default_factory=list)
+    outputs: list[str] = Field(default_factory=list)
+    artifacts: list[dict[str, Any]] = Field(default_factory=list)
     signals_to_next: str = ""
     blockers: str = "none"
-    updated_at: Optional[str] = None
-    task_title: Optional[str] = None
+    updated_at: str | None = None
+    task_title: str | None = None
+
+    @field_validator("state", mode="before")
+    @classmethod
+    def _coerce_state(cls, value: Any) -> str:
+        if value is None:
+            return "assigned"
+        return str(value)
+
+    @field_validator("handoff_ready", mode="before")
+    @classmethod
+    def _coerce_handoff_ready(cls, value: Any) -> bool:
+        if value is None:
+            return False
+        return bool(value)
+
+    @field_validator("summary", "signals_to_next", "blockers", mode="before")
+    @classmethod
+    def _coerce_text_fields(cls, value: Any, info) -> str:
+        if value is None:
+            return "none" if info.field_name == "blockers" else ""
+        if isinstance(value, list):
+            if not value:
+                return "none" if info.field_name == "blockers" else ""
+            return "\n".join(str(item) for item in value if item is not None)
+        return str(value)
+
+    @field_validator("outputs", mode="before")
+    @classmethod
+    def _coerce_outputs(cls, value: Any) -> list[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value] if value.strip() else []
+        if isinstance(value, list):
+            return [str(item) for item in value if item is not None]
+        return []
+
+    @field_validator("artifacts", mode="before")
+    @classmethod
+    def _coerce_artifacts(cls, value: Any) -> list[dict[str, Any]]:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [item for item in value if isinstance(item, dict)]
+        return []
 
 
 def _validate_frontmatter(data: dict) -> StatusFrontmatter:
@@ -118,6 +171,7 @@ def profile_for_agent(agent_name: str) -> HandoffAgentProfile:
     # Try preferences first (allows standalone CLI roles to customise ownership)
     try:
         from agent_kanban_pm.runtime.preferences import load_preferences
+
         prefs = load_preferences()
         if prefs:
             for role_name, ra in prefs.get_role_assignments().items():
@@ -134,6 +188,7 @@ def profile_for_agent(agent_name: str) -> HandoffAgentProfile:
     # Try adapter YAML (data-driven)
     try:
         from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
+
         for spec in load_all_adapters():
             if spec.name == canonical:
                 return HandoffAgentProfile(
@@ -161,22 +216,23 @@ def agents_path_for_workspace(workspace_path: str | Path) -> Path:
     return Path(workspace_path) / "AGENTS.md"
 
 
+_FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
+
+
 def parse_status_frontmatter(status_text: str) -> dict[str, Any]:
     """Return STATUS.md YAML frontmatter as a dict."""
-    stripped = status_text.strip()
-    if not stripped.startswith("---"):
-        return {}
-    parts = stripped.split("---", 2)
-    if len(parts) < 3:
+    stripped = status_text.lstrip()
+    match = _FRONTMATTER_RE.match(stripped)
+    if not match:
         return {}
     try:
-        data = yaml.safe_load(parts[1]) or {}
+        data = yaml.safe_load(match.group(1)) or {}
     except yaml.YAMLError:
         return {}
     return data if isinstance(data, dict) else {}
 
 
-def parse_status_state(status_text: str) -> Optional[str]:
+def parse_status_state(status_text: str) -> str | None:
     """Return the YAML frontmatter `state` from a STATUS.md file."""
     data = parse_status_frontmatter(status_text)
     state = data.get("state")
@@ -188,8 +244,11 @@ def render_status_frontmatter(data: dict[str, Any]) -> str:
 
 
 def _status_body(content: str) -> str:
-    parts = content.split("---", 2)
-    return parts[2] if len(parts) == 3 and content.startswith("---") else ""
+    stripped = content.lstrip()
+    match = _FRONTMATTER_RE.match(stripped)
+    if not match:
+        return ""
+    return stripped[match.end() :]
 
 
 def _write_status(path: Path, data: dict[str, Any], body: str = "") -> None:
@@ -197,8 +256,11 @@ def _write_status(path: Path, data: dict[str, Any], body: str = "") -> None:
     temp_path = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent,
-            prefix=f".{path.name}.", delete=False,
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            delete=False,
         ) as handle:
             temp_path = Path(handle.name)
             handle.write(render_status_frontmatter(data) + body)
@@ -210,7 +272,7 @@ def _write_status(path: Path, data: dict[str, Any], body: str = "") -> None:
             temp_path.unlink(missing_ok=True)
 
 
-def read_status_state(path: Path) -> Optional[str]:
+def read_status_state(path: Path) -> str | None:
     if not path.exists():
         return None
     return parse_status_state(path.read_text(encoding="utf-8"))
@@ -222,18 +284,28 @@ def read_status_file(workspace_path: str | Path) -> dict[str, Any]:
     Returns a dict with keys: exists, path, frontmatter (raw dict),
     validated (StatusFrontmatter model), content, state, handoff_ready.
     """
-    path = status_path_for_workspace(workspace_path)
-    if not path.exists():
-        return {
-            "exists": False,
-            "path": str(path),
-            "frontmatter": {},
-            "validated": StatusFrontmatter(),
-            "content": "",
-            "state": None,
-            "handoff_ready": False,
-        }
-    content = path.read_text(encoding="utf-8")
+    workspace = Path(workspace_path)
+    path = status_path_for_workspace(workspace)
+    empty = {
+        "exists": False,
+        "path": str(path),
+        "frontmatter": {},
+        "validated": StatusFrontmatter(),
+        "content": "",
+        "state": None,
+        "handoff_ready": False,
+    }
+    try:
+        resolved_workspace = workspace.resolve()
+        if not path.exists():
+            return empty
+        if not path.resolve().is_relative_to(resolved_workspace):
+            logger.warning("Refusing to read STATUS.md outside workspace: %s", path)
+            return empty
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        logger.warning("Failed reading STATUS.md at %s: %s", path, exc)
+        return empty
     frontmatter = parse_status_frontmatter(content)
     validated = _validate_frontmatter(frontmatter)
     return {
@@ -280,7 +352,7 @@ def ensure_instruction_aliases(workspace_path: str | Path) -> dict[str, str]:
     agents_path = agents_path_for_workspace(workspace)
     results: dict[str, str] = {}
     if not agents_path.exists():
-        return {alias: "missing AGENTS.md" for alias in INSTRUCTION_ALIAS_FILENAMES}
+        return dict.fromkeys(INSTRUCTION_ALIAS_FILENAMES, "missing AGENTS.md")
 
     for alias in INSTRUCTION_ALIAS_FILENAMES:
         alias_path = workspace / alias
@@ -297,16 +369,16 @@ def ensure_instruction_aliases(workspace_path: str | Path) -> dict[str, str]:
     return results
 
 
-def initialize_status_file(
+def initialize_status_file(  # noqa: PLR0913
     workspace_path: str | Path,
     *,
-    task_id: Optional[int],
-    project_id: Optional[int],
+    task_id: int | None,
+    project_id: int | None,
     current_agent: str,
     assigned_role: str,
-    task_title: Optional[str] = None,
-    session_id: Optional[int] = None,
-    run_token: Optional[str] = None,
+    task_title: str | None = None,
+    session_id: int | None = None,
+    run_token: str | None = None,
     overwrite: bool = False,
 ) -> Path:
     """Create or update the worktree-local STATUS.md assignment header."""
@@ -326,18 +398,20 @@ def initialize_status_file(
     if not same_assignment or overwrite:
         data = {}
 
-    data.update({
-        "state": data.get("state") or "assigned",
-        "handoff_ready": bool(data.get("handoff_ready", False)),
-        "task_id": task_id,
-        "project_id": project_id,
-        "session_id": session_id,
-        "run_token": run_token,
-        "current_agent": current_agent,
-        "assigned_role": assigned_role,
-        "workspace_path": str(Path(workspace_path)),
-        "updated_at": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-    })
+    data.update(
+        {
+            "state": data.get("state") or "assigned",
+            "handoff_ready": bool(data.get("handoff_ready", False)),
+            "task_id": task_id,
+            "project_id": project_id,
+            "session_id": session_id,
+            "run_token": run_token,
+            "current_agent": current_agent,
+            "assigned_role": assigned_role,
+            "workspace_path": str(Path(workspace_path)),
+            "updated_at": datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        }
+    )
     if task_title:
         data["task_title"] = task_title
     data.setdefault("summary", "Task assigned; agent has not written a handoff summary yet.")
@@ -363,8 +437,8 @@ def update_status_file(workspace_path: str | Path, updates: dict[str, Any]) -> P
 
 
 def available_handoff_agents(
-    prefs: Optional[Preferences] = None,
-    adapters: Optional[Iterable[AdapterSpec]] = None,
+    prefs: Preferences | None = None,
+    adapters: Iterable[AdapterSpec] | None = None,
 ) -> list[str]:
     """Return agent names that can participate in branch-local handoff.
 
@@ -372,7 +446,10 @@ def available_handoff_agents(
     CLIs are candidates and are included so setup screens/CLI output can explain
     the whole handoff surface without registering anything.
     """
-    _normalize = lambda n: (n or "").strip().lower()
+
+    def _normalize(n):
+        return (n or "").strip().lower()
+
     names: set[str] = set()
     # Bundled choices must be visible even before the user's adapter cache is seeded.
     for path in BUNDLED_ADAPTERS_DIR.glob("*.yaml"):
@@ -382,6 +459,7 @@ def available_handoff_agents(
     # Include locally installed/custom adapters.
     try:
         from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
+
         names.update(_normalize(a.name) for a in load_all_adapters())
     except Exception:
         pass
@@ -404,7 +482,7 @@ def build_handoff_instructions(agent_name: str, workspace_path: str | Path) -> s
         else "Do the assigned work only inside your owned paths unless the task explicitly says otherwise."
     )
     return (
-        "Multi-agent handoff protocol:\n"
+        "Multi-agent handoff protocol:\n"  # noqa: S608
         "- Read AGENTS.md for instructions only; do not write mutable state there.\n"
         "- Agent-specific instruction aliases CLAUDE.md and CODEX.md should be symlinks to AGENTS.md.\n"
         f"- Agent profile: {profile.agent} -> {profile.role}.\n"

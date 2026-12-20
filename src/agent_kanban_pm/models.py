@@ -1,17 +1,34 @@
-from datetime import UTC, datetime
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Boolean, Float, Table, Enum as SQLEnum, Index, UniqueConstraint, text
-from sqlalchemy.orm import relationship, declarative_base
 import enum
+from datetime import UTC, datetime
+
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    text,
+)
+from sqlalchemy import Enum as SQLEnum
+from sqlalchemy.orm import declarative_base, relationship
+
 from agent_kanban_pm.runtime.stage_identity import default_stage_key, normalize_stage_key
 
 Base = declarative_base()
 
 # Association table for task assignments
 task_assignments = Table(
-    'task_assignments',
+    "task_assignments",
     Base.metadata,
-    Column('task_id', Integer, ForeignKey('tasks.id', ondelete='CASCADE')),
-    Column('entity_id', Integer, ForeignKey('entities.id', ondelete='CASCADE'))
+    Column("task_id", Integer, ForeignKey("tasks.id", ondelete="CASCADE")),
+    Column("entity_id", Integer, ForeignKey("entities.id", ondelete="CASCADE")),
+    Index("uq_task_assignments_task_entity", "task_id", "entity_id", unique=True),
 )
 
 
@@ -21,10 +38,10 @@ class EntityType(str, enum.Enum):
 
 
 class Role(str, enum.Enum):
-    OWNER = "owner"      # Full control, can manage other users
+    OWNER = "owner"  # Full control, can manage other users
     MANAGER = "manager"  # Can approve/reject projects, manage assignments
-    WORKER = "worker"    # Can work on tasks, self-assign
-    VIEWER = "viewer"    # Read-only access
+    WORKER = "worker"  # Can work on tasks, self-assign
+    VIEWER = "viewer"  # Read-only access
 
 
 class TaskStatus(str, enum.Enum):
@@ -42,7 +59,8 @@ class ApprovalStatus(str, enum.Enum):
 
 
 class Entity(Base):
-    """Unified model for both humans and agents"""
+    """Unified model for both humans and agents."""
+
     __tablename__ = "entities"
 
     id = Column(Integer, primary_key=True, index=True)
@@ -54,7 +72,7 @@ class Entity(Base):
     role = Column(SQLEnum(Role), default=Role.WORKER, nullable=False)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    
+
     # Relationships
     assigned_tasks = relationship("Task", secondary=task_assignments, back_populates="assignees")
     created_projects = relationship("Project", back_populates="creator")
@@ -77,7 +95,7 @@ class AgentConnection(Base):
     __tablename__ = "agent_connections"
 
     id = Column(Integer, primary_key=True)
-    entity_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'))
+    entity_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"))
     protocol = Column(SQLEnum(ProtocolType), nullable=False)
     config = Column(Text)  # JSON: webhook_url, a2a_endpoint, etc.
     subscribed_events = Column(Text)  # JSON array: ["task_moved", "task_assigned"]
@@ -96,12 +114,13 @@ class Project(Base):
     name = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     path = Column(Text, nullable=True)  # Filesystem path for folder-as-project
-    creator_id = Column(Integer, ForeignKey('entities.id'))
-    approval_status = Column(SQLEnum(ApprovalStatus), default=ApprovalStatus.PENDING)
+    creator_id = Column(Integer, ForeignKey("entities.id"))
+    # Legacy column: projects are no longer approved or rejected.
+    approval_status = Column(SQLEnum(ApprovalStatus), default=ApprovalStatus.APPROVED)
     is_demo = Column(Boolean, default=False, nullable=False, server_default=text("0"))
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
     updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
-    
+
     # Relationships
     creator = relationship("Entity", back_populates="created_projects")
     tasks = relationship("Task", back_populates="project", cascade="all, delete-orphan")
@@ -116,9 +135,9 @@ class Stage(Base):
     workflow_key = Column(String(255), nullable=True, default=default_stage_key)
     description = Column(Text, nullable=True)
     order = Column(Integer, nullable=False)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'))
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"))
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    
+
     # Relationships
     project = relationship("Project", back_populates="stages")
     tasks = relationship("Task", back_populates="stage")
@@ -135,24 +154,27 @@ class Task(Base):
     title = Column(String(255), nullable=False)
     description = Column(Text, nullable=True)
     status = Column(SQLEnum(TaskStatus), default=TaskStatus.PENDING)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'))
-    stage_id = Column(Integer, ForeignKey('stages.id', ondelete='SET NULL'), nullable=True)
-    parent_task_id = Column(Integer, ForeignKey('tasks.id'), nullable=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"))
+    stage_id = Column(Integer, ForeignKey("stages.id", ondelete="SET NULL"), nullable=True)
+    parent_task_id = Column(Integer, ForeignKey("tasks.id"), nullable=True)
     required_skills = Column(Text, nullable=True)  # Comma-separated skills
     priority = Column(Integer, default=0)
     sequence_order = Column(Integer, nullable=True)
-    created_by = Column(Integer, ForeignKey('entities.id'), nullable=True)
+    created_by = Column(Integer, ForeignKey("entities.id"), nullable=True)
     version = Column(Integer, default=0, nullable=False)
-    __mapper_args__ = {"version_id_col": version, "version_id_generator": lambda value: 0 if value is None else value + 1}
+    __mapper_args__ = {  # noqa: RUF012
+        "version_id_col": version,
+        "version_id_generator": lambda value: 0 if value is None else value + 1,
+    }
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
     updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
     completed_at = Column(DateTime, nullable=True)
-    
+
     # Relationships
     project = relationship("Project", back_populates="tasks")
     stage = relationship("Stage", back_populates="tasks")
     assignees = relationship("Entity", secondary=task_assignments, back_populates="assigned_tasks")
-    parent_task = relationship("Task", remote_side=[id], back_populates="subtasks")
+    parent_task = relationship("Task", remote_side=[id], back_populates="subtasks")  # noqa: A003
     subtasks = relationship("Task", back_populates="parent_task")
     comments = relationship("Comment", back_populates="task", cascade="all, delete-orphan")
     logs = relationship("TaskLog", back_populates="task", cascade="all, delete-orphan")
@@ -162,7 +184,7 @@ class TaskLog(Base):
     __tablename__ = "task_logs"
 
     id = Column(Integer, primary_key=True, index=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='CASCADE'))
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"))
     message = Column(Text, nullable=False)
     log_type = Column(String(50), default="info")  # info, error, thought, action
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
@@ -227,11 +249,12 @@ class AgentSessionStatus(str, enum.Enum):
 
 class AgentHeartbeat(Base):
     """Current agent state — upserted by workers, polled by manager."""
+
     __tablename__ = "agent_heartbeats"
 
     id = Column(Integer, primary_key=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), unique=True, nullable=False)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='SET NULL'), nullable=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), unique=True, nullable=False)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True)
     status_type = Column(SQLEnum(AgentStatusType), default=AgentStatusType.IDLE, nullable=False)
     message = Column(Text, nullable=True)
     updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
@@ -242,6 +265,7 @@ class AgentHeartbeat(Base):
 
 class AgentSession(Base):
     """A durable CLI-agent run scoped to a project workspace."""
+
     __tablename__ = "agent_sessions"
     __table_args__ = (
         Index(
@@ -256,15 +280,15 @@ class AgentSession(Base):
     )
 
     id = Column(Integer, primary_key=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), nullable=False, index=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='SET NULL'), nullable=True, index=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True)
     workspace_path = Column(Text, nullable=False)
     assigned_role = Column(String(100), nullable=True)
     run_token = Column(String(64), nullable=True)
     launch_request_id = Column(Integer, nullable=True, unique=True)
     launch_spec_json = Column(Text, nullable=True)
-    source_session_id = Column(Integer, nullable=True)
+    source_session_id = Column(Integer, nullable=True, index=True)
     work_revision = Column(String(64), nullable=True)
     review_base_revision = Column(String(64), nullable=True)
     handoff_outputs_json = Column(Text, nullable=True)
@@ -293,19 +317,22 @@ class UsageRecord(Base):
     Records contain counters and identifiers only. Prompt, response, and
     source-code content must never be persisted here.
     """
+
     __tablename__ = "usage_records"
     __table_args__ = (
         UniqueConstraint(
-            "session_id", "source", "external_session_id",
+            "session_id",
+            "source",
+            "external_session_id",
             name="uq_usage_record_source_session",
         ),
     )
 
     id = Column(Integer, primary_key=True)
-    session_id = Column(Integer, ForeignKey('agent_sessions.id', ondelete='CASCADE'), nullable=False, index=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='SET NULL'), nullable=True, index=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), nullable=False, index=True)
+    session_id = Column(Integer, ForeignKey("agent_sessions.id", ondelete="CASCADE"), nullable=False, index=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
     role = Column(String(100), nullable=True)
     cli = Column(String(100), nullable=False, index=True)
     model = Column(String(255), nullable=True)
@@ -333,13 +360,12 @@ class QuotaSnapshot(Base):
 
     Quota is account-wide and must not be inferred by summing UsageRecord.
     """
+
     __tablename__ = "quota_snapshots"
-    __table_args__ = (
-        Index("ix_quota_cli_window_observed", "cli", "window", "observed_at"),
-    )
+    __table_args__ = (Index("ix_quota_cli_window_observed", "cli", "window", "observed_at"),)
 
     id = Column(Integer, primary_key=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='SET NULL'), nullable=True, index=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="SET NULL"), nullable=True, index=True)
     cli = Column(String(100), nullable=False, index=True)
     plan_type = Column(String(100), nullable=True)
     window = Column(String(50), nullable=False, default="primary")
@@ -354,10 +380,11 @@ class QuotaSnapshot(Base):
 
 class ProjectWorkspace(Base):
     """One project can have multiple local workspaces/repos."""
+
     __tablename__ = "project_workspaces"
 
     id = Column(Integer, primary_key=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
     root_path = Column(Text, nullable=False)
     label = Column(String(255), nullable=True)
     is_primary = Column(Boolean, default=False, nullable=False)
@@ -370,11 +397,12 @@ class ProjectWorkspace(Base):
 
 class OrchestrationDecision(Base):
     """Durable manager-agent rationale for routing and coordination decisions."""
+
     __tablename__ = "orchestration_decisions"
 
     id = Column(Integer, primary_key=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
-    manager_agent_id = Column(Integer, ForeignKey('entities.id', ondelete='SET NULL'), nullable=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    manager_agent_id = Column(Integer, ForeignKey("entities.id", ondelete="SET NULL"), nullable=True, index=True)
     decision_type = Column(SQLEnum(DecisionType), default=DecisionType.OTHER, nullable=False)
     input_summary = Column(Text, nullable=True)
     rationale = Column(Text, nullable=False)
@@ -388,6 +416,7 @@ class OrchestrationDecision(Base):
 
 class TaskLease(Base):
     """Active work claim for a task/session, separate from assignment."""
+
     __tablename__ = "task_leases"
     __table_args__ = (
         Index(
@@ -401,9 +430,9 @@ class TaskLease(Base):
     )
 
     id = Column(Integer, primary_key=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='CASCADE'), nullable=False, index=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), nullable=False, index=True)
-    session_id = Column(Integer, ForeignKey('agent_sessions.id', ondelete='SET NULL'), nullable=True, index=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id = Column(Integer, ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(SQLEnum(LeaseStatus), default=LeaseStatus.ACTIVE, nullable=False)
     expires_at = Column(DateTime, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
@@ -416,15 +445,16 @@ class TaskLease(Base):
 
 class ActivitySummary(Base):
     """Human-readable rollup over a noisy activity range."""
+
     __tablename__ = "activity_summaries"
 
     id = Column(Integer, primary_key=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='SET NULL'), nullable=True, index=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='SET NULL'), nullable=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="SET NULL"), nullable=True, index=True)
     summary = Column(Text, nullable=False)
-    from_activity_id = Column(Integer, ForeignKey('agent_activities.id', ondelete='SET NULL'), nullable=True)
-    to_activity_id = Column(Integer, ForeignKey('agent_activities.id', ondelete='SET NULL'), nullable=True)
+    from_activity_id = Column(Integer, ForeignKey("agent_activities.id", ondelete="SET NULL"), nullable=True)
+    to_activity_id = Column(Integer, ForeignKey("agent_activities.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
 
     project = relationship("Project")
@@ -434,13 +464,14 @@ class ActivitySummary(Base):
 
 class AgentCheckpoint(Base):
     """Durable resume point for a task-scoped CLI agent session."""
+
     __tablename__ = "agent_checkpoints"
 
     id = Column(Integer, primary_key=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), nullable=False, index=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='CASCADE'), nullable=False, index=True)
-    session_id = Column(Integer, ForeignKey('agent_sessions.id', ondelete='SET NULL'), nullable=True, index=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id = Column(Integer, ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
     workspace_path = Column(Text, nullable=True)
     summary = Column(Text, nullable=False)
     terminal_tail = Column(Text, nullable=True)
@@ -456,13 +487,14 @@ class AgentCheckpoint(Base):
 
 class AgentActivity(Base):
     """Append-only activity log for agents."""
+
     __tablename__ = "agent_activities"
 
     id = Column(Integer, primary_key=True, index=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), nullable=False, index=True)
-    session_id = Column(Integer, ForeignKey('agent_sessions.id', ondelete='SET NULL'), nullable=True, index=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=True, index=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='SET NULL'), nullable=True, index=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
+    session_id = Column(Integer, ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=True, index=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True)
     activity_type = Column(SQLEnum(ActivityType), nullable=False)
     source = Column(String(100), nullable=True)
     message = Column(Text, nullable=False)
@@ -480,11 +512,12 @@ class AgentActivity(Base):
 
 class UserContribution(Base):
     """External contribution artifact such as a GitHub issue, PR, review, or commit."""
+
     __tablename__ = "user_contributions"
 
     id = Column(Integer, primary_key=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
-    entity_id = Column(Integer, ForeignKey('entities.id', ondelete='SET NULL'), nullable=True, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    entity_id = Column(Integer, ForeignKey("entities.id", ondelete="SET NULL"), nullable=True, index=True)
     contribution_type = Column(SQLEnum(ContributionType), nullable=False)
     provider = Column(String(50), default="github", nullable=False)
     external_id = Column(String(255), nullable=True)
@@ -501,6 +534,7 @@ class UserContribution(Base):
 
 class PendingEvent(Base):
     """Persisted event queue — shared between FastAPI server and MCP server processes."""
+
     __tablename__ = "pending_events"
     __table_args__ = (
         Index(
@@ -514,8 +548,8 @@ class PendingEvent(Base):
     )
 
     id = Column(Integer, primary_key=True, index=True)
-    outbox_event_id = Column(Integer, ForeignKey('outbox_events.id', ondelete='CASCADE'), nullable=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), index=True)
+    outbox_event_id = Column(Integer, ForeignKey("outbox_events.id", ondelete="CASCADE"), nullable=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), index=True)
     event_type = Column(String(100), nullable=False)
     payload = Column(Text, nullable=False)  # JSON
     project_id = Column(Integer, nullable=True)
@@ -555,13 +589,14 @@ class AgentApproval(Base):
     A running CLI agent that hits a permission prompt (run shell, write file,
     create PR, etc.) blocks until the human resolves the matching row.
     """
+
     __tablename__ = "agent_approvals"
 
     id = Column(Integer, primary_key=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='SET NULL'), nullable=True, index=True)
-    session_id = Column(Integer, ForeignKey('agent_sessions.id', ondelete='SET NULL'), nullable=True, index=True)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True)
+    session_id = Column(Integer, ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
     approval_type = Column(SQLEnum(ApprovalType), default=ApprovalType.OTHER, nullable=False)
     title = Column(String(255), nullable=False)
     message = Column(Text, nullable=False)
@@ -572,7 +607,7 @@ class AgentApproval(Base):
     update_version = Column(Integer, default=0, nullable=False)
     requested_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
     resolved_at = Column(DateTime, nullable=True)
-    resolved_by_entity_id = Column(Integer, ForeignKey('entities.id', ondelete='SET NULL'), nullable=True)
+    resolved_by_entity_id = Column(Integer, ForeignKey("entities.id", ondelete="SET NULL"), nullable=True)
     response_message = Column(Text, nullable=True)
 
     project = relationship("Project")
@@ -584,13 +619,14 @@ class AgentApproval(Base):
 
 class DiffReview(Base):
     """Critical diff review gate — required before security-sensitive code lands."""
+
     __tablename__ = "diff_reviews"
 
     id = Column(Integer, primary_key=True, index=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='SET NULL'), nullable=True, index=True)
-    reviewer_id = Column(Integer, ForeignKey('entities.id', ondelete='SET NULL'), nullable=True, index=True)
-    requester_id = Column(Integer, ForeignKey('entities.id', ondelete='SET NULL'), nullable=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True, index=True)
+    reviewer_id = Column(Integer, ForeignKey("entities.id", ondelete="SET NULL"), nullable=True, index=True)
+    requester_id = Column(Integer, ForeignKey("entities.id", ondelete="SET NULL"), nullable=True)
     work_revision = Column(String(64), nullable=True)
     base_revision = Column(String(64), nullable=True)
     diff_sha256 = Column(String(64), nullable=True)
@@ -619,12 +655,15 @@ class ReviewMode(str, enum.Enum):
 class StagePolicy(Base):
     """Per-project, per-stage policy that declares expected roles, required outputs,
     and review behaviour. The orchestrator reads policies to decide assignments
-    and card movement; the server stores and validates only."""
+    and card movement; the server stores and validates only.
+    """
+
     __tablename__ = "stage_policies"
+    __table_args__ = (Index("uq_stage_policies_project_stage", "project_id", "stage_id", unique=True),)
 
     id = Column(Integer, primary_key=True, index=True)
-    project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
-    stage_id = Column(Integer, ForeignKey('stages.id', ondelete='CASCADE'), nullable=False, index=True)
+    project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    stage_id = Column(Integer, ForeignKey("stages.id", ondelete="CASCADE"), nullable=False, index=True)
     stage_key = Column(String(100), nullable=False)
     on_enter_roles_json = Column(Text, default="[]")
     required_outputs_json = Column(Text, default="[]")
@@ -643,10 +682,10 @@ class Comment(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     content = Column(Text, nullable=False)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='CASCADE'))
-    author_id = Column(Integer, ForeignKey('entities.id'))
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"))
+    author_id = Column(Integer, ForeignKey("entities.id"))
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    
+
     # Relationships
     task = relationship("Task", back_populates="comments")
     author = relationship("Entity")
@@ -654,7 +693,8 @@ class Comment(Base):
 
 class OutboxEvent(Base):
     """Committed notifications shared by HTTP and MCP writers."""
-    __tablename__ = 'outbox_events'
+
+    __tablename__ = "outbox_events"
     id = Column(Integer, primary_key=True)
     payload = Column(Text, nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
@@ -668,31 +708,33 @@ class OutboxEvent(Base):
 
 class OutboxDelivery(Base):
     """Per-channel receipt so one failed delivery does not replay successful channels."""
-    __tablename__ = 'outbox_deliveries'
-    __table_args__ = (UniqueConstraint('event_id', 'channel', name='uq_outbox_delivery_channel'),)
+
+    __tablename__ = "outbox_deliveries"
+    __table_args__ = (UniqueConstraint("event_id", "channel", name="uq_outbox_delivery_channel"),)
     id = Column(Integer, primary_key=True)
-    event_id = Column(Integer, ForeignKey('outbox_events.id', ondelete='CASCADE'), nullable=False, index=True)
+    event_id = Column(Integer, ForeignKey("outbox_events.id", ondelete="CASCADE"), nullable=False, index=True)
     channel = Column(String(255), nullable=False)
     delivered_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
 
 
 class LaunchRequest(Base):
     """Durable execution intent, independent of notification delivery."""
-    __tablename__ = 'launch_requests'
+
+    __tablename__ = "launch_requests"
     id = Column(Integer, primary_key=True)
     event_id = Column(Integer, unique=True, nullable=False)
-    actor_id = Column(Integer, ForeignKey('entities.id', ondelete='SET NULL'), nullable=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='CASCADE'), nullable=False)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), nullable=False)
+    actor_id = Column(Integer, ForeignKey("entities.id", ondelete="SET NULL"), nullable=True)
+    task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False, index=True)
+    agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
     role = Column(String(100), nullable=True)
     source_session_id = Column(Integer, nullable=True)
     stage_id = Column(Integer, nullable=True)
     override_reason = Column(Text, nullable=True)
-    status = Column(String(32), default='queued', nullable=False, index=True)
+    status = Column(String(32), default="queued", nullable=False, index=True)
     attempts = Column(Integer, default=0, nullable=False)
     retry_at = Column(DateTime, nullable=True)
     last_error = Column(Text, nullable=True)
-    session_id = Column(Integer, nullable=True)
+    session_id = Column(Integer, nullable=True, index=True)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
     claimed_at = Column(DateTime, nullable=True, index=True)
     claim_token = Column(String(64), nullable=True)

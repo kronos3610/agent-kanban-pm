@@ -6,7 +6,7 @@ Local-first Kanban project management for humans and headless CLI agents.
 [Getting started](https://raman369ai.github.io/agent-kanban-pm/getting-started/) ·
 [PyPI](https://pypi.org/project/agent-kanban-pm/)
 
-Status: stable release (`0.8.0`) for local, single-user development.
+Status: stable release (`0.9.0`) for local, single-user development.
 The local runtime, board UI, per-task agent sessions, and MCP surface work and
 are covered by tests, including a database upgrade path. It is a single-operator
 tool by design: one shared token guards the local server, so do not expose it to
@@ -76,9 +76,13 @@ kanban init
 ## Run
 
 ```bash
-kanban run                    # server + UI + role supervisor
-kanban run --no-supervisor    # server + UI only
+kanban run                # server + UI; an agent starts when you start a task
+kanban run --supervisor   # also keep a standing orchestrator session open
+kanban doctor             # check that each assigned agent CLI can be launched
 ```
+
+`kanban run` does not open any agent session by itself. Add `--supervisor` for
+a standing orchestrator, and `--all-roles` with it for one session per role.
 
 - UI: `http://localhost:8000/ui/projects`
 - API docs: `http://localhost:8000/docs`
@@ -95,7 +99,11 @@ kanban run --no-supervisor    # server + UI only
    or answer a pending approval. The dashboard's **Needs attention** list and
    the board's **Needs me** filter take you directly to tasks waiting for a
    decision.
-4. Use **Plan work** for a larger request. Review and edit the proposed cards,
+4. When an agent finishes, the card moves to Review. Open its **Reviews** tab,
+   read the diff, then choose **Accept and merge** or write a note and choose
+   **Send back**.
+5. Use **Plan work** to add several cards at once: one line per card. A single
+   line becomes a single card. Review and edit the proposed cards,
    remove or deselect any you do not want, then choose **Create selected
    tasks**. Canceling the preview creates nothing.
 
@@ -137,7 +145,21 @@ kanban sheet                                      # compact status
 kanban audit                                      # what agents ran, and how
 kanban audit --auto --commands                    # only unsupervised runs
 kanban handoff status --workspace .               # inspect worktree state
+kanban doctor                                     # are the agent CLIs launchable?
+kanban worktrees list                             # task worktrees, size and state
+kanban worktrees prune                            # delete those whose task is done
 ```
+
+`kanban doctor` runs each assigned CLI's `--version` and `--help` (it never
+sends a prompt) and warns when an adapter passes a flag the CLI no longer
+lists. `kanban worktrees prune` asks before deleting, keeps anything with
+uncommitted changes, and leaves folders it cannot tie to this database alone
+unless you pass `--force`.
+
+A launch that cannot start (no workspace folder, no adapter, a role that does
+not run in the task's stage, or five failed attempts) stops as **failed** and
+shows its reason on the card with a **Retry** button. Waiting for a free slot
+is not a failure and keeps its place in the queue.
 
 ## Per-task execution
 
@@ -192,8 +214,21 @@ preview includes committed, staged, unstaged, and untracked text changes from
 the task worktree. If the worktree is gone, it shows committed task-branch
 changes or a saved review snapshot when available. An empty task branch cannot
 reconstruct uncommitted changes from a removed worktree. Pending saved reviews
-have **Approve** and **Reject** actions with optional notes. A decision closes
-the review record; it does not apply the patch, move the task, commit, or merge.
+have **Approve** and **Reject** actions with optional notes. That decision
+records an opinion on the saved patch only.
+
+**Your decision**, at the top of the same tab, is what finishes a task:
+
+- **Accept and merge** commits anything the agent left uncommitted (never
+  `STATUS.md`), merges the task branch into the branch checked out in your
+  project folder with a merge commit, moves the card to Done, and removes the
+  worktree and task branch. If the merge conflicts it is aborted and nothing
+  changes; resolve it in the worktree or send the task back.
+- **Send back** needs a note. The note is added to the task, the card returns
+  to In Progress, and the agent that did the work is started again with the
+  note in its prompt.
+
+Both are refused while an agent session is still running on the task.
 
 Handoff follows each stage's `workflow_key` (`backlog`, `to_do`,
 `in_progress`, `review`, `done`), not its label, so stages can be renamed
@@ -215,8 +250,8 @@ to `STATUS.md`.
 
 An explicit handoff uses `POST /agents/sessions/{id}/handoff` with
 `project_id`, `task_id`, the session's `run_token`, `state`, and a
-non-empty `summary`, plus the named `outputs` produced by the run. The session
-agent or an owner/manager may submit it.
+non-empty `summary`, plus the named `outputs` produced by the run. The
+`run_token` is what ties the handoff to its session.
 
 ## Bundled agent adapters
 
@@ -241,8 +276,8 @@ The project Activity workbench includes a **Usage** tab with per-agent input,
 output, reasoning, cache, cost, and account-quota headroom. Agents or local
 collectors report cumulative counters to `POST /agents/sessions/{id}/usage`
 and account quota to `POST /agents/quota`; repeat reports update the same
-ledger row instead of double-counting it. Usage and quota endpoints require an
-authenticated local entity and never store prompts or response content.
+ledger row instead of double-counting it. Usage and quota endpoints never
+store prompts or response content.
 
 Fallback routing is opt-in per role in `~/.kanban/preferences.yaml`:
 
@@ -348,9 +383,19 @@ KANBAN_AGENT_NAME=codex KANBAN_AGENT_ROLE=worker kanban-mcp
 `KANBAN_AGENT_NAME` must match an adapter entity loaded from
 `~/.kanban/agents/`.
 
+Task agents are shown a short tool list (read the task, comment, report
+status, request approval, move the task, request a diff review). The
+orchestrator also gets the planning and assignment tools. Set
+`KANBAN_MCP_TOOLS=all` to list every tool; unlisted tools remain callable.
+
 ## Identity
 
-- Humans: `X-Entity-ID` header
+- The human who runs the install is the caller of every request by default.
+- An agent process calling HTTP may send `X-Entity-ID` so its actions are
+  attributed to it.
+- Roles are labels that route work to an agent. They are not permission
+  levels; the per-instance token is the only gate. One rule remains: an agent
+  cannot approve its own approval request or its own diff review.
 - Agents: `KANBAN_AGENT_NAME` env var
 - Local-first, single-user. No auth server.
 
@@ -375,7 +420,8 @@ Install the regular development tools and run the fast checks:
 
 ```bash
 pip install -e ".[dev]"
-flake8 src tests
+ruff check src tests && ruff format --check src tests
+pre-commit install            # once: run the checks on every commit
 pytest
 python -m build
 twine check dist/*
@@ -409,13 +455,13 @@ the packaged runtime.
 
 ## Roadmap
 
-Version `0.8.0` adds live agent activity directly on task cards, assignment-
-gated one-click Start actions, an idempotent Git/PR handoff control for Review,
-and a zero-install `uvx` path while retaining the durable launch scheduler,
-current-revision evidence, and completion gates.
-The next architectural work is to review
-service boundaries for projects, sessions, approvals, and transitions, and to
-decide when the tested versioned SQLite upgrades should move to Alembic.
+Version `0.9.0` gives Review an ending (Accept and merge, or Send back with a
+note), removes the role-based permission layer, stops launches that cannot
+start instead of retrying them, and adds `kanban doctor` and
+`kanban worktrees`. Schema changes are now Alembic revisions.
+The next architectural work is to review service boundaries for projects,
+sessions, approvals, and transitions, and to retire coordination tables that
+nothing acts on.
 
 Usage accounting, quota-aware model routing, and cross-CLI task continuation
 are planned separately in [usage-routing.md](docs/plans/usage-routing.md).

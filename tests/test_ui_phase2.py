@@ -7,11 +7,11 @@ from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
 
+import tests_helper
 from agent_kanban_pm.app import app
 from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.models import AgentSession, AgentSessionStatus, Entity, EntityType, Role
 from agent_kanban_pm.routers import ui
-import tests_helper
 
 
 def _step_is_complete(html: str, step_id: str) -> bool:
@@ -25,11 +25,18 @@ def test_setup_queues_then_assigns_and_requires_a_real_session(monkeypatch, tmp_
 
     async def configured_roles():
         return {
-            "roles": [{
-                "role": "worker", "agent": agent_name, "display_name": "Phase 2 worker",
-                "command": "worker-cli", "model": "default", "mode": "headless",
-                "autonomy": "supervised", "installed": True,
-            }],
+            "roles": [
+                {
+                    "role": "worker",
+                    "agent": agent_name,
+                    "display_name": "Phase 2 worker",
+                    "command": "worker-cli",
+                    "model": "default",
+                    "mode": "headless",
+                    "autonomy": "supervised",
+                    "installed": True,
+                }
+            ],
             "candidates": [],
             "role_names": ["worker"],
         }
@@ -40,7 +47,6 @@ def test_setup_queues_then_assigns_and_requires_a_real_session(monkeypatch, tmp_
         created = client.post("/projects", json={"name": "Phase 2 setup"}, headers=headers)
         assert created.status_code == 201, created.text
         project_id = created.json()["id"]
-        assert client.post(f"/projects/{project_id}/approve", json={}, headers=headers).status_code == 200
         updated = client.patch(
             f"/ui/projects/{project_id}/edit",
             json={"path": str(tmp_path)},
@@ -66,7 +72,11 @@ def test_setup_queues_then_assigns_and_requires_a_real_session(monkeypatch, tmp_
 
         queued = client.patch(
             f"/ui/tasks/{task_id}/move",
-            json={"stage_id": stages["To Do"], "status": "pending", "override_reason": "Queue this setup task for the configured worker."},
+            json={
+                "stage_id": stages["To Do"],
+                "status": "pending",
+                "override_reason": "Queue this setup task for the configured worker.",
+            },
             headers=headers,
         )
         assert queued.status_code == 200, queued.text
@@ -86,7 +96,11 @@ def test_setup_queues_then_assigns_and_requires_a_real_session(monkeypatch, tmp_
         # Moving a stage/status manually cannot complete the execution step.
         moved = client.patch(
             f"/ui/tasks/{task_id}/move",
-            json={"stage_id": stages["In Progress"], "status": "in_progress", "override_reason": "Exercise the manual stage path without starting an agent."},
+            json={
+                "stage_id": stages["In Progress"],
+                "status": "in_progress",
+                "override_reason": "Exercise the manual stage path without starting an agent.",
+            },
             headers=headers,
         )
         assert moved.status_code == 200, moved.text
@@ -95,14 +109,19 @@ def test_setup_queues_then_assigns_and_requires_a_real_session(monkeypatch, tmp_
         async def create_failed_session():
             async with async_session_maker() as db:
                 agent = Entity(
-                    name=agent_name, entity_type=EntityType.AGENT,
-                    role=Role.WORKER, is_active=True,
+                    name=agent_name,
+                    entity_type=EntityType.AGENT,
+                    role=Role.WORKER,
+                    is_active=True,
                 )
                 db.add(agent)
                 await db.flush()
                 session = AgentSession(
-                    agent_id=agent.id, project_id=project_id, task_id=task_id,
-                    workspace_path=str(tmp_path), status=AgentSessionStatus.ERROR,
+                    agent_id=agent.id,
+                    project_id=project_id,
+                    task_id=task_id,
+                    workspace_path=str(tmp_path),
+                    status=AgentSessionStatus.ERROR,
                     ended_at=datetime.now(UTC),
                 )
                 db.add(session)

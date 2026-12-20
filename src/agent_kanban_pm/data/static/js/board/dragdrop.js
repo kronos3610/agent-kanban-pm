@@ -116,7 +116,7 @@
 
     function requestDoneTransition(taskId, parentModalId) {
         return apiFetch(
-            '/ui/tasks/' + taskId + '/completion-gates',
+            '/ui/api/tasks/' + taskId + '/completion-gates',
             {},
             'Could not check completion gates'
         ).then(function(completion) {
@@ -177,16 +177,22 @@
         updateColumnCount(oldStageId, -1);
         updateColumnCount(newStageId, 1);
         expectLocalMove(taskId, newStageId);
+        var movePayload = {
+            stage_id: parseInt(newStageId),
+            status: newStatus,
+            summary: moveOptions.overrideReason || '',
+            override_reason: moveOptions.overrideReason || ''
+        };
+        if (card.dataset.version) {
+            var parsedVersion = Number(card.dataset.version);
+            if (Number.isInteger(parsedVersion)) movePayload.version = parsedVersion;
+        }
         return apiFetch('/ui/tasks/' + taskId + '/move', {
             method: 'PATCH',
-            headers: { 'Content-Type': 'application/json', 'x-entity-id': CURRENT_ENTITY_ID },
-            body: JSON.stringify({
-                stage_id: parseInt(newStageId),
-                status: newStatus,
-                summary: moveOptions.overrideReason || '',
-                override_reason: moveOptions.overrideReason || ''
-            })
-        }, 'Failed to update task').then(function() {
+            headers: window.entityHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify(movePayload)
+        }, 'Failed to update task').then(function(res) {
+            if (res && res.task && res.task.version !== undefined) card.dataset.version = String(res.task.version);
             card.setAttribute('aria-label', 'Task ' +
                 (card.querySelector('.task-title-revamp') || {}).textContent + ' in ' + stageName +
                 '. Use left and right arrow keys to move.');

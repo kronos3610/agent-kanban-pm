@@ -1,40 +1,53 @@
+import json
+from collections import Counter
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
+from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import case, select, func
 from sqlalchemy.orm import selectinload
-from typing import Optional
-from collections import Counter
-import json
 
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.db import get_db
 from agent_kanban_pm.models import (
-    Project, Task, Entity, Stage, EntityType, TaskStatus, ApprovalStatus,
-    AgentSession, AgentSessionStatus, AgentApproval, AgentApprovalStatus,
-    AgentActivity, LaunchRequest, StagePolicy,
+    AgentActivity,
+    AgentApproval,
+    AgentApprovalStatus,
+    AgentSession,
+    AgentSessionStatus,
+    Entity,
+    EntityType,
+    LaunchRequest,
+    Project,
+    Stage,
+    StagePolicy,
+    Task,
+    TaskStatus,
 )
-from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.runtime.stage_identity import STAGE_STATUSES
+
+from . import roles
 from ._common import (
-    templates,
     ACTIVITY_LABELS,
     MEANINGFUL_ACTIVITY_TYPES,
     _activity_preview,
     _utc_iso,
+    templates,
 )
-from . import roles
+
+
+def active_launch_task_ids(sessions) -> set:
+    return {s.task_id for s in sessions if s.task_id and s.ended_at is None}
+
 
 router = APIRouter(include_in_schema=False)
 
 
 @router.get("/", response_class=HTMLResponse)
 async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
-    """Dashboard page"""
+    """Dashboard page."""
     projects_result = await db.execute(select(Project))
-    visible_projects = [
-        p for p in projects_result.scalars().all()
-        if p.approval_status != ApprovalStatus.REJECTED
-    ]
+    visible_projects = list(projects_result.scalars().all())
     total_tasks = await db.execute(select(func.count(Task.id)))
     completed_tasks = await db.execute(select(func.count(Task.id)).where(Task.status == TaskStatus.COMPLETED))
     role_payload = await roles._role_assignment_payload()
@@ -43,37 +56,65 @@ async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
         "total_projects": len(visible_projects),
         "total_tasks": total_tasks.scalar(),
         "completed_tasks": completed_tasks.scalar(),
-        "total_entities": len(role_payload["roles"])
+        "total_entities": len(role_payload["roles"]),
     }
 
     recent_projects = sorted(visible_projects, key=lambda p: p.created_at, reverse=True)[:5]
 
+    recent_ids = [p.id for p in recent_projects]
+    task_counts_by_project = {}
+    if recent_ids:
+        count_rows = (
+            await db.execute(
+                select(Task.project_id, func.count(Task.id))
+                .where(Task.project_id.in_(recent_ids))
+                .group_by(Task.project_id)
+            )
+        ).all()
+        task_counts_by_project = dict(count_rows)
     for project in recent_projects:
-        task_count_result = await db.execute(
-            select(func.count(Task.id)).where(Task.project_id == project.id)
-        )
-        project.task_count = task_count_result.scalar()
+        project.task_count = task_counts_by_project.get(project.id, 0)
 
-    result = await db.execute(
-        select(Task).order_by(Task.created_at.desc()).limit(6)
-    )
+    result = await db.execute(select(Task).order_by(Task.created_at.desc()).limit(6))
     recent_tasks = result.scalars().all()
 
     visible_ids = {project.id for project in visible_projects}
-    task_rows = (await db.execute(select(Task).where(Task.project_id.in_(visible_ids)))).scalars().all() if visible_ids else []
+    task_rows = (
+        (await db.execute(select(Task).where(Task.project_id.in_(visible_ids)))).scalars().all() if visible_ids else []
+    )
     tasks_by_id = {task.id: task for task in task_rows}
-    approval_rows = (await db.execute(
-        select(AgentApproval).where(
-            AgentApproval.project_id.in_(visible_ids),
-            AgentApproval.status == AgentApprovalStatus.PENDING,
-        ).order_by(AgentApproval.requested_at.desc())
-    )).scalars().all() if visible_ids else []
-    session_rows = (await db.execute(
-        select(AgentSession).where(
-            AgentSession.project_id.in_(visible_ids),
-            AgentSession.task_id.is_not(None),
-        ).order_by(AgentSession.started_at.desc(), AgentSession.id.desc())
-    )).scalars().all() if visible_ids else []
+    approval_rows = (
+        (
+            await db.execute(
+                select(AgentApproval)
+                .where(
+                    AgentApproval.project_id.in_(visible_ids),
+                    AgentApproval.status == AgentApprovalStatus.PENDING,
+                )
+                .order_by(AgentApproval.requested_at.desc())
+            )
+        )
+        .scalars()
+        .all()
+        if visible_ids
+        else []
+    )
+    session_rows = (
+        (
+            await db.execute(
+                select(AgentSession)
+                .where(
+                    AgentSession.project_id.in_(visible_ids),
+                    AgentSession.task_id.is_not(None),
+                )
+                .order_by(AgentSession.started_at.desc(), AgentSession.id.desc())
+            )
+        )
+        .scalars()
+        .all()
+        if visible_ids
+        else []
+    )
     latest_sessions = {}
     for session in session_rows:
         latest_sessions.setdefault(session.task_id, session)
@@ -81,56 +122,78 @@ async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
     for approval in approval_rows:
         task = tasks_by_id.get(approval.task_id)
         if task:
-            attention.append({"kind": "Approval", "title": approval.title,
-                              "task": task, "detail": "Agent is waiting for a decision"})
+            attention.append(
+                {"kind": "Approval", "title": approval.title, "task": task, "detail": "Agent is waiting for a decision"}
+            )
     for task in task_rows:
         latest = latest_sessions.get(task.id)
         if latest and latest.status == AgentSessionStatus.ERROR:
-            attention.append({"kind": "Failed session", "title": task.title,
-                              "task": task, "detail": "Inspect the failed run"})
+            attention.append(
+                {"kind": "Failed session", "title": task.title, "task": task, "detail": "Inspect the failed run"}
+            )
     for task in task_rows:
         if task.status == TaskStatus.IN_REVIEW:
-            attention.append({"kind": "Ready for review", "title": task.title,
-                              "task": task, "detail": "Review the result"})
+            attention.append(
+                {"kind": "Ready for review", "title": task.title, "task": task, "detail": "Review the result"}
+            )
 
-    return templates.TemplateResponse(request, "dashboard.html", {
-        "request": request,
-        "stats": stats,
-        "recent_projects": recent_projects,
-        "recent_tasks": recent_tasks,
-        "attention": attention[:12],
-    })
+    return templates.TemplateResponse(
+        request,
+        "dashboard.html",
+        {
+            "request": request,
+            "stats": stats,
+            "recent_projects": recent_projects,
+            "recent_tasks": recent_tasks,
+            "attention": attention[:12],
+        },
+    )
 
 
 @router.get("/ui/projects", response_class=HTMLResponse)
 async def ui_projects(
     request: Request,
-    all: bool = False,
+    all: bool = False,  # noqa: A002  (public query parameter name)
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    """Projects list page"""
+    """Projects list page."""
     result = await db.execute(
         select(Project)
         .options(selectinload(Project.stages), selectinload(Project.tasks))
         .order_by(Project.created_at.desc())
     )
-    projects = result.scalars().all()
-    if not all:
-        projects = [
-            p for p in projects
-            if p.approval_status != ApprovalStatus.REJECTED
-        ]
+    projects = list(result.scalars().all())
 
     project_ids = {project.id for project in projects}
-    pending_rows = (await db.execute(select(AgentApproval.project_id).where(
-        AgentApproval.project_id.in_(project_ids),
-        AgentApproval.status == AgentApprovalStatus.PENDING,
-    ))).scalars().all() if project_ids else []
+    pending_rows = (
+        (
+            await db.execute(
+                select(AgentApproval.project_id).where(
+                    AgentApproval.project_id.in_(project_ids),
+                    AgentApproval.status == AgentApprovalStatus.PENDING,
+                )
+            )
+        )
+        .scalars()
+        .all()
+        if project_ids
+        else []
+    )
     pending_counts = Counter(pending_rows)
-    session_rows = (await db.execute(select(AgentSession).where(
-        AgentSession.project_id.in_(project_ids), AgentSession.task_id.is_not(None)
-    ).order_by(AgentSession.started_at.desc(), AgentSession.id.desc()))).scalars().all() if project_ids else []
+    session_rows = (
+        (
+            await db.execute(
+                select(AgentSession)
+                .where(AgentSession.project_id.in_(project_ids), AgentSession.task_id.is_not(None))
+                .order_by(AgentSession.started_at.desc(), AgentSession.id.desc())
+            )
+        )
+        .scalars()
+        .all()
+        if project_ids
+        else []
+    )
     latest_sessions = {}
     for session in session_rows:
         latest_sessions.setdefault(session.task_id, session)
@@ -138,26 +201,34 @@ async def ui_projects(
         project.ui_total = len(project.tasks)
         project.ui_completed = sum(task.status == TaskStatus.COMPLETED for task in project.tasks)
         project.ui_blocked = sum(
-            task.status == TaskStatus.BLOCKED or
-            (latest_sessions.get(task.id) is not None and
-             latest_sessions[task.id].status in (AgentSessionStatus.BLOCKED, AgentSessionStatus.ERROR))
+            task.status == TaskStatus.BLOCKED
+            or (
+                latest_sessions.get(task.id) is not None
+                and latest_sessions[task.id].status in (AgentSessionStatus.BLOCKED, AgentSessionStatus.ERROR)
+            )
             for task in project.tasks
         )
-        project.ui_attention = project.ui_blocked + pending_counts.get(project.id, 0) + sum(
-            task.status == TaskStatus.IN_REVIEW for task in project.tasks
+        project.ui_attention = (
+            project.ui_blocked
+            + pending_counts.get(project.id, 0)
+            + sum(task.status == TaskStatus.IN_REVIEW for task in project.tasks)
         )
 
     agents_result = await db.execute(
-        select(Entity).filter(Entity.entity_type == EntityType.AGENT, Entity.is_active == True)
+        select(Entity).filter(Entity.entity_type == EntityType.AGENT, Entity.is_active == True)  # noqa: E712  (SQLAlchemy column comparison)
     )
     agents = agents_result.scalars().all()
 
-    return templates.TemplateResponse(request, "projects.html", {
-        "request": request,
-        "projects": projects,
-        "agents": agents,
-        "current_entity": current_entity,
-    })
+    return templates.TemplateResponse(
+        request,
+        "projects.html",
+        {
+            "request": request,
+            "projects": projects,
+            "agents": agents,
+            "current_entity": current_entity,
+        },
+    )
 
 
 @router.get("/ui/projects/{project_id}/board", response_class=HTMLResponse)
@@ -165,9 +236,9 @@ async def project_kanban_board(
     request: Request,
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    """Kanban board for a project"""
+    """Kanban board for a project."""
     result = await db.execute(
         select(Project)
         .filter(Project.id == project_id)
@@ -175,7 +246,7 @@ async def project_kanban_board(
             selectinload(Project.stages).selectinload(Stage.tasks).selectinload(Task.assignees),
             selectinload(Project.stages).selectinload(Stage.tasks).selectinload(Task.subtasks),
             selectinload(Project.stages).selectinload(Stage.tasks).selectinload(Task.comments),
-            selectinload(Project.creator)
+            selectinload(Project.creator),
         )
     )
     project = result.scalar_one_or_none()
@@ -210,10 +281,12 @@ async def project_kanban_board(
                 AgentActivity.activity_type,
                 AgentActivity.message,
                 AgentActivity.created_at,
-                func.row_number().over(
+                func.row_number()
+                .over(
                     partition_by=AgentActivity.task_id,
                     order_by=(activity_priority, AgentActivity.id.desc()),
-                ).label("activity_rank"),
+                )
+                .label("activity_rank"),
             )
             .join(Entity, Entity.id == AgentActivity.agent_id)
             .where(
@@ -222,9 +295,7 @@ async def project_kanban_board(
             )
             .subquery()
         )
-        activity_result = await db.execute(
-            select(ranked_activity).where(ranked_activity.c.activity_rank == 1)
-        )
+        activity_result = await db.execute(select(ranked_activity).where(ranked_activity.c.activity_rank == 1))
         for row in activity_result.mappings():
             activity_type = getattr(row["activity_type"], "value", row["activity_type"])
             latest_activity_by_task[row["task_id"]] = {
@@ -268,9 +339,27 @@ async def project_kanban_board(
         for task_id, launch_status in launch_result:
             open_launch_by_task.setdefault(task_id, launch_status)
 
-    review_task_ids = [
-        task.id for stage in project.stages if stage.key == "review" for task in stage.tasks
-    ]
+    # A launch that stopped needs the human: show why, on the card, with Retry.
+    launch_problem_by_task = {}
+    if task_ids:
+        seen_launch = set()
+        running_task_ids = active_launch_task_ids(sessions)
+        for request_id, task_id, launch_status, last_error in await db.execute(
+            select(LaunchRequest.id, LaunchRequest.task_id, LaunchRequest.status, LaunchRequest.last_error)
+            .where(LaunchRequest.task_id.in_(task_ids), LaunchRequest.archived_at.is_(None))
+            .order_by(LaunchRequest.id.desc())
+        ):
+            if task_id in seen_launch:
+                continue
+            seen_launch.add(task_id)
+            if launch_status in ("failed", "blocked") and task_id not in running_task_ids:
+                launch_problem_by_task[task_id] = {
+                    "request_id": request_id,
+                    "status": launch_status,
+                    "error": last_error or "The agent could not be started",
+                }
+
+    review_task_ids = [task.id for stage in project.stages if stage.key == "review" for task in stage.tasks]
     latest_git_launch_by_task = {}
     if review_task_ids:
         ranked_git_launch = (
@@ -280,10 +369,12 @@ async def project_kanban_board(
                 LaunchRequest.status,
                 LaunchRequest.source_session_id,
                 LaunchRequest.session_id,
-                func.row_number().over(
+                func.row_number()
+                .over(
                     partition_by=LaunchRequest.task_id,
                     order_by=LaunchRequest.id.desc(),
-                ).label("request_rank"),
+                )
+                .label("request_rank"),
             )
             .where(
                 LaunchRequest.task_id.in_(review_task_ids),
@@ -292,9 +383,7 @@ async def project_kanban_board(
             )
             .subquery()
         )
-        git_launch_result = await db.execute(
-            select(ranked_git_launch).where(ranked_git_launch.c.request_rank == 1)
-        )
+        git_launch_result = await db.execute(select(ranked_git_launch).where(ranked_git_launch.c.request_rank == 1))
         for row in git_launch_result.mappings():
             latest_git_launch_by_task[row["task_id"]] = dict(row)
 
@@ -310,7 +399,8 @@ async def project_kanban_board(
             continue
         for task in stage.tasks:
             active_agents = [
-                assignee for assignee in task.assignees
+                assignee
+                for assignee in task.assignees
                 if assignee.entity_type == EntityType.AGENT and assignee.is_active
             ]
             if todo_stage_id is None:
@@ -346,9 +436,7 @@ async def project_kanban_board(
             )
         )
         for policy in policy_result.scalars():
-            review_policy_roles[policy.stage_id] = set(
-                json.loads(policy.on_enter_roles_json or "[]")
-            )
+            review_policy_roles[policy.stage_id] = set(json.loads(policy.on_enter_roles_json or "[]"))
 
     git_pr_state_by_task = {}
     for stage in project.stages:
@@ -357,18 +445,21 @@ async def project_kanban_board(
         policy_queues_git_pr = "git_pr" in review_policy_roles.get(stage.id, set())
         for task in stage.tasks:
             source = implementation_session_by_task.get(task.id)
-            current_git_session = next((
-                session for session in sessions
-                if session.task_id == task.id
-                and (session.assigned_role or "").strip().lower() == "git_pr"
-                and source is not None
-                and session.source_session_id == source.id
-                and session.work_revision == source.work_revision
-            ), None)
+            current_git_session = next(
+                (
+                    session
+                    for session in sessions
+                    if session.task_id == task.id
+                    and (session.assigned_role or "").strip().lower() == "git_pr"
+                    and source is not None
+                    and session.source_session_id == source.id
+                    and session.work_revision == source.work_revision
+                ),
+                None,
+            )
             latest_request = latest_git_launch_by_task.get(task.id)
-            if latest_request and source is not None:
-                if latest_request["source_session_id"] != source.id:
-                    latest_request = None
+            if latest_request and source is not None and latest_request["source_session_id"] != source.id:
+                latest_request = None
 
             if current_git_session and current_git_session.ended_at is None:
                 session_status = current_git_session.status.value
@@ -377,7 +468,11 @@ async def project_kanban_board(
             elif current_git_session and current_git_session.status == AgentSessionStatus.DONE:
                 state = {"state": "completed", "label": "Git/PR complete"}
             elif latest_request and latest_request["status"] in {
-                "queued", "blocked", "reserved", "starting", "started",
+                "queued",
+                "blocked",
+                "reserved",
+                "starting",
+                "started",
             }:
                 request_status = latest_request["status"]
                 state = {
@@ -404,7 +499,8 @@ async def project_kanban_board(
     )
     pending_approval_task_ids = set(approvals_result.scalars())
     has_started = any(
-        session.status in (
+        session.status
+        in (
             AgentSessionStatus.ACTIVE,
             AgentSessionStatus.IDLE,
             AgentSessionStatus.BLOCKED,
@@ -430,20 +526,34 @@ async def project_kanban_board(
         (task.id for stage in project.stages if stage.key == "backlog" for task in stage.tasks),
         None,
     )
+
     def has_worker_assignee(task: Task) -> bool:
-        return bool(worker_role and any(
-            assignee.entity_type == EntityType.AGENT and assignee.name == worker_role["agent"]
-            for assignee in task.assignees
-        ))
+        return bool(
+            worker_role
+            and any(
+                assignee.entity_type == EntityType.AGENT and assignee.name == worker_role["agent"]
+                for assignee in task.assignees
+            )
+        )
 
     first_todo_unassigned_task_id = next(
-        (task.id for stage in project.stages if stage.key == "to_do"
-         for task in stage.tasks if not has_worker_assignee(task)),
+        (
+            task.id
+            for stage in project.stages
+            if stage.key == "to_do"
+            for task in stage.tasks
+            if not has_worker_assignee(task)
+        ),
         None,
     )
     first_todo_assigned_task_id = next(
-        (task.id for stage in project.stages if stage.key == "to_do"
-         for task in stage.tasks if has_worker_assignee(task)),
+        (
+            task.id
+            for stage in project.stages
+            if stage.key == "to_do"
+            for task in stage.tasks
+            if has_worker_assignee(task)
+        ),
         None,
     )
     completed_count = sum((has_folder, has_worker, bool(all_tasks), has_started))
@@ -465,19 +575,24 @@ async def project_kanban_board(
         "all_complete": completed_count == 4,
     }
 
-    return templates.TemplateResponse(request, "kanban_board.html", {
-        "request": request,
-        "project": project,
-        "current_entity": current_entity,
-        "stage_statuses": STAGE_STATUSES,
-        "setup_checklist": setup_checklist,
-        "latest_session_by_task": latest_session_by_task,
-        "latest_activity_by_task": latest_activity_by_task,
-        "start_state_by_task": start_state_by_task,
-        "git_pr_state_by_task": git_pr_state_by_task,
-        "pending_approval_task_ids": pending_approval_task_ids,
-        "active_page": "board",
-    })
+    return templates.TemplateResponse(
+        request,
+        "kanban_board.html",
+        {
+            "request": request,
+            "project": project,
+            "current_entity": current_entity,
+            "stage_statuses": STAGE_STATUSES,
+            "setup_checklist": setup_checklist,
+            "latest_session_by_task": latest_session_by_task,
+            "latest_activity_by_task": latest_activity_by_task,
+            "start_state_by_task": start_state_by_task,
+            "launch_problem_by_task": launch_problem_by_task,
+            "git_pr_state_by_task": git_pr_state_by_task,
+            "pending_approval_task_ids": pending_approval_task_ids,
+            "active_page": "board",
+        },
+    )
 
 
 @router.get("/ui/projects/{project_id}/workbench", response_class=HTMLResponse)
@@ -485,18 +600,17 @@ async def project_workbench(
     request: Request,
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    result = await db.execute(
-        select(Project).filter(Project.id == project_id).options(selectinload(Project.creator))
-    )
+    result = await db.execute(select(Project).filter(Project.id == project_id).options(selectinload(Project.creator)))
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    return templates.TemplateResponse(request, "project_workbench.html", {
-        "request": request, "project": project, "current_entity": current_entity,
-        "active_page": "activity"
-    })
+    return templates.TemplateResponse(
+        request,
+        "project_workbench.html",
+        {"request": request, "project": project, "current_entity": current_entity, "active_page": "activity"},
+    )
 
 
 @router.get("/ui/projects/{project_id}/git", response_class=HTMLResponse)
@@ -504,18 +618,17 @@ async def project_git(
     request: Request,
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    result = await db.execute(
-        select(Project).filter(Project.id == project_id).options(selectinload(Project.creator))
-    )
+    result = await db.execute(select(Project).filter(Project.id == project_id).options(selectinload(Project.creator)))
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    return templates.TemplateResponse(request, "project_git.html", {
-        "request": request, "project": project, "current_entity": current_entity,
-        "active_page": "changes"
-    })
+    return templates.TemplateResponse(
+        request,
+        "project_git.html",
+        {"request": request, "project": project, "current_entity": current_entity, "active_page": "changes"},
+    )
 
 
 @router.get("/ui/projects/{project_id}/settings", response_class=HTMLResponse)
@@ -523,28 +636,29 @@ async def project_settings(
     request: Request,
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     result = await db.execute(
         select(Project)
         .filter(Project.id == project_id)
-        .options(
-            selectinload(Project.stages),
-            selectinload(Project.creator)
-        )
+        .options(selectinload(Project.stages), selectinload(Project.creator))
     )
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     role_data = await roles._role_assignment_payload()
-    return templates.TemplateResponse(request, "project_settings.html", {
-        "request": request,
-        "project": project,
-        "current_entity": current_entity,
-        "role_data": role_data,
-        "active_page": "settings",
-    })
+    return templates.TemplateResponse(
+        request,
+        "project_settings.html",
+        {
+            "request": request,
+            "project": project,
+            "current_entity": current_entity,
+            "role_data": role_data,
+            "active_page": "settings",
+        },
+    )
 
 
 @router.get("/ui/users", response_class=HTMLResponse)
@@ -554,18 +668,21 @@ async def ui_users(request: Request, db: AsyncSession = Depends(get_db)):
     users = result.scalars().all()
     role_payload = await roles._role_assignment_payload()
     from agent_kanban_pm.runtime.preferences import get_manager_agent_name
+
     manager_agent = get_manager_agent_name()
 
     active_result = await db.execute(
         select(AgentSession)
         .where(
             AgentSession.ended_at.is_(None),
-            AgentSession.status.in_([
-                AgentSessionStatus.STARTING,
-                AgentSessionStatus.ACTIVE,
-                AgentSessionStatus.IDLE,
-                AgentSessionStatus.BLOCKED,
-            ]),
+            AgentSession.status.in_(
+                [
+                    AgentSessionStatus.STARTING,
+                    AgentSessionStatus.ACTIVE,
+                    AgentSessionStatus.IDLE,
+                    AgentSessionStatus.BLOCKED,
+                ]
+            ),
         )
         .options(
             selectinload(AgentSession.agent),
@@ -585,10 +702,14 @@ async def ui_users(request: Request, db: AsyncSession = Depends(get_db)):
                 "status": session.status.value,
             }
 
-    return templates.TemplateResponse(request, "users.html", {
-        "request": request,
-        "users": users,
-        "role_payload": role_payload,
-        "manager_agent": manager_agent,
-        "current_work": current_work,
-    })
+    return templates.TemplateResponse(
+        request,
+        "users.html",
+        {
+            "request": request,
+            "users": users,
+            "role_payload": role_payload,
+            "manager_agent": manager_agent,
+            "current_work": current_work,
+        },
+    )

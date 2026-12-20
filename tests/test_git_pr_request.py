@@ -24,27 +24,31 @@ from agent_kanban_pm.runtime.preferences import Preferences, RoleAssignment, Rol
 
 
 def _configure_git_pr(monkeypatch, agent_name):
-    prefs = Preferences(roles=RoleConfig(
-        git_pr=RoleAssignment(agent=agent_name, command="git"),
-    ))
+    prefs = Preferences(
+        roles=RoleConfig(
+            git_pr=RoleAssignment(agent=agent_name, command="git"),
+        )
+    )
     monkeypatch.setattr(preferences, "load_preferences", lambda: prefs)
-    monkeypatch.setattr(adapter_loader, "load_all_adapters", lambda: [])
+    monkeypatch.setattr(adapter_loader, "load_all_adapters", list)
     monkeypatch.setattr("shutil.which", lambda command: f"/usr/bin/{command}")
 
     async def role_payload():
         return {
-            "roles": [{
-                "role": "git_pr",
-                "agent": agent_name,
-                "display_name": "Git PR Agent",
-                "command": "git",
-                "mode": "headless",
-                "autonomy": "supervised",
-                "model": "default",
-                "models": ["default"],
-                "source": "standalone",
-                "installed": True,
-            }],
+            "roles": [
+                {
+                    "role": "git_pr",
+                    "agent": agent_name,
+                    "display_name": "Git PR Agent",
+                    "command": "git",
+                    "mode": "headless",
+                    "autonomy": "supervised",
+                    "model": "default",
+                    "models": ["default"],
+                    "source": "standalone",
+                    "installed": True,
+                }
+            ],
             "candidates": [],
             "role_names": ["git_pr"],
         }
@@ -69,9 +73,11 @@ async def _seed_implementation(task_id, agent_id, *, manual_policy=True):
         )
         db.add(source)
         if manual_policy:
-            policy = await db.scalar(select(StagePolicy).where(
-                StagePolicy.stage_id == task.stage_id,
-            ))
+            policy = await db.scalar(
+                select(StagePolicy).where(
+                    StagePolicy.stage_id == task.stage_id,
+                )
+            )
             policy.on_enter_roles_json = json.dumps(["test", "diff_review"])
         await db.commit()
         await db.refresh(source)
@@ -80,19 +86,27 @@ async def _seed_implementation(task_id, agent_id, *, manual_policy=True):
 
 async def _request_facts(task_id):
     async with async_session_maker() as db:
-        requests = list((await db.execute(
-            select(LaunchRequest).where(
-                LaunchRequest.task_id == task_id,
-                LaunchRequest.role == "git_pr",
-            ).order_by(LaunchRequest.id)
-        )).scalars())
-        log_count = await db.scalar(select(func.count(TaskLog.id)).where(
-            TaskLog.task_id == task_id,
-            TaskLog.message.like("Requested Git/PR handoff%"),
-        ))
-        assignment_count = await db.scalar(select(func.count()).select_from(
-            task_assignments
-        ).where(task_assignments.c.task_id == task_id))
+        requests = list(
+            (
+                await db.execute(
+                    select(LaunchRequest)
+                    .where(
+                        LaunchRequest.task_id == task_id,
+                        LaunchRequest.role == "git_pr",
+                    )
+                    .order_by(LaunchRequest.id)
+                )
+            ).scalars()
+        )
+        log_count = await db.scalar(
+            select(func.count(TaskLog.id)).where(
+                TaskLog.task_id == task_id,
+                TaskLog.message.like("Requested Git/PR handoff%"),
+            )
+        )
+        assignment_count = await db.scalar(
+            select(func.count()).select_from(task_assignments).where(task_assignments.c.task_id == task_id)
+        )
         return requests, log_count, assignment_count
 
 
@@ -117,13 +131,7 @@ def test_git_pr_request_is_review_only_current_revision_and_idempotent(monkeypat
         )
         assert project_response.status_code == 201, project_response.text
         project_id = project_response.json()["id"]
-        assert client.post(
-            f"/projects/{project_id}/approve", json={}, headers=headers
-        ).status_code == 200
-        stages = {
-            stage["name"]: stage["id"]
-            for stage in client.get(f"/projects/{project_id}").json()["stages"]
-        }
+        stages = {stage["name"]: stage["id"] for stage in client.get(f"/projects/{project_id}").json()["stages"]}
 
         backlog = client.post(
             "/ui/tasks/create",
@@ -134,9 +142,7 @@ def test_git_pr_request_is_review_only_current_revision_and_idempotent(monkeypat
             },
             headers=headers,
         ).json()["task"]
-        wrong_stage = client.post(
-            f"/ui/tasks/{backlog['id']}/request-git-pr", json={}, headers=headers
-        )
+        wrong_stage = client.post(f"/ui/tasks/{backlog['id']}/request-git-pr", json={}, headers=headers)
         assert wrong_stage.status_code == 409
         assert "only be requested from Review" in wrong_stage.json()["detail"]
 
@@ -149,9 +155,7 @@ def test_git_pr_request_is_review_only_current_revision_and_idempotent(monkeypat
             },
             headers=headers,
         ).json()["task"]
-        missing_source = client.post(
-            f"/ui/tasks/{review['id']}/request-git-pr", json={}, headers=headers
-        )
+        missing_source = client.post(f"/ui/tasks/{review['id']}/request-git-pr", json={}, headers=headers)
         assert missing_source.status_code == 409
         assert "committed implementation handoff" in missing_source.json()["detail"]
 
@@ -160,24 +164,13 @@ def test_git_pr_request_is_review_only_current_revision_and_idempotent(monkeypat
         assert board.status_code == 200
         assert 'aria-label="Request Git/PR handoff for task Ship current revision"' in board.text
 
-        worker_request = client.post(
-            f"/ui/tasks/{review['id']}/request-git-pr",
-            json={},
-            headers={"X-Entity-ID": str(agent_id)},
-        )
-        assert worker_request.status_code == 403
-
-        first = client.post(
-            f"/ui/tasks/{review['id']}/request-git-pr", json={}, headers=headers
-        )
+        first = client.post(f"/ui/tasks/{review['id']}/request-git-pr", json={}, headers=headers)
         assert first.status_code == 200, first.text
         assert first.json()["created"] is True
         assert first.json()["source_session_id"] == source_id
         assert first.json()["work_revision"] == "a" * 40
 
-        second = client.post(
-            f"/ui/tasks/{review['id']}/request-git-pr", json={}, headers=headers
-        )
+        second = client.post(f"/ui/tasks/{review['id']}/request-git-pr", json={}, headers=headers)
         assert second.status_code == 200, second.text
         assert second.json()["created"] is False
         assert second.json()["request_id"] == first.json()["request_id"]

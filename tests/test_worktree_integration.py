@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 import yaml
 
-import tests_helper  # noqa: F401  — autouse cleanup listeners
-
+import tests_helper  # noqa: F401  (imported for its side effects or fixtures)
+from agent_kanban_pm.runtime.adapter_loader import load_adapter
 from agent_kanban_pm.runtime.assignment_launcher import (
     AssignmentLauncher,
     _build_agent_command,
@@ -28,9 +28,7 @@ from agent_kanban_pm.runtime.assignment_launcher import (
     _task_branch_name,
     prune_git_worktree,
 )
-from agent_kanban_pm.runtime.adapter_loader import load_adapter
 from agent_kanban_pm.services.git_diff import read_task_git_diff
-
 
 GIT = shutil.which("git")
 pytestmark = pytest.mark.skipif(GIT is None, reason="git binary not available")
@@ -77,7 +75,7 @@ def test_claude_adapter_uses_bypass_permissions():
 
 
 def test_codex_adapter_uses_the_bypass_flag_codex_accepts():
-    """codex removed --full-auto; it now errors with "unexpected argument"."""
+    """Codex removed --full-auto; it now errors with "unexpected argument"."""
     auto_args = _adapter_auto_args("codex")
     assert "--dangerously-bypass-approvals-and-sandbox" in auto_args
     assert "--full-auto" not in auto_args
@@ -151,9 +149,7 @@ def test_create_git_worktree_creates_named_branch(tmp_path):
     _init_repo(project, "main")
     wt = tmp_path / "wt"
 
-    result = _create_git_worktree(
-        str(project), wt, branch_name="kanban/task-1-claude", base_ref="main"
-    )
+    result = _create_git_worktree(str(project), wt, branch_name="kanban/task-1-claude", base_ref="main")
     assert result == str(wt)
     assert wt.exists()
 
@@ -176,14 +172,10 @@ def test_create_git_worktree_reuses_existing_branch_when_path_removed(tmp_path):
     _init_repo(project, "main")
     wt = tmp_path / "wt"
 
-    assert _create_git_worktree(
-        str(project), wt, branch_name="kanban/task-1-x", base_ref="main"
-    ) == str(wt)
+    assert _create_git_worktree(str(project), wt, branch_name="kanban/task-1-x", base_ref="main") == str(wt)
     _run(GIT, "-C", str(project), "worktree", "remove", str(wt), "--force")
 
-    again = _create_git_worktree(
-        str(project), wt, branch_name="kanban/task-1-x", base_ref="main"
-    )
+    again = _create_git_worktree(str(project), wt, branch_name="kanban/task-1-x", base_ref="main")
     assert again == str(wt)
     branch = _run(GIT, "-C", str(wt), "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
     assert branch == "kanban/task-1-x"
@@ -291,9 +283,7 @@ class _FakeAgent:
 
 
 def test_build_prompt_auto_mode_tells_agent_to_operate_autonomously():
-    prompt = _build_prompt(
-        _FakeTask(), _FakeProject(), _FakeAgent(), "/tmp/wt", autonomy="auto"
-    )
+    prompt = _build_prompt(_FakeTask(), _FakeProject(), _FakeAgent(), "/tmp/wt", autonomy="auto")
     assert "Operate autonomously" in prompt
     assert "auto-approval" in prompt
     assert "stop to ask" in prompt  # "do not stop to ask…"
@@ -390,8 +380,15 @@ async def test_gc_retains_finished_session_worktree_for_review(tmp_path):
 
     from agent_kanban_pm.db import async_session_maker, init_db
     from agent_kanban_pm.models import (
-        AgentSession, AgentSessionStatus, ApprovalStatus,
-        Entity, EntityType, Project, Role, Task, TaskStatus,
+        AgentSession,
+        AgentSessionStatus,
+        ApprovalStatus,
+        Entity,
+        EntityType,
+        Project,
+        Role,
+        Task,
+        TaskStatus,
     )
     from agent_kanban_pm.runtime.session_streamer import gc_leak_worktrees
 
@@ -407,27 +404,36 @@ async def test_gc_retains_finished_session_worktree_for_review(tmp_path):
         db.add_all([owner, agent])
         await db.flush()
         project = Project(
-            name="retention-project", creator_id=owner.id,
-            approval_status=ApprovalStatus.APPROVED, path=str(project_path),
+            name="retention-project",
+            creator_id=owner.id,
+            approval_status=ApprovalStatus.APPROVED,
+            path=str(project_path),
         )
         db.add(project)
         await db.flush()
         task = Task(
-            title="Retain for review", project_id=project.id,
-            status=TaskStatus.IN_REVIEW, created_by=owner.id,
+            title="Retain for review",
+            project_id=project.id,
+            status=TaskStatus.IN_REVIEW,
+            created_by=owner.id,
         )
         db.add(task)
         await db.flush()
-        db.add(AgentSession(
-            agent_id=agent.id, project_id=project.id, task_id=task.id,
-            workspace_path=str(wt), status=AgentSessionStatus.DONE,
-            command="agent", ended_at=datetime.now(UTC),
-        ))
+        db.add(
+            AgentSession(
+                agent_id=agent.id,
+                project_id=project.id,
+                task_id=task.id,
+                workspace_path=str(wt),
+                status=AgentSessionStatus.DONE,
+                command="agent",
+                ended_at=datetime.now(UTC),
+            )
+        )
         await db.commit()
 
     await gc_leak_worktrees()
     assert wt.exists()
-
 
 
 def test_task_git_diff_includes_committed_staged_unstaged_and_untracked(tmp_path):
@@ -491,15 +497,21 @@ def test_task_git_diff_keeps_original_base_after_default_branch_advances(tmp_pat
     _run(GIT, "-C", str(workspace), "commit", "-m", "implementation")
 
     original = read_task_git_diff(str(project), str(workspace), branch)
-    assert original is not None and "+reviewed implementation" in original["diff"]
+    assert original is not None
+    assert "+reviewed implementation" in original["diff"]
 
     # Advancing the default branch to the task head changes a fresh merge-base
     # calculation, but must not change evidence captured from the stored base.
     _run(GIT, "-C", str(project), "merge", "--ff-only", branch)
     moving = read_task_git_diff(str(project), str(workspace), branch)
     pinned = read_task_git_diff(
-        str(project), str(workspace), branch, original["base_revision"],
+        str(project),
+        str(workspace),
+        branch,
+        original["base_revision"],
     )
-    assert moving is not None and moving["diff"] == ""
-    assert pinned is not None and pinned["diff"] == original["diff"]
+    assert moving is not None
+    assert moving["diff"] == ""
+    assert pinned is not None
+    assert pinned["diff"] == original["diff"]
     assert pinned["base_revision"] == original["base_revision"]

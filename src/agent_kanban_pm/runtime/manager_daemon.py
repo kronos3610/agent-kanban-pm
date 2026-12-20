@@ -1,5 +1,4 @@
-"""
-Manager Daemon
+"""Manager Daemon.
 
 Spawns the configured manager CLI tool, inheriting provider env vars.
 The manager agent uses MCP tools to poll pending tasks, assign work,
@@ -23,17 +22,17 @@ Phase 6 — Env-based identity:
 - KANBAN_AGENT_ROLE sets RBAC scope
 """
 
-import os
-import sys
-import shutil
-import subprocess
-import signal
-import time
 import logging
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
 
-from agent_kanban_pm.runtime.preferences import load_preferences, PREFERENCES_PATH
 from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
+from agent_kanban_pm.runtime.preferences import PREFERENCES_PATH, load_preferences
 
 logger = logging.getLogger(__name__)
 
@@ -66,9 +65,7 @@ def get_manager_command() -> tuple:
 
     spec = adapters.get(manager_name)
     if not spec:
-        logger.error(
-            f"Manager adapter '{manager_name}' not found in bundled adapters or ~/.kanban/agents/"
-        )
+        logger.error(f"Manager adapter '{manager_name}' not found in bundled adapters or ~/.kanban/agents/")
         sys.exit(1)
 
     cmd_path = shutil.which(spec.invoke.command)
@@ -111,16 +108,13 @@ def generate_mcp_config(spec, api_base: str) -> Path:
             "kanban": {
                 "command": sys.executable,
                 "args": ["-m", "agent_kanban_pm.mcp.server"],
-                "env": {
-                    "KANBAN_AGENT_NAME": spec.name,
-                    "KANBAN_AGENT_ROLE": "manager",
-                    "KANBAN_API_BASE": api_base
-                }
+                "env": {"KANBAN_AGENT_NAME": spec.name, "KANBAN_AGENT_ROLE": "manager", "KANBAN_API_BASE": api_base},
             }
         }
     }
 
     import json
+
     config_path.write_text(json.dumps(config, indent=2))
     return config_path
 
@@ -149,7 +143,7 @@ def start_manager_daemon():
     # Build command
     args = [cmd_path]
     if spec.invoke.mcp_flag:
-        args.append(spec.invoke.mcp_flag)
+        args.extend([spec.invoke.mcp_flag, str(mcp_config_path)])
 
     roles = prefs.get_roles()
     mode = "auto"
@@ -170,15 +164,12 @@ def start_manager_daemon():
             logger.info("Spawning manager subprocess...")
             try:
                 proc = subprocess.Popen(args, env=env)
-                # Update PID file with child PID
-                write_pid_file(proc.pid)
                 proc.wait()
 
                 if proc.returncode == 0:
                     logger.info("Manager subprocess exited cleanly.")
                     break
-                else:
-                    logger.warning(f"Manager subprocess exited with code {proc.returncode}. Restarting in {backoff}s...")
+                logger.warning(f"Manager subprocess exited with code {proc.returncode}. Restarting in {backoff}s...")
             except Exception as e:
                 logger.error(f"Manager subprocess failed: {e}. Restarting in {backoff}s...")
 
@@ -204,7 +195,7 @@ def daemon_status() -> dict:
             "running": True,
             "pid": pid,
             "uptime_seconds": uptime,
-            "message": f"Daemon running (pid={pid}, uptime={uptime}s)" if uptime else f"Daemon running (pid={pid})"
+            "message": f"Daemon running (pid={pid}, uptime={uptime}s)" if uptime else f"Daemon running (pid={pid})",
         }
     except ProcessLookupError:
         return {"running": False, "message": f"Daemon pid={pid} not running (stale PID file)"}

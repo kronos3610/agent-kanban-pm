@@ -7,7 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] — 2026-12-19
+
 ### Added
+
+- **Accept and merge** and **Send back** in a task's Reviews tab. Accept
+  commits uncommitted agent work, merges the task branch into the branch
+  checked out in the project folder, marks the task Done and removes the
+  worktree; a conflicting merge is aborted and changes nothing. Send back
+  returns the task to In Progress and restarts the agent with your note.
+- `kanban doctor` checks that each assigned agent CLI runs and warns about
+  adapter flags the CLI no longer lists. The same check logs a warning on the
+  task before a launch.
+- `kanban worktrees list` and `kanban worktrees prune`.
+- A launch that cannot start now stops as `failed` with its reason, shown on
+  the card with a Retry button, instead of retrying indefinitely.
 
 - Add supported GitHub Copilot CLI and Cursor Agent adapters alongside the
   existing Claude, Codex, OpenCode, Aider, and Antigravity integrations.
@@ -17,6 +31,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit candidate consent, stale-quota protection, and audited decisions.
 
 ### Changed
+
+- Linting moves from a five-rule flake8 baseline to Ruff with every rule
+  enabled and documented exceptions in `pyproject.toml`; the code is formatted
+  with `ruff format` (120 columns). `.pre-commit-config.yaml`, `.gitattributes`
+  (LF everywhere) and `.editorconfig` are added, and CI runs the same hooks.
+- **Breaking:** the owner/manager/worker/viewer permission layer is removed.
+  Requests without `X-Entity-ID` are attributed to the local human; roles are
+  routing labels only. Agents still cannot resolve their own approval requests
+  or diff reviews.
+- **Breaking:** project approval is removed: `POST /projects/{id}/approve` and
+  `/reject`, the `approval_status` field in project payloads, and the
+  `approve_project` MCP tool. The database column is kept but unused.
+- **Breaking:** `kanban run` no longer starts standing role sessions. Use
+  `kanban run --supervisor` (orchestrator only) or add `--all-roles`.
+- MCP lists a short tool set to task agents and a larger one to the
+  orchestrator; `KANBAN_MCP_TOOLS=all` restores the full list.
+- **Plan work** creates one card per line and no longer expands a single
+  request into four template cards.
+- An idle CLI input box is no longer filed as an "interactive CLI menu"
+  approval, and approval requests whose session has ended expire at startup.
+- The Activity workbench polls every 20 seconds while its WebSocket is
+  connected (5 seconds while it is not).
 
 - Database schema changes are now Alembic revisions
   (`src/agent_kanban_pm/db_migrations/`). Existing databases are upgraded by the

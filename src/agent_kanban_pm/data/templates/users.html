@@ -2,6 +2,10 @@
 
 {% block title %}Agents &amp; roles - Agent Kanban PM{% endblock %}
 
+{% block extra_css %}
+<link rel="stylesheet" href="/static/css/users.css?v=7">
+{% endblock %}
+
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-4" style="animation: fadeIn 0.4s ease-out;">
     <div>
@@ -114,7 +118,7 @@
                     <td>
                         <strong>{{ user.name }}</strong>
                         {% if manager_agent and user.name == manager_agent %}
-                        <span class="badge badge-warning" style="font-size: 0.65rem; margin-left: 0.35rem;">MANAGER</span>
+                        <span class="badge badge-warning" style="font-size: 0.65rem; margin-left: 0.35rem;">ORCHESTRATOR</span>
                         {% endif %}
                     </td>
                     <td>
@@ -144,8 +148,6 @@
         </table>
     </div>
 </div>
-
-<link rel="stylesheet" href="/static/css/users.css?v=7">
 {% endblock %}
 
 {% block extra_js %}

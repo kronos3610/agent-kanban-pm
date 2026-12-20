@@ -4,19 +4,14 @@ from datetime import datetime
 
 from fastapi.testclient import TestClient
 
-from agent_kanban_pm.app import app
 import tests_helper
+from agent_kanban_pm.app import app
 
 
 def _create_approved_project(client: TestClient, headers: dict, name: str) -> dict:
     response = client.post("/projects", json={"name": name}, headers=headers)
     assert response.status_code == 201, response.text
     project = response.json()
-    response = client.post(
-        f"/projects/{project['id']}/approve",
-        headers=headers,
-    )
-    assert response.status_code == 200, response.text
     detail = client.get(f"/projects/{project['id']}")
     assert detail.status_code == 200, detail.text
     return detail.json()
@@ -128,7 +123,7 @@ def test_reopening_task_clears_completion_timestamp():
         assert reopened.json()["completed_at"] is None
 
 
-def test_comment_creation_requires_an_attributed_author():
+def test_comment_without_identity_is_attributed_to_local_owner():
     with TestClient(app) as client:
         _, headers = tests_helper.local_owner_headers(client)
         project = _create_approved_project(client, headers, "Comments project")
@@ -138,8 +133,8 @@ def test_comment_creation_requires_an_attributed_author():
             "/comments",
             json={"task_id": task["id"], "content": "anonymous"},
         )
-        assert anonymous.status_code == 401
-        assert client.get(f"/tasks/{task['id']}/comments").json() == []
+        assert anonymous.status_code == 201, anonymous.text
+        assert anonymous.json()["author_id"] == int(headers["x-entity-id"])
 
         attributed = client.post(
             "/comments",
@@ -161,8 +156,8 @@ def test_board_editing_uses_canonical_values_and_escapes_comments():
         assert response.status_code == 200
         body = response.text
         assert "<body>" in body
-        assert str(datetime.now().year) in body
-        assert '/static/js/board/init.js' in body
+        assert str(datetime.now().year) in body  # noqa: DTZ005  (the footer uses local time)
+        assert "/static/js/board/init.js" in body
         script = tests_helper.board_js(client)
         assert "data.description || ''" in script
         assert "data.status || 'pending'" in script

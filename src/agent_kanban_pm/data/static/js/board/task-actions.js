@@ -55,6 +55,24 @@
         });
     };
 
+    window.retryLaunch = function(requestId, btn) {
+        if (!btn || btn.disabled) return;
+        btn.disabled = true;
+        apiFetch('/agents/launch-requests/' + requestId + '/retry', {
+            method: 'POST',
+            headers: window.entityHeaders({'Content-Type': 'application/json'}),
+            body: JSON.stringify({reason: 'Retried from the board'})
+        }, 'Could not retry the launch')
+            .then(function() {
+                showToast('Launch queued again.', 'success');
+                return refreshBoardFromServer();
+            })
+            .catch(function(error) {
+                btn.disabled = false;
+                showToast(error.message, 'error');
+            });
+    };
+
     window.requestGitPr = function(taskId, btn) {
         if (!btn || btn.disabled) return;
         var originalText = btn.textContent;
@@ -62,7 +80,7 @@
         btn.textContent = 'Requesting\u2026';
         apiFetch('/ui/tasks/' + taskId + '/request-git-pr', {
             method: 'POST',
-            headers: {'x-entity-id': CURRENT_ENTITY_ID}
+            headers: window.entityHeaders()
         }, 'Failed to request Git/PR handoff')
             .then(function(result) {
                 var message = result.created
@@ -275,7 +293,7 @@
         if (mode === 'create') {
             data.project_id = PROJECT_ID;
             data.stage_id = parseInt(document.getElementById('task-form-stage').value);
-            request = apiFetch('/ui/tasks/create', { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-entity-id': CURRENT_ENTITY_ID }, body: JSON.stringify(data) }, 'Failed to create task')
+            request = apiFetch('/ui/tasks/create', { method: 'POST', headers: window.entityHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(data) }, 'Failed to create task')
                 .then(function() { showToast('Task created', 'success'); closeModal('task-modal'); return refreshBoardFromServer(); })
                 .catch(function(err) { setTaskFormError(err.message); showToast('Error: ' + err.message, 'error'); });
         } else {
@@ -292,7 +310,7 @@
                 data.override_reason = reason || '';
                 return apiFetch('/ui/tasks/' + taskId + '/edit', {
                     method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json', 'x-entity-id': CURRENT_ENTITY_ID },
+                    headers: window.entityHeaders({ 'Content-Type': 'application/json' }),
                     body: JSON.stringify(data)
                 }, 'Failed to update task');
             }
@@ -343,7 +361,7 @@
         });
         if (!confirmed) return;
         var stageId = taskEl.dataset.currentStage;
-        apiFetch('/ui/tasks/' + taskId, { method: 'DELETE', headers: { 'x-entity-id': CURRENT_ENTITY_ID } }, 'Failed to delete task')
+        apiFetch('/ui/tasks/' + taskId, { method: 'DELETE', headers: window.entityHeaders() }, 'Failed to delete task')
             .then(function() { if (activeTaskId === Number(taskId)) closeTaskPanel(); var dropZone = taskEl.parentElement; taskEl.remove(); addPlaceholderIfEmpty(dropZone); updateColumnCount(stageId, -1); showToast('Task deleted', 'success'); })
             .catch(function(err) { showToast('Error: ' + err.message, 'error'); });
     };

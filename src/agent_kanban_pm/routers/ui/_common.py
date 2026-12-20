@@ -1,18 +1,20 @@
-from fastapi.templating import Jinja2Templates
-from sqlalchemy.ext.asyncio import AsyncSession
-from typing import Optional
-from datetime import UTC, datetime
 import logging
 import re
+from datetime import UTC, datetime
+
+from fastapi.templating import Jinja2Templates
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_kanban_pm.models import (
-    Task, Entity, Stage, ActivityType,
+    ActivityType,
+    Entity,
+    Stage,
+    Task,
 )
-from agent_kanban_pm.runtime.stage_identity import normalize_stage_key
 from agent_kanban_pm.runtime.instance import get_csrf_token
 from agent_kanban_pm.runtime.paths import templates_dir
 from agent_kanban_pm.runtime.pty_manager import strip_ansi
-
+from agent_kanban_pm.runtime.stage_identity import normalize_stage_key
 
 logger = logging.getLogger(__name__)
 
@@ -69,11 +71,11 @@ def _activity_preview(message: str, limit: int = 180) -> str:
     cleaned = re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", " ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     if len(cleaned) > limit:
-        return cleaned[:limit - 1].rstrip() + "…"
+        return cleaned[: limit - 1].rstrip() + "…"
     return cleaned
 
 
-def _utc_iso(value: Optional[datetime]) -> str:
+def _utc_iso(value: datetime | None) -> str:
     if value is None:
         return ""
     if value.tzinfo is None:
@@ -84,7 +86,7 @@ def _utc_iso(value: Optional[datetime]) -> str:
 templates.env.filters["status_label"] = _status_label
 
 
-def _stage_name_matches(stage: Optional[Stage], *names: str) -> bool:
+def _stage_name_matches(stage: Stage | None, *names: str) -> bool:
     if not stage or not stage.name:
         return False
     return stage.key in {normalize_stage_key(n) for n in names}
@@ -94,9 +96,9 @@ async def _notify_stage_policy_for_todo(
     task: Task,
     current_entity: Entity,
     db: AsyncSession,
-) -> Optional[dict]:
+) -> dict | None:
     """Check stage policy for a card moved to To Do and return a policy hint.
-    
+
     Does NOT auto-assign. Returns the policy expectations so the UI can
     display them. The orchestrator or human makes the actual assignment.
     """
@@ -131,6 +133,7 @@ async def _notify_stage_policy_for_todo(
 def policy_outputs_if_available(policy) -> list[str]:
     try:
         from agent_kanban_pm.runtime.stage_policy import policy_outputs
+
         return policy_outputs(policy)
     except Exception as exc:
         logger.warning("Could not load policy_outputs: %s", exc)
@@ -138,21 +141,14 @@ def policy_outputs_if_available(policy) -> list[str]:
 
 
 def _plan_items_from_chat(text: str) -> list[dict]:
-    raw_lines = [
-        re.sub(r"^\s*[-*0-9.)\[\] ]+", "", line).strip()
-        for line in text.splitlines()
-        if line.strip()
-    ]
-    if len(raw_lines) > 1:
-        items = raw_lines[:8]
-    else:
-        base = raw_lines[0] if raw_lines else "Requested work"
-        items = [
-            f"Clarify scope for {base}",
-            f"Implement {base}",
-            f"Add tests or verification for {base}",
-            f"Review and document {base}",
-        ]
+    """Turn a typed request into cards without inventing work.
+
+    A list becomes one card per line. A single request becomes one card; the
+    orchestrator (`kanban chat`) is what splits work, not a template.
+    """
+    raw_lines = [re.sub(r"^\s*[-*0-9.)\[\] ]+", "", line).strip() for line in text.splitlines() if line.strip()]
+    raw_lines = [line for line in raw_lines if line]
+    items = raw_lines[:8] if len(raw_lines) > 1 else [raw_lines[0] if raw_lines else "Requested work"]
     return [
         {
             "title": item[:255],

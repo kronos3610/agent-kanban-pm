@@ -1,5 +1,4 @@
-"""
-Adapter Registry Loader
+"""Adapter Registry Loader.
 
 Scans ~/.kanban/agents/*.yaml for user adapter definitions.
 On startup, copies bundled adapters from agent_kanban_pm.runtime/data/agents if
@@ -9,20 +8,19 @@ Upserts Entity rows so adapters become visible to the manager.
 No Python changes are needed to add a new agent — just drop a YAML file.
 """
 
+import logging
 import os
 import shutil
-import logging
 from pathlib import Path
-from typing import List, Optional
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
 from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.models import Entity, EntityType, Role
-from sqlalchemy import select
-from agent_kanban_pm.runtime.preferences import load_preferences
 from agent_kanban_pm.runtime.paths import bundled_adapters_dir
+from agent_kanban_pm.runtime.preferences import load_preferences
 
 logger = logging.getLogger(__name__)
 
@@ -50,13 +48,14 @@ POPULAR_CLI_TOOLS = [
 # Pydantic schemas for adapter YAML validation
 # ---------------------------------------------------------------------------
 
+
 class InvokeSpec(BaseModel):
     model_config = ConfigDict(protected_namespaces=())
 
     command: str
-    mcp_flag: Optional[str] = None
-    info_flag: Optional[str] = None
-    model_flag: Optional[str] = None
+    mcp_flag: str | None = None
+    info_flag: str | None = None
+    model_flag: str | None = None
 
 
 class ModelSpec(BaseModel):
@@ -66,7 +65,7 @@ class ModelSpec(BaseModel):
 
 class AuthSpec(BaseModel):
     type: str = "env_key"
-    env_var: Optional[str] = None
+    env_var: str | None = None
 
 
 class ReportingSpec(BaseModel):
@@ -78,7 +77,7 @@ class ChatDesignerSpec(BaseModel):
     stdin: bool = False
     output_format: str = "stdout"
     timeout_seconds: int = 120
-    extra_args: List[str] = Field(default_factory=list)
+    extra_args: list[str] = Field(default_factory=list)
     # Some CLIs detect whether stdout is a terminal and print nothing when it
     # is a pipe (Antigravity's `agy --print` does this: it hangs and exits 0
     # with zero bytes). Those adapters must be run on a pseudo-terminal.
@@ -92,9 +91,10 @@ class TaskCommandSpec(BaseModel):
     prompts. `auto_args` are appended only when the role's autonomy is `auto`
     (see RoleAssignment.autonomy) — they carry the CLI's bypass/yolo flags.
     """
-    args: List[str] = Field(default_factory=lambda: ["{prompt}"])
-    auto_args: List[str] = Field(default_factory=list)
-    prompt_file: Optional[str] = None
+
+    args: list[str] = Field(default_factory=lambda: ["{prompt}"])
+    auto_args: list[str] = Field(default_factory=list)
+    prompt_file: str | None = None
 
 
 class RoleCommandSpec(BaseModel):
@@ -108,12 +108,14 @@ class RoleCommandSpec(BaseModel):
     different shape declares it here; `args` defaults to empty, which starts
     the CLI in its normal interactive mode.
     """
-    args: List[str] = Field(default_factory=list)
-    auto_args: List[str] = Field(default_factory=list)
+
+    args: list[str] = Field(default_factory=list)
+    auto_args: list[str] = Field(default_factory=list)
 
 
 class PromptPatternSpec(BaseModel):
     """A single prompt detection rule defined in adapter YAML."""
+
     regex: str
     type: str = "tool_call"
     approve: str = "y"
@@ -125,34 +127,36 @@ class AdapterSpec(BaseModel):
     display_name: str
     version: str = "1.0"
     invoke: InvokeSpec
-    capabilities: List[str] = Field(default_factory=list)
-    models: List[ModelSpec] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)
+    models: list[ModelSpec] = Field(default_factory=list)
     protocol: str = "mcp"
     auth: AuthSpec = Field(default_factory=AuthSpec)
-    roles: List[str] = Field(default_factory=lambda: ["worker"])
-    modes: List[str] = Field(default_factory=lambda: ["supervised", "auto"])
+    roles: list[str] = Field(default_factory=lambda: ["worker"])
+    modes: list[str] = Field(default_factory=lambda: ["supervised", "auto"])
     reporting: ReportingSpec = Field(default_factory=ReportingSpec)
     chat_designer: ChatDesignerSpec = Field(default_factory=ChatDesignerSpec)
     task_command: TaskCommandSpec = Field(default_factory=TaskCommandSpec)
-    role_command: Optional[RoleCommandSpec] = Field(
+    role_command: RoleCommandSpec | None = Field(
         default=None,
         description="How this adapter starts as a persistent role session; "
-                    "falls back to filtering task_command when unset",
+        "falls back to filtering task_command when unset",
     )
-    prompt_patterns: List[PromptPatternSpec] = Field(default_factory=list)
-    owns: List[str] = Field(default_factory=list, description="File/directory patterns this agent owns for handoff routing")
+    prompt_patterns: list[PromptPatternSpec] = Field(default_factory=list)
+    owns: list[str] = Field(
+        default_factory=list, description="File/directory patterns this agent owns for handoff routing"
+    )
     review_only: bool = Field(default=False, description="If true, agent only reviews — does not own files")
     # Retired upstream CLIs stay loadable so existing assignments keep working,
     # but they are hidden from discovery and warn when assigned.
     deprecated: bool = Field(default=False, description="If true, hide from discovery and warn on use")
-    deprecation_note: Optional[str] = Field(default=None, description="Shown when a deprecated adapter is used")
-    replaced_by: Optional[str] = Field(default=None, description="Adapter name that supersedes this one")
+    deprecation_note: str | None = Field(default=None, description="Shown when a deprecated adapter is used")
+    replaced_by: str | None = Field(default=None, description="Adapter name that supersedes this one")
 
 
 class CliDiscoveryResult(BaseModel):
     command: str
     display_name: str
-    path: Optional[str] = None
+    path: str | None = None
 
     @property
     def installed(self) -> bool:
@@ -163,16 +167,17 @@ class CliDiscoveryResult(BaseModel):
 # Loader logic
 # ---------------------------------------------------------------------------
 
+
 def ensure_user_adapters_dir() -> Path:
     """Create ~/.kanban/agents if it doesn't exist."""
     USER_ADAPTERS_DIR.mkdir(parents=True, exist_ok=True)
     return USER_ADAPTERS_DIR
 
 
-def _adapter_version(path: Path) -> Optional[str]:
+def _adapter_version(path: Path) -> str | None:
     """Read just the `version` field, tolerating an unparseable file."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
         version = data.get("version")
         return str(version) if version is not None else None
@@ -180,7 +185,7 @@ def _adapter_version(path: Path) -> Optional[str]:
         return None
 
 
-def _version_tuple(version: Optional[str]) -> tuple:
+def _version_tuple(version: str | None) -> tuple:
     """Compare versions numerically; unparseable ones sort oldest."""
     if not version:
         return ()
@@ -226,15 +231,13 @@ def copy_bundled_adapters():
             except OSError:
                 logger.warning(f"Could not back up {dst.name} before refreshing it")
             shutil.copy2(src, dst)
-            logger.info(
-                f"Refreshed adapter {src.name}: {local_version} -> {bundled_version}"
-            )
+            logger.info(f"Refreshed adapter {src.name}: {local_version} -> {bundled_version}")
 
 
-def load_adapter(path: Path) -> Optional[AdapterSpec]:
+def load_adapter(path: Path) -> AdapterSpec | None:
     """Load and validate a single adapter YAML."""
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f)
         return AdapterSpec(**data)
     except Exception as e:
@@ -244,18 +247,37 @@ def load_adapter(path: Path) -> Optional[AdapterSpec]:
         return None
 
 
-def load_all_adapters() -> List[AdapterSpec]:
+_ADAPTERS_CACHE_KEY: tuple | None = None
+_ADAPTERS_CACHE: list[AdapterSpec] = []
+
+
+def load_all_adapters() -> list[AdapterSpec]:
     """Load all valid adapters from the user adapters directory."""
+    global _ADAPTERS_CACHE_KEY, _ADAPTERS_CACHE
     ensure_user_adapters_dir()
+    paths = sorted(USER_ADAPTERS_DIR.glob("*.yaml"))
+    fingerprint = []
+    for path in paths:
+        try:
+            st = path.stat()
+            fingerprint.append((path.name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            fingerprint.append((path.name, 0, 0))
+    cache_key = (str(USER_ADAPTERS_DIR), tuple(fingerprint))
+    if cache_key == _ADAPTERS_CACHE_KEY:
+        return list(_ADAPTERS_CACHE)
+
     adapters = []
-    for path in USER_ADAPTERS_DIR.glob("*.yaml"):
+    for path in paths:
         spec = load_adapter(path)
         if spec:
             adapters.append(spec)
-    return adapters
+    _ADAPTERS_CACHE_KEY = cache_key
+    _ADAPTERS_CACHE = adapters
+    return list(adapters)
 
 
-def discover_popular_clis() -> List[CliDiscoveryResult]:
+def discover_popular_clis() -> list[CliDiscoveryResult]:
     """Check popular local CLI tools without registering them as agents."""
     return [
         CliDiscoveryResult(
@@ -280,10 +302,7 @@ def standalone_assignment_to_adapter(role: str, assignment) -> AdapterSpec:
         display_name=assignment.display_name or assignment.agent,
         invoke=InvokeSpec(command=command),
         capabilities=assignment.capabilities or [role],
-        models=[
-            ModelSpec(id=model_id)
-            for model_id in ([assignment.model] if assignment.model else assignment.models)
-        ],
+        models=[ModelSpec(id=model_id) for model_id in ([assignment.model] if assignment.model else assignment.models)],
         protocol=assignment.protocol or "stdio",
         auth=AuthSpec(type="none"),
         roles=[role],
@@ -302,7 +321,7 @@ def _configured_agent_names() -> set:
     return names
 
 
-def adapter_role_to_db_role(adapter_roles: List[str]) -> Role:
+def adapter_role_to_db_role(adapter_roles: list[str]) -> Role:
     """Map adapter roles to the most permissive DB Role.
 
     Supports both legacy 'manager' and new 'orchestrator' role names.
@@ -310,7 +329,14 @@ def adapter_role_to_db_role(adapter_roles: List[str]) -> Role:
     role_set = set(adapter_roles)
     if "manager" in role_set or "orchestrator" in role_set:
         return Role.MANAGER
-    if "worker" in role_set or "ui" in role_set or "architecture" in role_set or "test" in role_set or "diff_review" in role_set or "git_pr" in role_set:
+    if (
+        "worker" in role_set
+        or "ui" in role_set
+        or "architecture" in role_set
+        or "test" in role_set
+        or "diff_review" in role_set
+        or "git_pr" in role_set
+    ):
         return Role.WORKER
     return Role.VIEWER
 
@@ -330,9 +356,7 @@ async def sync_adapters_to_entities():
     register_all = os.getenv("KANBAN_REGISTER_ALL_ADAPTERS") == "1"
 
     async with async_session_maker() as session:
-        result = await session.execute(
-            select(Entity).filter(Entity.entity_type == EntityType.AGENT)
-        )
+        result = await session.execute(select(Entity).filter(Entity.entity_type == EntityType.AGENT))
         existing_agents = {e.name: e for e in result.scalars().all()}
 
         for spec in adapters:

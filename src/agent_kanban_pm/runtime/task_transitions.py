@@ -9,17 +9,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Optional
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_kanban_pm.models import Entity, EntityType, Stage, Task, TaskStatus
+from agent_kanban_pm.models import Entity, Stage, Task, TaskStatus
 
 
 @dataclass(frozen=True)
 class TaskTransitionState:
-    old_stage_id: Optional[int]
+    old_stage_id: int | None
     old_status: TaskStatus
     completed_now: bool
 
@@ -30,7 +29,7 @@ def coerce_task_status(value: TaskStatus | str | None) -> TaskStatus | None:
     return TaskStatus(value)
 
 
-async def check_predecessor(task: Task, db: AsyncSession) -> Optional[str]:
+async def check_predecessor(task: Task, db: AsyncSession) -> str | None:
     """Block start if any earlier ordered sibling is not completed."""
     if task.sequence_order is None or task.sequence_order <= 1:
         return None
@@ -55,10 +54,10 @@ async def validate_task_transition(
     task: Task,
     actor: Entity,
     *,
-    new_stage_id: Optional[int] = None,
+    new_stage_id: int | None = None,
     new_status: TaskStatus | str | None = None,
     allow_human_policy_warning: bool = False,
-) -> Optional[str]:
+) -> str | None:
     """Return a transition warning/error string, or None when allowed."""
     status = coerce_task_status(new_status)
 
@@ -70,10 +69,7 @@ async def validate_task_transition(
             )
         )
         if stage_result.scalar_one_or_none() is None:
-            return (
-                f"Stage {new_stage_id} does not exist in project "
-                f"{task.project_id}"
-            )
+            return f"Stage {new_stage_id} does not exist in project {task.project_id}"
 
     if status == TaskStatus.IN_PROGRESS and task.status != TaskStatus.IN_PROGRESS:
         predecessor_error = await check_predecessor(task, db)
@@ -84,23 +80,31 @@ async def validate_task_transition(
         return None
 
     from agent_kanban_pm.models import AgentSession, AgentSessionStatus
-    from agent_kanban_pm.runtime.review_gate import implementation_for_task, completion_blocker, is_reopening
+    from agent_kanban_pm.runtime.review_gate import completion_blocker, implementation_for_task, is_reopening
+
     current = await db.get(Stage, task.stage_id) if task.stage_id else None
     target = await db.get(Stage, new_stage_id)
     implementation = await implementation_for_task(db, task.id)
     evidence = implementation
     if current and current.key == "review" and implementation:
-        evidence = await db.scalar(select(AgentSession).where(
-            AgentSession.task_id == task.id,
-            AgentSession.source_session_id == implementation.id,
-            AgentSession.work_revision == implementation.work_revision,
-            AgentSession.status == AgentSessionStatus.DONE,
-            AgentSession.assigned_role.in_(["test", "diff_review", "git_pr"]),
-            AgentSession.handoff_received_at.is_not(None),
-        ).order_by(AgentSession.id.desc()).limit(1))
+        evidence = await db.scalar(
+            select(AgentSession)
+            .where(
+                AgentSession.task_id == task.id,
+                AgentSession.source_session_id == implementation.id,
+                AgentSession.work_revision == implementation.work_revision,
+                AgentSession.status == AgentSessionStatus.DONE,
+                AgentSession.assigned_role.in_(["test", "diff_review", "git_pr"]),
+                AgentSession.handoff_received_at.is_not(None),
+            )
+            .order_by(AgentSession.id.desc())
+            .limit(1)
+        )
     if implementation and not is_reopening(current, target):
         import asyncio
-        from agent_kanban_pm.runtime.workspaces import git_revision, WorkspacePreparationError
+
+        from agent_kanban_pm.runtime.workspaces import WorkspacePreparationError, git_revision
+
         try:
             revision = await asyncio.to_thread(git_revision, implementation.workspace_path)
         except WorkspacePreparationError as exc:
@@ -113,6 +117,7 @@ async def validate_task_transition(
 async def resolve_transition_target(db, task, stage_id, status):
     """Stage-only and status-only moves have identical policy boundaries."""
     from agent_kanban_pm.runtime.stage_identity import STAGE_STATUSES
+
     status = coerce_task_status(status)
     stage = await db.get(Stage, stage_id) if stage_id is not None else None
     if stage is not None:
@@ -125,9 +130,15 @@ async def resolve_transition_target(db, task, stage_id, status):
         current = await db.get(Stage, task.stage_id) if task.stage_id else None
         if not current or STAGE_STATUSES.get(current.key) != status.value:
             keys = [key for key, value in STAGE_STATUSES.items() if value == status.value]
-            stage = await db.scalar(select(Stage).where(
-                Stage.project_id == task.project_id, Stage.workflow_key.in_(keys),
-            ).order_by(Stage.order).limit(1))
+            stage = await db.scalar(
+                select(Stage)
+                .where(
+                    Stage.project_id == task.project_id,
+                    Stage.workflow_key.in_(keys),
+                )
+                .order_by(Stage.order)
+                .limit(1)
+            )
             if not stage:
                 raise ValueError("No workflow stage is configured for this status")
             stage_id = stage.id
@@ -138,7 +149,7 @@ async def apply_task_transition_fields(
     db: AsyncSession,
     task: Task,
     *,
-    stage_id: Optional[int] = None,
+    stage_id: int | None = None,
     status: TaskStatus | str | None = None,
 ) -> TaskTransitionState:
     """Apply shared board-state fields and return previous state."""
@@ -155,9 +166,7 @@ async def apply_task_transition_fields(
         )
         stage = stage_result.scalar_one_or_none()
         if stage is None:
-            raise ValueError(
-                f"Stage {stage_id} does not exist in project {task.project_id}"
-            )
+            raise ValueError(f"Stage {stage_id} does not exist in project {task.project_id}")
         task.stage_id = stage_id
         task.stage = stage
 

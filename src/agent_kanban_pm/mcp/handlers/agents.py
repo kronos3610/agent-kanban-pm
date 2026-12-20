@@ -3,15 +3,22 @@
 import json
 import logging
 from datetime import UTC, datetime
+
 from sqlalchemy import select
 
 from agent_kanban_pm.db import async_session_maker
+from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
-    Task, Entity, EntityType,
-    AgentConnection, ProtocolType, ConnectionStatus, PendingEvent, Role,
-    AgentActivity, ActivityType
+    ActivityType,
+    AgentActivity,
+    AgentConnection,
+    ConnectionStatus,
+    Entity,
+    EntityType,
+    PendingEvent,
+    ProtocolType,
+    Task,
 )
-from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +58,8 @@ class AgentHandlers:
                 except Exception as exc:
                     logger.warning(
                         "Skipping PendingEvent id=%s with malformed payload: %s",
-                        pe.id, exc,
+                        pe.id,
+                        exc,
                     )
                     # Do NOT delete — preserve for debugging / manual cleanup
 
@@ -60,7 +68,7 @@ class AgentHandlers:
         return events
 
     async def _handle_register_subscription(self, args: dict) -> dict:
-        """Register event subscriptions for an MCP agent"""
+        """Register event subscriptions for an MCP agent."""
         agent_id = self._target_agent_id(args)
         events = args["events"]
         projects = args.get("projects")
@@ -68,18 +76,14 @@ class AgentHandlers:
         async with async_session_maker() as db:
             result = await db.execute(
                 select(AgentConnection).filter(
-                    AgentConnection.entity_id == agent_id,
-                    AgentConnection.protocol == ProtocolType.MCP
+                    AgentConnection.entity_id == agent_id, AgentConnection.protocol == ProtocolType.MCP
                 )
             )
             conn = result.scalar_one_or_none()
 
             if not conn:
                 conn = AgentConnection(
-                    entity_id=agent_id,
-                    protocol=ProtocolType.MCP,
-                    config="{}",
-                    status=ConnectionStatus.ONLINE
+                    entity_id=agent_id, protocol=ProtocolType.MCP, config="{}", status=ConnectionStatus.ONLINE
                 )
                 db.add(conn)
 
@@ -90,40 +94,33 @@ class AgentHandlers:
 
         return {"success": True, "message": "Subscriptions updated", "events": events}
 
-    async def _handle_list_agents(self, args: dict) -> list:
-        """List all registered agents"""
+    async def _handle_list_agents(self, args: dict) -> list:  # noqa: ARG002
+        """List all registered agents."""
         async with async_session_maker() as db:
             result = await db.execute(
-                select(Entity).filter(Entity.entity_type == EntityType.AGENT, Entity.is_active == True)
+                select(Entity).filter(Entity.entity_type == EntityType.AGENT, Entity.is_active == True)  # noqa: E712  (SQLAlchemy column comparison)
             )
             agents = result.scalars().all()
-            return [
-                {"id": a.id, "name": a.name, "skills": a.skills}
-                for a in agents
-            ]
+            return [{"id": a.id, "name": a.name, "skills": a.skills} for a in agents]
 
-    async def _handle_list_entities(self, args: dict) -> list:
-        """List all entities"""
+    async def _handle_list_entities(self, args: dict) -> list:  # noqa: ARG002
+        """List all entities."""
         async with async_session_maker() as db:
-            result = await db.execute(select(Entity).filter(Entity.is_active == True))
+            result = await db.execute(select(Entity).filter(Entity.is_active == True))  # noqa: E712  (SQLAlchemy column comparison)
             entities = result.scalars().all()
-            return [
-                {"id": e.id, "name": e.name, "type": str(e.entity_type), "skills": e.skills}
-                for e in entities
-            ]
+            return [{"id": e.id, "name": e.name, "type": str(e.entity_type), "skills": e.skills} for e in entities]
 
     async def _handle_report_status(self, args: dict) -> dict:
-        """Upsert agent heartbeat"""
+        """Upsert agent heartbeat."""
         from agent_kanban_pm.models import AgentHeartbeat, AgentStatusType
+
         agent_id = self._target_agent_id(args)
         status_type = AgentStatusType(args["status_type"])
         message = args.get("message")
         task_id = args.get("task_id")
 
         async with async_session_maker() as db:
-            result = await db.execute(
-                select(AgentHeartbeat).filter(AgentHeartbeat.agent_id == agent_id)
-            )
+            result = await db.execute(select(AgentHeartbeat).filter(AgentHeartbeat.agent_id == agent_id))
             heartbeat = result.scalar_one_or_none()
 
             if heartbeat:
@@ -132,23 +129,14 @@ class AgentHandlers:
                 heartbeat.task_id = task_id
                 heartbeat.updated_at = datetime.now(UTC)
             else:
-                heartbeat = AgentHeartbeat(
-                    agent_id=agent_id,
-                    status_type=status_type,
-                    message=message,
-                    task_id=task_id
-                )
+                heartbeat = AgentHeartbeat(agent_id=agent_id, status_type=status_type, message=message, task_id=task_id)
                 db.add(heartbeat)
 
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.AGENT_STATUS_UPDATED.value,
-                {
-                    "agent_id": agent_id,
-                    "status_type": status_type.value,
-                    "message": message,
-                    "task_id": task_id
-                },
-                entity_id=agent_id
+                {"agent_id": agent_id, "status_type": status_type.value, "message": message, "task_id": task_id},
+                entity_id=agent_id,
             )
             await db.commit()
             await db.refresh(heartbeat)
@@ -156,7 +144,7 @@ class AgentHandlers:
             return {"success": True, "agent_id": agent_id, "status_type": status_type.value}
 
     async def _handle_log_activity(self, args: dict) -> dict:
-        """Append agent activity log entry"""
+        """Append agent activity log entry."""
         agent_id = self._target_agent_id(args)
         activity_type = ActivityType(args["activity_type"])
         message = args["message"]
@@ -182,11 +170,12 @@ class AgentHandlers:
                 payload_json=args.get("payload_json"),
                 workspace_path=args.get("workspace_path"),
                 file_path=args.get("file_path"),
-                command=args.get("command")
+                command=args.get("command"),
             )
             db.add(activity)
             await db.flush()
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.AGENT_ACTIVITY_LOGGED.value,
                 {
                     "agent_id": agent_id,
@@ -199,25 +188,22 @@ class AgentHandlers:
                     "source": args.get("source"),
                     "workspace_path": args.get("workspace_path"),
                     "file_path": args.get("file_path"),
-                    "command": args.get("command")
+                    "command": args.get("command"),
                 },
                 project_id=project_id,
-                entity_id=agent_id
+                entity_id=agent_id,
             )
             await db.commit()
             await db.refresh(activity)
 
             return {"success": True, "activity_id": activity.id}
 
-
-    async def _handle_get_agent_statuses(self, args: dict) -> list:
-        """Get all agent heartbeats (manager polling)"""
-        self._require_role(Role.MANAGER)
+    async def _handle_get_agent_statuses(self, args: dict) -> list:  # noqa: ARG002
+        """Get all agent heartbeats (manager polling)."""
         from agent_kanban_pm.models import AgentHeartbeat
+
         async with async_session_maker() as db:
-            result = await db.execute(
-                select(AgentHeartbeat).order_by(AgentHeartbeat.updated_at.desc())
-            )
+            result = await db.execute(select(AgentHeartbeat).order_by(AgentHeartbeat.updated_at.desc()))
             heartbeats = result.scalars().all()
             return [
                 {
@@ -225,15 +211,17 @@ class AgentHandlers:
                     "status_type": str(h.status_type),
                     "message": h.message,
                     "task_id": h.task_id,
-                    "updated_at": h.updated_at.isoformat() if h.updated_at else None
+                    "updated_at": h.updated_at.isoformat() if h.updated_at else None,
                 }
                 for h in heartbeats
             ]
 
     async def _handle_get_activity_feed(self, args: dict) -> list:
-        """Get activity feed with optional filters"""
-        from agent_kanban_pm.models import AgentActivity
+        """Get activity feed with optional filters."""
         from sqlalchemy import desc
+
+        from agent_kanban_pm.models import AgentActivity
+
         async with async_session_maker() as db:
             query = select(AgentActivity).order_by(desc(AgentActivity.created_at))
             if "agent_id" in args:
@@ -252,7 +240,7 @@ class AgentHandlers:
                     "activity_type": str(a.activity_type),
                     "message": a.message,
                     "task_id": a.task_id,
-                    "created_at": a.created_at.isoformat() if a.created_at else None
+                    "created_at": a.created_at.isoformat() if a.created_at else None,
                 }
                 for a in activities
             ]

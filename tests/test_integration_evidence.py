@@ -1,4 +1,5 @@
 """Provider-observed completion evidence for external integrations."""
+
 import json
 import subprocess
 
@@ -9,23 +10,32 @@ from agent_kanban_pm.runtime.integration_evidence import (
     verify_pull_request_handoff,
 )
 
+ARTIFACT = [
+    {
+        "kind": "pull_request",
+        "provider": "github",
+        "url": "https://github.com/example/repo/pull/42",
+    }
+]
 
-ARTIFACT = [{
-    "kind": "pull_request",
-    "provider": "github",
-    "url": "https://github.com/example/repo/pull/42",
-}]
 
-
-def _gh_result(state="MERGED", head="abc123", merged_at="2026-09-19T00:00:00Z",
-               repository="example/repo", base_branch="main"):
+def _gh_result(
+    state="MERGED", head="abc123", merged_at="2026-09-19T00:00:00Z", repository="example/repo", base_branch="main"
+):
     return subprocess.CompletedProcess(
-        args=["gh"], returncode=0,
-        stdout=json.dumps({
-            "url": ARTIFACT[0]["url"], "number": 42, "state": state,
-            "mergedAt": merged_at, "headRefOid": head,
-            "baseRepository": {"nameWithOwner": repository}, "baseRefName": base_branch,
-        }),
+        args=["gh"],
+        returncode=0,
+        stdout=json.dumps(
+            {
+                "url": ARTIFACT[0]["url"],
+                "number": 42,
+                "state": state,
+                "mergedAt": merged_at,
+                "headRefOid": head,
+                "baseRepository": {"nameWithOwner": repository},
+                "baseRefName": base_branch,
+            }
+        ),
         stderr="",
     )
 
@@ -39,6 +49,7 @@ def _mock_git_and_gh(monkeypatch, gh_result):
         if "symbolic-ref" in args:
             return subprocess.CompletedProcess(args, 0, "origin/main\n", "")
         raise AssertionError(args)
+
     monkeypatch.setattr(subprocess, "run", run)
 
 
@@ -78,11 +89,14 @@ def test_wrong_pull_request_destination_is_rejected(tmp_path, monkeypatch, resul
         verify_pull_request_handoff(str(tmp_path), ARTIFACT, "abc123")
 
 
-@pytest.mark.parametrize("url", [
-    "http://github.com/example/repo/pull/42",
-    "https://example.com/example/repo/pull/42",
-    "https://github.com/example/repo/issues/42",
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://github.com/example/repo/pull/42",
+        "https://example.com/example/repo/pull/42",
+        "https://github.com/example/repo/issues/42",
+    ],
+)
 def test_only_canonical_github_pull_request_urls_are_accepted(tmp_path, url):
     artifact = [{"kind": "pull_request", "provider": "github", "url": url}]
     with pytest.raises(IntegrationEvidenceError):

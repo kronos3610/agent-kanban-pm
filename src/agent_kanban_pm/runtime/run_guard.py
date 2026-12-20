@@ -3,18 +3,18 @@
 The receipt is an atomic, persistent claim. It intentionally survives both the
 server and the executing process: uncertain or remote claims are never replayed.
 """
+
 from __future__ import annotations
 
 import argparse
+import contextlib
 import ctypes
-from datetime import UTC, datetime
 import json
 import os
-from pathlib import Path
 import socket
 import subprocess
-from typing import Optional
-
+from datetime import UTC, datetime
+from pathlib import Path
 
 UNCERTAIN_EXIT = 125
 ALREADY_CLAIMED_EXIT = 75
@@ -45,20 +45,17 @@ def _create_claim(path: Path, payload: dict) -> bool:
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError:
         return False
-    try:
-        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            json.dump(payload, handle, sort_keys=True)
-            handle.flush()
-            os.fsync(handle.fileno())
-    except BaseException:
-        # The file remains as a fail-closed claim even if serialization fails.
-        raise
+    # If serialization fails the file stays behind as a fail-closed claim.
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, sort_keys=True)
+        handle.flush()
+        os.fsync(handle.fileno())
     return True
 
 
-def _windows_process_identity(pid: int) -> Optional[str]:
+def _windows_process_identity(pid: int) -> str | None:
     process_query = 0x1000
-    handle = ctypes.windll.kernel32.OpenProcess(process_query, False, pid)
+    handle = ctypes.windll.kernel32.OpenProcess(process_query, False, pid)  # noqa: FBT003
     if not handle:
         return None
     try:
@@ -85,7 +82,7 @@ def _windows_process_identity(pid: int) -> Optional[str]:
         ctypes.windll.kernel32.CloseHandle(handle)
 
 
-def _process_identity(pid: int) -> Optional[str]:
+def _process_identity(pid: int) -> str | None:
     if pid <= 0:
         return None
     if os.name == "nt":
@@ -96,8 +93,10 @@ def _process_identity(pid: int) -> Optional[str]:
         return None
     try:
         # Linux start time prevents a recycled PID from matching the receipt.
-        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").split()
-        return fields[21]
+        # Field 2 (comm) is enclosed in parentheses and may contain spaces.
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        after_comm = stat_text.rsplit(")", 1)[1].split()
+        return after_comm[19]
     except (OSError, IndexError):
         # macOS and other POSIX systems still get liveness protection.
         return "alive"
@@ -111,7 +110,7 @@ def _process_matches(pid: object, identity: object) -> bool:
     return current is not None and (identity in (None, "alive") or current == identity)
 
 
-def execution_state(receipt: str) -> tuple[str, int | None]:
+def execution_state(receipt: str) -> tuple[str, int | None]:  # noqa: PLR0911
     """Observe a claimed run without making a remote claim replayable."""
     path = Path(receipt)
     if not path.exists():
@@ -170,16 +169,20 @@ def execute_once(receipt: str, args: list[str]) -> int:
                 break
             except subprocess.TimeoutExpired:
                 running["heartbeat_at"] = datetime.now(UTC).isoformat()
-                _write_receipt(path, running)
+                with contextlib.suppress(OSError):
+                    _write_receipt(path, running)
     except Exception:
         _write_receipt(path, {**claim, "status": "exited", "exit_code": UNCERTAIN_EXIT})
         raise
     code = code if code >= 0 else 128 - code
-    _write_receipt(path, {
-        **running,
-        "status": "exited",
-        "exit_code": code,
-    })
+    _write_receipt(
+        path,
+        {
+            **running,
+            "status": "exited",
+            "exit_code": code,
+        },
+    )
     return code
 
 

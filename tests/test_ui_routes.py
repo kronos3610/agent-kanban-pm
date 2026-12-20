@@ -1,5 +1,5 @@
-import sys
 import re
+import sys
 import uuid
 from pathlib import Path
 
@@ -8,8 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from fastapi.testclient import TestClient
 
-from agent_kanban_pm.app import app
 import tests_helper
+from agent_kanban_pm.app import app
 
 
 def test_ui_routes_and_board_render():
@@ -43,13 +43,6 @@ def test_ui_routes_and_board_render():
         assert project_response.status_code == 201, project_response.text
         project = project_response.json()
 
-        approve_response = client.post(
-            f"/projects/{project['id']}/approve",
-            json={},
-            headers=headers,
-        )
-        assert approve_response.status_code == 200, approve_response.text
-
         task_response = client.post(
             "/tasks",
             json={"title": "UI Test Task", "project_id": project["id"]},
@@ -71,10 +64,10 @@ def test_ui_routes_and_board_render():
         assert "board-revamp-shell" in body
         assert "kanban-column-revamp" in body
         assert 'id="approval-popup-overlay"' in body
-        assert '/static/js/board/init.js' in body
+        assert "/static/js/board/init.js" in body
         assert "function openApprovalPopup" in tests_helper.board_js(client)
-        assert client.get('/static/css/board.css').status_code == 200
-        assert client.get('/static/js/role-settings.js').status_code == 200
+        assert client.get("/static/css/board.css").status_code == 200
+        assert client.get("/static/js/role-settings.js").status_code == 200
         assert "&#128272; Approvals" not in body
 
         stage_names = re.findall(r'data-stage-name="([^"]+)"', body)
@@ -115,9 +108,7 @@ def test_board_renders_safe_latest_meaningful_activity_preview():
             headers=headers,
         ).json()
         project_detail = client.get(f"/projects/{project['id']}", headers=headers).json()
-        backlog_id = next(
-            stage["id"] for stage in project_detail["stages"] if stage["name"] == "Backlog"
-        )
+        backlog_id = next(stage["id"] for stage in project_detail["stages"] if stage["name"] == "Backlog")
         task_response = client.post(
             "/ui/tasks/create",
             json={
@@ -179,10 +170,7 @@ def test_board_start_action_requires_exactly_one_active_agent():
             json={"name": "Start Eligibility", "description": "Start safety"},
             headers=headers,
         ).json()
-        stages = {
-            stage["name"]: stage["id"]
-            for stage in client.get(f"/projects/{project['id']}").json()["stages"]
-        }
+        stages = {stage["name"]: stage["id"] for stage in client.get(f"/projects/{project['id']}").json()["stages"]}
         created = client.post(
             "/ui/tasks/create",
             json={
@@ -233,7 +221,8 @@ def test_board_start_action_requires_exactly_one_active_agent():
 
 def test_board_phase1_interaction_fixes():
     """Phase 1 UI plan: creation entry points, pending guards, mobile nav,
-    accurate labels, and readable status text."""
+    accurate labels, and readable status text.
+    """
     with TestClient(app) as client:
         dashboard_response = client.get("/")
         assert dashboard_response.status_code == 200
@@ -248,7 +237,6 @@ def test_board_phase1_interaction_fixes():
         )
         assert project_response.status_code == 201, project_response.text
         project = project_response.json()
-        client.post(f"/projects/{project['id']}/approve", json={}, headers=headers)
 
         task_response = client.post(
             "/tasks",
@@ -340,7 +328,8 @@ def test_board_phase1_interaction_fixes():
 
 def test_phase2_setup_guide_and_unified_navigation():
     """Phase 2 UI plan: setup checklist, unified project navigation,
-    Agents & roles directory, and empty state recovery."""
+    Agents & roles directory, and empty state recovery.
+    """
     with TestClient(app) as client:
         owner, headers = tests_helper.local_owner_headers(client)
 
@@ -353,7 +342,6 @@ def test_phase2_setup_guide_and_unified_navigation():
         assert proj_resp.status_code == 201
         project = proj_resp.json()
         pid = project["id"]
-        client.post(f"/projects/{pid}/approve", json={}, headers=headers)
 
         # Global navigation in base.html
         base_resp = client.get("/ui/projects")
@@ -412,7 +400,6 @@ def test_phase2_setup_guide_and_unified_navigation():
         assert "Changes" in projects_html
 
 
-
 def test_plan_preview_has_no_task_or_workspace_side_effects(tmp_path):
     with TestClient(app) as client:
         owner, headers = tests_helper.local_owner_headers(client)
@@ -423,7 +410,6 @@ def test_plan_preview_has_no_task_or_workspace_side_effects(tmp_path):
         )
         assert project.status_code == 201, project.text
         project_id = project.json()["id"]
-        client.post(f"/projects/{project_id}/approve", json={}, headers=headers).raise_for_status()
         status_file = tmp_path / "STATUS.md"
         status_file.write_text("Original status" + chr(10))
         before = client.get(f"/ui/projects/{project_id}/board").text.count('class="kanban-task-revamp')
@@ -433,11 +419,11 @@ def test_plan_preview_has_no_task_or_workspace_side_effects(tmp_path):
             headers=headers,
         )
         assert preview.status_code == 200, preview.text
-        assert len(preview.json()["items"]) == 4
+        items = preview.json()["items"]
+        assert [item["title"] for item in items] == ["Build onboarding"]
         after = client.get(f"/ui/projects/{project_id}/board").text.count('class="kanban-task-revamp')
         assert after == before
         assert status_file.read_text() == "Original status" + chr(10)
-
 
 
 def test_dashboard_review_attention_and_project_progress():
@@ -450,13 +436,16 @@ def test_dashboard_review_attention_and_project_progress():
         )
         assert project.status_code == 201, project.text
         project_id = project.json()["id"]
-        client.post(f"/projects/{project_id}/approve", json={}, headers=headers).raise_for_status()
         detail = client.get(f"/projects/{project_id}").json()
         review_id = next(stage["id"] for stage in detail["stages"] if stage["name"] == "Review")
         created = client.post(
             "/ui/tasks/create",
-            json={"project_id": project_id, "stage_id": review_id,
-                  "title": "Review this result", "status": "in_review"},
+            json={
+                "project_id": project_id,
+                "stage_id": review_id,
+                "title": "Review this result",
+                "status": "in_review",
+            },
             headers=headers,
         )
         assert created.status_code == 200, created.text

@@ -1,8 +1,58 @@
 """MCP tool definitions (name, description, JSON input schema) for the Kanban server."""
 
+# What a task agent needs: read its work, report on it, ask for a decision.
+CORE_TOOLS = (
+    "get_my_tasks",
+    "get_task_details",
+    "get_project_context",
+    "add_comment",
+    "report_status",
+    "log_activity",
+    "request_approval",
+    "move_task",
+    "request_diff_review",
+)
+# The orchestrator also plans, assigns and decides.
+ORCHESTRATOR_TOOLS = (
+    *CORE_TOOLS,
+    "create_project",
+    "get_projects",
+    "get_project_details",
+    "create_task",
+    "get_tasks",
+    "assign_task",
+    "list_agents",
+    "get_agent_statuses",
+    "get_pending_approvals",
+    "resolve_approval",
+    "record_decision",
+    "get_diff_reviews",
+    "review_diff",
+    "get_activity_feed",
+)
+PROFILES = {"core": CORE_TOOLS, "orchestrator": ORCHESTRATOR_TOOLS, "all": None}
 
-def build_tools(Tool) -> list:
-    """Return the tool list, built with the installed ``mcp.types.Tool`` class."""
+
+def resolve_profile(role: str | None, override: str | None = None) -> str:
+    """Pick the tool profile: KANBAN_MCP_TOOLS wins, otherwise the agent's role decides."""
+    if override and override.strip().lower() in PROFILES:
+        return override.strip().lower()
+    return "orchestrator" if (role or "").strip().lower() in ("orchestrator", "manager") else "core"
+
+
+def build_tools(Tool, profile: str = "all") -> list:  # noqa: N803
+    """Return the tools an agent is shown.
+
+    Every tool stays callable; a profile only keeps the list an agent has to
+    read short. ``all`` lists everything.
+    """
+    allowed = PROFILES.get(profile)
+    tools = _all_tools(Tool)
+    return tools if allowed is None else [tool for tool in tools if tool.name in allowed]
+
+
+def _all_tools(Tool) -> list:  # noqa: N803
+    """The full tool list, built with the installed ``mcp.types.Tool`` class."""
     return [
         Tool(
             name="create_project",
@@ -11,10 +61,10 @@ def build_tools(Tool) -> list:
                 "type": "object",
                 "properties": {
                     "name": {"type": "string", "description": "Project name"},
-                    "description": {"type": "string", "description": "Project description"}
+                    "description": {"type": "string", "description": "Project description"},
                 },
-                "required": ["name"]
-            }
+                "required": ["name"],
+            },
         ),
         Tool(
             name="get_projects",
@@ -25,21 +75,19 @@ def build_tools(Tool) -> list:
                     "status": {
                         "type": "string",
                         "enum": ["pending", "approved", "rejected"],
-                        "description": "Filter by approval status"
+                        "description": "Filter by approval status",
                     }
-                }
-            }
+                },
+            },
         ),
         Tool(
             name="get_project_details",
             description="Get detailed information about a specific project including stages and tasks",
             inputSchema={
                 "type": "object",
-                "properties": {
-                    "project_id": {"type": "integer", "description": "Project ID"}
-                },
-                "required": ["project_id"]
-            }
+                "properties": {"project_id": {"type": "integer", "description": "Project ID"}},
+                "required": ["project_id"],
+            },
         ),
         Tool(
             name="create_task",
@@ -51,10 +99,10 @@ def build_tools(Tool) -> list:
                     "title": {"type": "string", "description": "Task title"},
                     "description": {"type": "string", "description": "Task description"},
                     "required_skills": {"type": "string", "description": "Required skills (comma-separated)"},
-                    "priority": {"type": "integer", "description": "Task priority (0-10, higher = more important)"}
+                    "priority": {"type": "integer", "description": "Task priority (0-10, higher = more important)"},
                 },
-                "required": ["project_id", "title"]
-            }
+                "required": ["project_id", "title"],
+            },
         ),
         Tool(
             name="get_tasks",
@@ -64,31 +112,18 @@ def build_tools(Tool) -> list:
                 "properties": {
                     "project_id": {"type": "integer", "description": "Filter by project ID"},
                     "status": {"type": "string", "description": "Filter by task status"},
-                    "assigned_to_me": {"type": "boolean", "description": "Filter to tasks assigned to this agent"}
-                }
-            }
+                    "assigned_to_me": {"type": "boolean", "description": "Filter to tasks assigned to this agent"},
+                },
+            },
         ),
         Tool(
             name="get_task_details",
             description="Get detailed information about a task including comments and logs",
             inputSchema={
                 "type": "object",
-                "properties": {
-                    "task_id": {"type": "integer", "description": "Task ID"}
-                },
-                "required": ["task_id"]
-            }
-        ),
-        Tool(
-            name="approve_project",
-            description="Approve a pending project",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "project_id": {"type": "integer", "description": "Project ID to approve"}
-                },
-                "required": ["project_id"]
-            }
+                "properties": {"task_id": {"type": "integer", "description": "Task ID"}},
+                "required": ["task_id"],
+            },
         ),
         Tool(
             name="move_task",
@@ -98,11 +133,18 @@ def build_tools(Tool) -> list:
                 "properties": {
                     "task_id": {"type": "integer"},
                     "stage_id": {"type": "integer", "description": "New stage ID (optional)"},
-                    "status": {"type": "string", "enum": ["pending", "in_progress", "in_review", "completed", "blocked"]},
-                    "override_reason": {"type": "string", "description": "Required for a human override of unsatisfied workflow evidence"}
+                    "status": {
+                        "type": "string",
+                        "enum": ["pending", "in_progress", "in_review", "completed", "blocked"],
+                    },
+                    "version": {"type": "integer", "description": "Optional optimistic lock version"},
+                    "override_reason": {
+                        "type": "string",
+                        "description": "Required for a human override of unsatisfied workflow evidence",
+                    },
                 },
-                "required": ["task_id"]
-            }
+                "required": ["task_id"],
+            },
         ),
         Tool(
             name="assign_task",
@@ -111,10 +153,10 @@ def build_tools(Tool) -> list:
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "integer"},
-                    "entity_id": {"type": "integer", "description": "Entity ID to assign. Omit to self-assign."}
+                    "entity_id": {"type": "integer", "description": "Entity ID to assign. Omit to self-assign."},
                 },
-                "required": ["task_id"]
-            }
+                "required": ["task_id"],
+            },
         ),
         Tool(
             name="add_comment",
@@ -123,20 +165,18 @@ def build_tools(Tool) -> list:
                 "type": "object",
                 "properties": {
                     "task_id": {"type": "integer"},
-                    "content": {"type": "string", "description": "Comment text"}
+                    "content": {"type": "string", "description": "Comment text"},
                 },
-                "required": ["task_id", "content"]
-            }
+                "required": ["task_id", "content"],
+            },
         ),
         Tool(
             name="get_my_tasks",
             description="Get all tasks currently assigned to me (the default agent)",
             inputSchema={
                 "type": "object",
-                "properties": {
-                    "status": {"type": "string", "description": "Filter by status (optional)"}
-                }
-            }
+                "properties": {"status": {"type": "string", "description": "Filter by status (optional)"}},
+            },
         ),
         Tool(
             name="get_pending_events",
@@ -145,10 +185,10 @@ def build_tools(Tool) -> list:
                 "type": "object",
                 "properties": {
                     "agent_id": {"type": "integer", "description": "Your agent/entity ID"},
-                    "limit": {"type": "integer", "description": "Maximum events to return", "default": 50}
+                    "limit": {"type": "integer", "description": "Maximum events to return", "default": 50},
                 },
-                "required": ["agent_id"]
-            }
+                "required": ["agent_id"],
+            },
         ),
         Tool(
             name="register_subscription",
@@ -157,27 +197,29 @@ def build_tools(Tool) -> list:
                 "type": "object",
                 "properties": {
                     "agent_id": {"type": "integer", "description": "Your agent/entity ID"},
-                    "events": {"type": "array", "items": {"type": "string"}, "description": "List of EventTypes to subscribe to (e.g., ['task_created', 'task_assigned'] or ['*'] for all)"},
-                    "projects": {"type": "array", "items": {"type": "integer"}, "description": "List of project IDs to filter by (omit for all)"}
+                    "events": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "List of EventTypes to subscribe to (e.g., ['task_created', 'task_assigned'] or ['*'] for all)",
+                    },
+                    "projects": {
+                        "type": "array",
+                        "items": {"type": "integer"},
+                        "description": "List of project IDs to filter by (omit for all)",
+                    },
                 },
-                "required": ["agent_id", "events"]
-            }
+                "required": ["agent_id", "events"],
+            },
         ),
         Tool(
             name="list_agents",
             description="List all registered agents with their skills",
-            inputSchema={
-                "type": "object",
-                "properties": {}
-            }
+            inputSchema={"type": "object", "properties": {}},
         ),
         Tool(
             name="list_entities",
             description="List all entities (humans and agents)",
-            inputSchema={
-                "type": "object",
-                "properties": {}
-            }
+            inputSchema={"type": "object", "properties": {}},
         ),
         Tool(
             name="report_status",
@@ -186,12 +228,16 @@ def build_tools(Tool) -> list:
                 "type": "object",
                 "properties": {
                     "agent_id": {"type": "integer", "description": "Your agent/entity ID"},
-                    "status_type": {"type": "string", "enum": ["idle", "thinking", "working", "blocked", "waiting", "done"], "description": "Current status"},
+                    "status_type": {
+                        "type": "string",
+                        "enum": ["idle", "thinking", "working", "blocked", "waiting", "done"],
+                        "description": "Current status",
+                    },
                     "message": {"type": "string", "description": "Optional status message"},
-                    "task_id": {"type": "integer", "description": "Task you are working on (optional)"}
+                    "task_id": {"type": "integer", "description": "Task you are working on (optional)"},
                 },
-                "required": ["status_type"]
-            }
+                "required": ["status_type"],
+            },
         ),
         Tool(
             name="log_activity",
@@ -202,17 +248,34 @@ def build_tools(Tool) -> list:
                     "agent_id": {"type": "integer", "description": "Your agent/entity ID"},
                     "session_id": {"type": "integer", "description": "Agent session ID (optional)"},
                     "project_id": {"type": "integer", "description": "Project ID (optional)"},
-                    "activity_type": {"type": "string", "enum": ["thought", "action", "observation", "result", "error", "file_change", "command", "tool_call", "handoff"], "description": "Type of activity"},
+                    "activity_type": {
+                        "type": "string",
+                        "enum": [
+                            "thought",
+                            "action",
+                            "observation",
+                            "result",
+                            "error",
+                            "file_change",
+                            "command",
+                            "tool_call",
+                            "handoff",
+                        ],
+                        "description": "Type of activity",
+                    },
                     "message": {"type": "string", "description": "Activity message"},
                     "task_id": {"type": "integer", "description": "Related task ID (optional)"},
-                    "source": {"type": "string", "description": "Native source such as claude_hook, codex_event, stdout, mcp"},
+                    "source": {
+                        "type": "string",
+                        "description": "Native source such as claude_hook, codex_event, stdout, mcp",
+                    },
                     "payload_json": {"type": "string", "description": "Raw structured event JSON string (optional)"},
                     "workspace_path": {"type": "string", "description": "Project folder/worktree path (optional)"},
                     "file_path": {"type": "string", "description": "File touched or inspected (optional)"},
-                    "command": {"type": "string", "description": "Command or tool call summary (optional)"}
+                    "command": {"type": "string", "description": "Command or tool call summary (optional)"},
                 },
-                "required": ["activity_type", "message"]
-            }
+                "required": ["activity_type", "message"],
+            },
         ),
         Tool(
             name="start_agent_session",
@@ -220,16 +283,22 @@ def build_tools(Tool) -> list:
             inputSchema={
                 "type": "object",
                 "properties": {
-                    "agent_id": {"type": "integer", "description": "Agent/entity ID. Managers may target another agent."},
+                    "agent_id": {
+                        "type": "integer",
+                        "description": "Agent/entity ID. Managers may target another agent.",
+                    },
                     "project_id": {"type": "integer", "description": "Project ID"},
                     "task_id": {"type": "integer", "description": "Current task ID (optional)"},
-                    "workspace_path": {"type": "string", "description": "Project folder/worktree path. Defaults to Project.path."},
+                    "workspace_path": {
+                        "type": "string",
+                        "description": "Project folder/worktree path. Defaults to Project.path.",
+                    },
                     "command": {"type": "string", "description": "Spawned command or CLI invocation"},
                     "model": {"type": "string", "description": "Model name (optional)"},
-                    "mode": {"type": "string", "description": "supervised, auto, or headless"}
+                    "mode": {"type": "string", "description": "supervised, auto, or headless"},
                 },
-                "required": ["project_id"]
-            }
+                "required": ["project_id"],
+            },
         ),
         Tool(
             name="end_agent_session",
@@ -239,10 +308,10 @@ def build_tools(Tool) -> list:
                 "properties": {
                     "session_id": {"type": "integer"},
                     "status": {"type": "string", "enum": ["done", "error", "blocked", "idle"], "default": "done"},
-                    "message": {"type": "string", "description": "Optional final message"}
+                    "message": {"type": "string", "description": "Optional final message"},
                 },
-                "required": ["session_id"]
-            }
+                "required": ["session_id"],
+            },
         ),
         Tool(
             name="get_agent_sessions",
@@ -254,21 +323,18 @@ def build_tools(Tool) -> list:
                     "project_id": {"type": "integer"},
                     "task_id": {"type": "integer"},
                     "active_only": {"type": "boolean", "default": False},
-                    "limit": {"type": "integer", "default": 50}
-                }
-            }
+                    "limit": {"type": "integer", "default": 50},
+                },
+            },
         ),
         Tool(
             name="get_project_activity",
             description="Get the structured orchestration feed for a project.",
             inputSchema={
                 "type": "object",
-                "properties": {
-                    "project_id": {"type": "integer"},
-                    "limit": {"type": "integer", "default": 100}
-                },
-                "required": ["project_id"]
-            }
+                "properties": {"project_id": {"type": "integer"}, "limit": {"type": "integer", "default": 100}},
+                "required": ["project_id"],
+            },
         ),
         Tool(
             name="record_decision",
@@ -277,14 +343,25 @@ def build_tools(Tool) -> list:
                 "type": "object",
                 "properties": {
                     "project_id": {"type": "integer"},
-                    "decision_type": {"type": "string", "enum": ["task_assign", "task_reassign", "task_split", "approval_request", "priority_change", "handoff", "other"]},
+                    "decision_type": {
+                        "type": "string",
+                        "enum": [
+                            "task_assign",
+                            "task_reassign",
+                            "task_split",
+                            "approval_request",
+                            "priority_change",
+                            "handoff",
+                            "other",
+                        ],
+                    },
                     "input_summary": {"type": "string"},
                     "rationale": {"type": "string"},
                     "affected_task_ids": {"type": "array", "items": {"type": "integer"}},
-                    "affected_agent_ids": {"type": "array", "items": {"type": "integer"}}
+                    "affected_agent_ids": {"type": "array", "items": {"type": "integer"}},
                 },
-                "required": ["project_id", "rationale"]
-            }
+                "required": ["project_id", "rationale"],
+            },
         ),
         Tool(
             name="claim_task",
@@ -295,21 +372,15 @@ def build_tools(Tool) -> list:
                     "task_id": {"type": "integer"},
                     "agent_id": {"type": "integer"},
                     "session_id": {"type": "integer"},
-                    "ttl_seconds": {"type": "integer", "default": 1800}
+                    "ttl_seconds": {"type": "integer", "default": 1800},
                 },
-                "required": ["task_id"]
-            }
+                "required": ["task_id"],
+            },
         ),
         Tool(
             name="release_task",
             description="Release a previously claimed task lease.",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "lease_id": {"type": "integer"}
-                },
-                "required": ["lease_id"]
-            }
+            inputSchema={"type": "object", "properties": {"lease_id": {"type": "integer"}}, "required": ["lease_id"]},
         ),
         Tool(
             name="summarize_activity",
@@ -322,10 +393,10 @@ def build_tools(Tool) -> list:
                     "agent_id": {"type": "integer"},
                     "summary": {"type": "string"},
                     "from_activity_id": {"type": "integer"},
-                    "to_activity_id": {"type": "integer"}
+                    "to_activity_id": {"type": "integer"},
                 },
-                "required": ["project_id", "summary"]
-            }
+                "required": ["project_id", "summary"],
+            },
         ),
         Tool(
             name="log_contribution",
@@ -340,30 +411,24 @@ def build_tools(Tool) -> list:
                     "external_id": {"type": "string"},
                     "title": {"type": "string"},
                     "url": {"type": "string"},
-                    "status": {"type": "string"}
+                    "status": {"type": "string"},
                 },
-                "required": ["project_id", "contribution_type", "title"]
-            }
+                "required": ["project_id", "contribution_type", "title"],
+            },
         ),
         Tool(
             name="get_project_context",
             description="Get workspaces, active leases, decisions, summaries, and contributions for a project.",
             inputSchema={
                 "type": "object",
-                "properties": {
-                    "project_id": {"type": "integer"},
-                    "limit": {"type": "integer", "default": 20}
-                },
-                "required": ["project_id"]
-            }
+                "properties": {"project_id": {"type": "integer"}, "limit": {"type": "integer", "default": 20}},
+                "required": ["project_id"],
+            },
         ),
         Tool(
             name="get_agent_statuses",
             description="Get current heartbeats for all agents (manager use).",
-            inputSchema={
-                "type": "object",
-                "properties": {}
-            }
+            inputSchema={"type": "object", "properties": {}},
         ),
         Tool(
             name="get_activity_feed",
@@ -373,9 +438,9 @@ def build_tools(Tool) -> list:
                 "properties": {
                     "agent_id": {"type": "integer", "description": "Filter by agent ID (optional)"},
                     "task_id": {"type": "integer", "description": "Filter by task ID (optional)"},
-                    "limit": {"type": "integer", "description": "Max entries to return", "default": 50}
-                }
-            }
+                    "limit": {"type": "integer", "description": "Max entries to return", "default": 50},
+                },
+            },
         ),
         Tool(
             name="request_diff_review",
@@ -387,11 +452,18 @@ def build_tools(Tool) -> list:
                     "task_id": {"type": "integer", "description": "Related task ID (optional)"},
                     "diff_content": {"type": "string", "description": "The diff content to review"},
                     "summary": {"type": "string", "description": "Summary of changes (optional)"},
-                    "file_paths": {"type": "string", "description": "Comma-separated list of changed file paths (optional)"},
-                    "is_critical": {"type": "boolean", "description": "Whether this diff touches critical code paths", "default": False}
+                    "file_paths": {
+                        "type": "string",
+                        "description": "Comma-separated list of changed file paths (optional)",
+                    },
+                    "is_critical": {
+                        "type": "boolean",
+                        "description": "Whether this diff touches critical code paths",
+                        "default": False,
+                    },
                 },
-                "required": ["project_id", "diff_content"]
-            }
+                "required": ["project_id", "diff_content"],
+            },
         ),
         Tool(
             name="review_diff",
@@ -401,10 +473,10 @@ def build_tools(Tool) -> list:
                 "properties": {
                     "review_id": {"type": "integer"},
                     "status": {"type": "string", "enum": ["approved", "rejected", "changes_requested"]},
-                    "review_notes": {"type": "string", "description": "Reviewer comments (optional)"}
+                    "review_notes": {"type": "string", "description": "Reviewer comments (optional)"},
                 },
-                "required": ["review_id", "status"]
-            }
+                "required": ["review_id", "status"],
+            },
         ),
         Tool(
             name="get_diff_reviews",
@@ -413,11 +485,15 @@ def build_tools(Tool) -> list:
                 "type": "object",
                 "properties": {
                     "project_id": {"type": "integer"},
-                    "status": {"type": "string", "enum": ["pending", "approved", "rejected", "changes_requested"], "description": "Filter by status (optional)"},
-                    "limit": {"type": "integer", "default": 20}
+                    "status": {
+                        "type": "string",
+                        "enum": ["pending", "approved", "rejected", "changes_requested"],
+                        "description": "Filter by status (optional)",
+                    },
+                    "limit": {"type": "integer", "default": 20},
                 },
-                "required": ["project_id"]
-            }
+                "required": ["project_id"],
+            },
         ),
         Tool(
             name="request_approval",
@@ -427,23 +503,31 @@ def build_tools(Tool) -> list:
                 "properties": {
                     "project_id": {"type": "integer"},
                     "task_id": {"type": "integer"},
-                    "session_id": {"type": "integer", "description": "Agent session that will be blocked until resolved"},
+                    "session_id": {
+                        "type": "integer",
+                        "description": "Agent session that will be blocked until resolved",
+                    },
                     "approval_type": {
                         "type": "string",
                         "enum": [
-                            "shell_command", "file_write", "network_access",
-                            "git_push", "pr_create", "tool_call",
-                            "external_access", "other"
-                        ]
+                            "shell_command",
+                            "file_write",
+                            "network_access",
+                            "git_push",
+                            "pr_create",
+                            "tool_call",
+                            "external_access",
+                            "other",
+                        ],
                     },
                     "title": {"type": "string", "description": "Short label shown in the UI"},
                     "message": {"type": "string", "description": "Original prompt or normalized explanation"},
                     "command": {"type": "string", "description": "Command/tool/action summary (optional)"},
                     "diff_content": {"type": "string", "description": "Proposed patch (optional)"},
-                    "payload_json": {"type": "string", "description": "Raw native prompt/event payload (optional)"}
+                    "payload_json": {"type": "string", "description": "Raw native prompt/event payload (optional)"},
                 },
-                "required": ["project_id", "title", "message"]
-            }
+                "required": ["project_id", "title", "message"],
+            },
         ),
         Tool(
             name="get_pending_approvals",
@@ -455,9 +539,9 @@ def build_tools(Tool) -> list:
                     "agent_id": {"type": "integer"},
                     "task_id": {"type": "integer"},
                     "session_id": {"type": "integer"},
-                    "limit": {"type": "integer", "default": 50}
-                }
-            }
+                    "limit": {"type": "integer", "default": 50},
+                },
+            },
         ),
         Tool(
             name="resolve_approval",
@@ -467,21 +551,19 @@ def build_tools(Tool) -> list:
                 "properties": {
                     "approval_id": {"type": "integer"},
                     "decision": {"type": "string", "enum": ["approved", "rejected", "cancelled"]},
-                    "response_message": {"type": "string", "description": "Optional human note"}
+                    "response_message": {"type": "string", "description": "Optional human note"},
                 },
-                "required": ["approval_id", "decision"]
-            }
+                "required": ["approval_id", "decision"],
+            },
         ),
         Tool(
             name="get_stage_policies",
             description="Get stage policies for a project. Policies define expected roles, required outputs, and review mode per stage.",
             inputSchema={
                 "type": "object",
-                "properties": {
-                    "project_id": {"type": "integer"}
-                },
-                "required": ["project_id"]
-            }
+                "properties": {"project_id": {"type": "integer"}},
+                "required": ["project_id"],
+            },
         ),
         Tool(
             name="record_stage_policy_decision",
@@ -493,11 +575,15 @@ def build_tools(Tool) -> list:
                     "task_id": {"type": "integer"},
                     "from_stage_id": {"type": "integer", "description": "Source stage ID"},
                     "to_stage_id": {"type": "integer", "description": "Target stage ID"},
-                    "selected_roles": {"type": "array", "items": {"type": "string"}, "description": "Roles assigned for this stage"},
-                    "rationale": {"type": "string", "description": "Why this transition was made"}
+                    "selected_roles": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Roles assigned for this stage",
+                    },
+                    "rationale": {"type": "string", "description": "Why this transition was made"},
                 },
-                "required": ["project_id", "rationale"]
-            }
+                "required": ["project_id", "rationale"],
+            },
         ),
         Tool(
             name="get_transition_validation",
@@ -508,12 +594,16 @@ def build_tools(Tool) -> list:
                     "project_id": {"type": "integer"},
                     "from_stage_id": {"type": "integer"},
                     "to_stage_id": {"type": "integer"},
-                    "move_initiator": {"type": "string", "enum": ["orchestrator", "worker", "human", "owner"], "default": "orchestrator"},
+                    "move_initiator": {
+                        "type": "string",
+                        "enum": ["orchestrator", "worker", "human", "owner"],
+                        "default": "orchestrator",
+                    },
                     "has_required_outputs": {"type": "boolean", "default": True},
                     "has_diff_review": {"type": "boolean", "default": False},
-                    "is_critical": {"type": "boolean", "default": False}
+                    "is_critical": {"type": "boolean", "default": False},
                 },
-                "required": ["project_id", "from_stage_id", "to_stage_id"]
-            }
-        )
+                "required": ["project_id", "from_stage_id", "to_stage_id"],
+            },
+        ),
     ]

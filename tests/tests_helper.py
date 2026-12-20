@@ -1,5 +1,4 @@
-"""
-Test helper that auto-cleans entities and projects created during a test run.
+"""Test helper that auto-cleans entities and projects created during a test run.
 
 Tests in this repo register fresh Entity and Project rows directly through the
 REST API and never delete them. Over time the database accumulates "Heartbeat
@@ -29,10 +28,8 @@ import asyncio
 import atexit
 import logging
 import os
-from typing import Set
 
 from sqlalchemy import event
-from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = logging.getLogger(__name__)
 
@@ -40,8 +37,8 @@ logger = logging.getLogger(__name__)
 _DISABLED = os.environ.get("KANBAN_KEEP_TEST_ENTITIES") == "1"
 os.environ["KANBAN_TESTING"] = "1"
 
-_created_entity_ids: Set[int] = set()
-_created_project_ids: Set[int] = set()
+_created_entity_ids: set[int] = set()
+_created_project_ids: set[int] = set()
 _listeners_installed = False
 
 
@@ -89,122 +86,101 @@ def _install_listeners() -> None:
 async def _delete_tracked_async() -> None:
     if not _created_entity_ids and not _created_project_ids:
         return
+    from sqlalchemy import delete, select, update
+
     from agent_kanban_pm.db import async_session_maker
-    from sqlalchemy import delete, update, select
     from agent_kanban_pm.models import (
-        Entity, Project, Task, AgentApproval, DiffReview, AgentActivity,
-        AgentSession, AgentHeartbeat, AgentConnection, Comment,
-        TaskLease, ActivitySummary, OrchestrationDecision, UserContribution,
-        ProjectWorkspace, TaskLog, Stage,
+        ActivitySummary,
+        AgentActivity,
+        AgentApproval,
+        AgentCheckpoint,
+        AgentConnection,
+        AgentHeartbeat,
+        AgentSession,
+        Comment,
+        DiffReview,
+        Entity,
+        LaunchRequest,
+        OrchestrationDecision,
+        PendingEvent,
+        Project,
+        ProjectWorkspace,
+        Stage,
+        StagePolicy,
+        Task,
+        TaskLease,
+        TaskLog,
+        UsageRecord,
+        UserContribution,
+        task_assignments,
     )
-    from agent_kanban_pm.models import task_assignments
 
     entity_ids = list(_created_entity_ids)
     project_ids = list(_created_project_ids)
 
     async with async_session_maker() as db:
-        # SQLite defaults to FKs OFF (matches production). We manage delete
-        # order explicitly so that "foreign key off" + ordered deletes leaves
-        # no dangling references.
+        # Foreign keys are enabled in SQLite, so delete child rows before
+        # deleting their parent Entity and Project rows.
         if entity_ids:
             # Dependent rows the test agents own.
-            await db.execute(delete(AgentApproval).where(
-                (AgentApproval.agent_id.in_(entity_ids)) |
-                (AgentApproval.resolved_by_entity_id.in_(entity_ids))
-            ))
-            await db.execute(delete(DiffReview).where(
-                (DiffReview.reviewer_id.in_(entity_ids)) |
-                (DiffReview.requester_id.in_(entity_ids))
-            ))
-            await db.execute(delete(ActivitySummary).where(
-                ActivitySummary.agent_id.in_(entity_ids)
-            ))
-            await db.execute(delete(OrchestrationDecision).where(
-                OrchestrationDecision.manager_agent_id.in_(entity_ids)
-            ))
-            await db.execute(delete(UserContribution).where(
-                UserContribution.entity_id.in_(entity_ids)
-            ))
-            await db.execute(delete(TaskLease).where(
-                TaskLease.agent_id.in_(entity_ids)
-            ))
-            await db.execute(delete(AgentActivity).where(
-                AgentActivity.agent_id.in_(entity_ids)
-            ))
-            await db.execute(delete(AgentSession).where(
-                AgentSession.agent_id.in_(entity_ids)
-            ))
-            await db.execute(delete(AgentHeartbeat).where(
-                AgentHeartbeat.agent_id.in_(entity_ids)
-            ))
-            await db.execute(delete(AgentConnection).where(
-                AgentConnection.entity_id.in_(entity_ids)
-            ))
-            await db.execute(delete(Comment).where(
-                Comment.author_id.in_(entity_ids)
-            ))
+            await db.execute(
+                delete(AgentApproval).where(
+                    (AgentApproval.agent_id.in_(entity_ids)) | (AgentApproval.resolved_by_entity_id.in_(entity_ids))
+                )
+            )
+            await db.execute(
+                delete(DiffReview).where(
+                    (DiffReview.reviewer_id.in_(entity_ids)) | (DiffReview.requester_id.in_(entity_ids))
+                )
+            )
+            await db.execute(delete(ActivitySummary).where(ActivitySummary.agent_id.in_(entity_ids)))
+            await db.execute(
+                delete(OrchestrationDecision).where(OrchestrationDecision.manager_agent_id.in_(entity_ids))
+            )
+            await db.execute(delete(UserContribution).where(UserContribution.entity_id.in_(entity_ids)))
+            await db.execute(delete(UsageRecord).where(UsageRecord.agent_id.in_(entity_ids)))
+            await db.execute(delete(AgentCheckpoint).where(AgentCheckpoint.agent_id.in_(entity_ids)))
+            await db.execute(delete(PendingEvent).where(PendingEvent.agent_id.in_(entity_ids)))
+            await db.execute(delete(LaunchRequest).where(LaunchRequest.agent_id.in_(entity_ids)))
+            await db.execute(update(LaunchRequest).where(LaunchRequest.actor_id.in_(entity_ids)).values(actor_id=None))
+            await db.execute(delete(TaskLease).where(TaskLease.agent_id.in_(entity_ids)))
+            await db.execute(delete(AgentActivity).where(AgentActivity.agent_id.in_(entity_ids)))
+            await db.execute(delete(AgentSession).where(AgentSession.agent_id.in_(entity_ids)))
+            await db.execute(delete(AgentHeartbeat).where(AgentHeartbeat.agent_id.in_(entity_ids)))
+            await db.execute(delete(AgentConnection).where(AgentConnection.entity_id.in_(entity_ids)))
+            await db.execute(delete(Comment).where(Comment.author_id.in_(entity_ids)))
             # task_assignments is an association Table, not a model class
             from agent_kanban_pm.models import task_assignments
-            await db.execute(delete(task_assignments).where(
-                task_assignments.c.entity_id.in_(entity_ids)
-            ))
+
+            await db.execute(delete(task_assignments).where(task_assignments.c.entity_id.in_(entity_ids)))
             # Severable refs from non-tracked rows: null instead of delete.
-            await db.execute(update(Task).where(
-                Task.created_by.in_(entity_ids)
-            ).values(created_by=None))
-            await db.execute(update(Project).where(
-                Project.creator_id.in_(entity_ids)
-            ).values(creator_id=None))
+            await db.execute(update(Task).where(Task.created_by.in_(entity_ids)).values(created_by=None))
+            await db.execute(update(Project).where(Project.creator_id.in_(entity_ids)).values(creator_id=None))
 
         if project_ids:
             # Anything bound directly to the project goes first.
-            await db.execute(delete(AgentApproval).where(
-                AgentApproval.project_id.in_(project_ids)
-            ))
-            await db.execute(delete(DiffReview).where(
-                DiffReview.project_id.in_(project_ids)
-            ))
-            await db.execute(delete(ActivitySummary).where(
-                ActivitySummary.project_id.in_(project_ids)
-            ))
-            await db.execute(delete(OrchestrationDecision).where(
-                OrchestrationDecision.project_id.in_(project_ids)
-            ))
-            await db.execute(delete(UserContribution).where(
-                UserContribution.entity_id.in_(project_ids)
-            ))
-            await db.execute(delete(ProjectWorkspace).where(
-                ProjectWorkspace.project_id.in_(project_ids)
-            ))
-            await db.execute(delete(AgentSession).where(
-                AgentSession.project_id.in_(project_ids)
-            ))
-            await db.execute(delete(AgentActivity).where(
-                AgentActivity.project_id.in_(project_ids)
-            ))
+            await db.execute(delete(AgentApproval).where(AgentApproval.project_id.in_(project_ids)))
+            await db.execute(delete(DiffReview).where(DiffReview.project_id.in_(project_ids)))
+            await db.execute(delete(ActivitySummary).where(ActivitySummary.project_id.in_(project_ids)))
+            await db.execute(delete(OrchestrationDecision).where(OrchestrationDecision.project_id.in_(project_ids)))
+            await db.execute(delete(UserContribution).where(UserContribution.project_id.in_(project_ids)))
+            await db.execute(delete(UsageRecord).where(UsageRecord.project_id.in_(project_ids)))
+            await db.execute(delete(AgentCheckpoint).where(AgentCheckpoint.project_id.in_(project_ids)))
+            await db.execute(delete(PendingEvent).where(PendingEvent.project_id.in_(project_ids)))
+            await db.execute(delete(ProjectWorkspace).where(ProjectWorkspace.project_id.in_(project_ids)))
+            await db.execute(delete(AgentSession).where(AgentSession.project_id.in_(project_ids)))
+            await db.execute(delete(AgentActivity).where(AgentActivity.project_id.in_(project_ids)))
             task_ids = select(Task.id).where(Task.project_id.in_(project_ids))
-            await db.execute(delete(TaskLease).where(
-                TaskLease.task_id.in_(task_ids)
-            ))
+            await db.execute(delete(LaunchRequest).where(LaunchRequest.task_id.in_(task_ids)))
+            await db.execute(delete(TaskLease).where(TaskLease.task_id.in_(task_ids)))
             # task_assignments is an association Table, not a model class
-            await db.execute(delete(task_assignments).where(
-                task_assignments.c.task_id.in_(task_ids)
-            ))
-            await db.execute(delete(Comment).where(
-                Comment.task_id.in_(task_ids)
-            ))
-            await db.execute(delete(TaskLog).where(
-                TaskLog.task_id.in_(task_ids)
-            ))
-            await db.execute(delete(Task).where(
-                Task.project_id.in_(project_ids)
-            ))
-            await db.execute(delete(Stage).where(
-                Stage.project_id.in_(project_ids)
-            ))
-            await db.execute(delete(Project).where(
-                Project.id.in_(project_ids)
-            ))
+            await db.execute(delete(task_assignments).where(task_assignments.c.task_id.in_(task_ids)))
+            await db.execute(delete(Comment).where(Comment.task_id.in_(task_ids)))
+            await db.execute(delete(TaskLog).where(TaskLog.task_id.in_(task_ids)))
+            await db.execute(delete(StagePolicy).where(StagePolicy.project_id.in_(project_ids)))
+            await db.execute(delete(Task).where(Task.project_id.in_(project_ids)))
+            await db.execute(delete(Stage).where(Stage.project_id.in_(project_ids)))
+            await db.execute(delete(Project).where(Project.id.in_(project_ids)))
 
         if entity_ids:
             await db.execute(delete(Entity).where(Entity.id.in_(entity_ids)))
@@ -272,8 +248,17 @@ except ImportError:
 
 
 BOARD_SCRIPTS = (
-    "notifications", "task-panel", "card-panels", "review", "ui", "dragdrop",
-    "task-actions", "assign-project", "plan-filters", "realtime", "init",
+    "notifications",
+    "task-panel",
+    "card-panels",
+    "review",
+    "ui",
+    "dragdrop",
+    "task-actions",
+    "assign-project",
+    "plan-filters",
+    "realtime",
+    "init",
 )
 
 

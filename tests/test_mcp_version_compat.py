@@ -14,21 +14,16 @@ the installed generation and that the tool definitions survive it — pinning to
 
 from __future__ import annotations
 
-import os
-
 import pytest
 
-import tests_helper  # noqa: F401  — autouse cleanup listeners
-
+import tests_helper  # noqa: F401  (imported for its side effects or fixtures)
 from agent_kanban_pm.mcp.server import (
     MCP_AVAILABLE,
     MCP_LEGACY_DECORATORS,
     KanbanMCPServer,
 )
 
-pytestmark = pytest.mark.skipif(
-    not MCP_AVAILABLE, reason="mcp library not installed"
-)
+pytestmark = pytest.mark.skipif(not MCP_AVAILABLE, reason="mcp library not installed")
 
 
 @pytest.fixture
@@ -41,7 +36,7 @@ def server(monkeypatch):
 
 def _list_tools_handler(server):
     """Return a zero-argument coroutine factory for the tools/list handler."""
-    import mcp.types as types
+    from mcp import types
 
     if MCP_LEGACY_DECORATORS:
         handler = server.server.request_handlers[types.ListToolsRequest]
@@ -69,7 +64,7 @@ def test_server_constructs_on_the_installed_mcp_generation(server):
 
 
 def test_tool_handlers_are_registered(server):
-    import mcp.types as types
+    from mcp import types
 
     if MCP_LEGACY_DECORATORS:
         registered = set(server.server.request_handlers)
@@ -81,13 +76,29 @@ def test_tool_handlers_are_registered(server):
 
 
 @pytest.mark.asyncio
-async def test_list_tools_returns_the_full_tool_set(server):
+async def test_list_tools_returns_the_full_tool_set(server, monkeypatch):
+    monkeypatch.setenv("KANBAN_MCP_TOOLS", "all")
     tools = await _list_tools_handler(server)()
     names = {tool.name for tool in tools}
     assert len(names) > 20, f"suspiciously few tools registered: {sorted(names)}"
     # A representative spread across the permission tiers.
     for expected in ("create_project", "claim_task", "add_comment", "assign_task"):
         assert expected in names, f"{expected} missing from {sorted(names)}"
+
+
+@pytest.mark.asyncio
+async def test_task_agents_see_a_short_tool_list_and_orchestrator_sees_more(server, monkeypatch):
+    from agent_kanban_pm.mcp.tool_schemas import CORE_TOOLS, ORCHESTRATOR_TOOLS
+
+    monkeypatch.delenv("KANBAN_MCP_TOOLS", raising=False)
+    worker = {tool.name for tool in await _list_tools_handler(server)()}
+    assert worker == set(CORE_TOOLS)
+
+    server._caller_role = "orchestrator"
+    orchestrator = {tool.name for tool in await _list_tools_handler(server)()}
+    assert orchestrator == set(ORCHESTRATOR_TOOLS)
+    assert "assign_task" in orchestrator
+    assert "assign_task" not in worker
 
 
 @pytest.mark.asyncio
@@ -109,7 +120,7 @@ def test_legacy_flag_matches_the_installed_library():
     """The flag drives registration, so a wrong value silently registers nothing."""
     from mcp.server import Server
 
-    assert MCP_LEGACY_DECORATORS == hasattr(Server, "list_tools")
+    assert hasattr(Server, "list_tools") == MCP_LEGACY_DECORATORS
 
 
 def test_pyproject_does_not_pin_mcp_below_2():

@@ -6,13 +6,13 @@ rows created during the test session. Tests run as plain scripts must still
 `import tests_helper` themselves.
 """
 
-import sys
 import os
+import sys
 import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
-sys.path.insert(0, str(Path(__file__).resolve().parent))          # tests dir
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests dir
 
 # Keep pytest runs off the developer's real ./kanban.db. This must happen
 # before any test module imports database.py and creates the global engine.
@@ -59,13 +59,12 @@ for _cmd in ("claude", "opencode"):
     _stub.chmod(0o755)
 os.environ["PATH"] = _TEST_BIN_DIR.name + os.pathsep + os.environ.get("PATH", "")
 
-import tests_helper  # noqa: F401  — side-effect: install listeners & fixture
-
+import tests_helper
 
 
 def pytest_sessionfinish(session, exitstatus):
     import asyncio
-    import tests_helper
+
     from agent_kanban_pm.db import engine
 
     tests_helper.cleanup_now()

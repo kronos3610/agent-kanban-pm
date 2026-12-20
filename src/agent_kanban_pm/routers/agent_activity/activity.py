@@ -1,30 +1,35 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc
-from sqlalchemy.orm import selectinload
-from typing import List, Optional
-from datetime import UTC, datetime
 import logging
+from datetime import UTC, datetime
 
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.db import get_db
+from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
-    AgentHeartbeat, AgentActivity, Entity, Task, AgentStatusType, ActivityType,
+    ActivityType,
+    AgentActivity,
+    AgentHeartbeat,
+    AgentStatusType,
+    Entity,
+    Task,
 )
 from agent_kanban_pm.schemas import (
-    AgentHeartbeatResponse, AgentActivityResponse, AgentActivityCreate,
+    AgentActivityCreate,
+    AgentActivityResponse,
+    AgentHeartbeatResponse,
     AgentStatusUpdate,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
-from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/status", response_model=List[AgentHeartbeatResponse])
-async def get_agent_statuses(
-    db: AsyncSession = Depends(get_db)
-):
+@router.get("/status", response_model=list[AgentHeartbeatResponse])
+async def get_agent_statuses(db: AsyncSession = Depends(get_db)):
     """Get all current agent heartbeats."""
     result = await db.execute(
         select(AgentHeartbeat)
@@ -35,16 +40,16 @@ async def get_agent_statuses(
     return result.scalars().all()
 
 
-@router.get("/activity", response_model=List[AgentActivityResponse])
+@router.get("/activity", response_model=list[AgentActivityResponse])
 async def get_activity_feed(
-    agent_id: Optional[int] = None,
-    project_id: Optional[int] = None,
-    session_id: Optional[int] = None,
-    task_id: Optional[int] = None,
-    activity_type: Optional[ActivityType] = None,
+    agent_id: int | None = None,
+    project_id: int | None = None,
+    session_id: int | None = None,
+    task_id: int | None = None,
+    activity_type: ActivityType | None = None,
     has_command: bool = False,
     limit: int = 50,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
     """Get recent agent activity feed, optionally filtered.
 
@@ -75,13 +80,9 @@ async def update_agent_status(
     agent_id: int,
     update: AgentStatusUpdate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Update an agent's heartbeat status. Called by agents or server fallback."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    if not is_owner_or_manager(current_entity) and current_entity.id != agent_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only update your own status")
     # Verify the agent exists
     result = await db.execute(select(Entity).filter(Entity.id == agent_id))
     agent = result.scalar_one_or_none()
@@ -89,9 +90,7 @@ async def update_agent_status(
         raise HTTPException(status_code=404, detail="Agent not found")
 
     # Find existing heartbeat or create new
-    result = await db.execute(
-        select(AgentHeartbeat).filter(AgentHeartbeat.agent_id == agent_id)
-    )
+    result = await db.execute(select(AgentHeartbeat).filter(AgentHeartbeat.agent_id == agent_id))
     heartbeat = result.scalar_one_or_none()
 
     if heartbeat:
@@ -101,22 +100,20 @@ async def update_agent_status(
         heartbeat.updated_at = datetime.now(UTC)
     else:
         heartbeat = AgentHeartbeat(
-            agent_id=agent_id,
-            status_type=update.status_type,
-            message=update.message,
-            task_id=update.task_id
+            agent_id=agent_id, status_type=update.status_type, message=update.message, task_id=update.task_id
         )
         db.add(heartbeat)
 
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.AGENT_STATUS_UPDATED.value,
         {
             "agent_id": agent_id,
             "status_type": update.status_type.value,
             "message": update.message,
-            "task_id": update.task_id
+            "task_id": update.task_id,
         },
-        entity_id=agent_id
+        entity_id=agent_id,
     )
     await db.commit()
     await db.refresh(heartbeat)
@@ -129,13 +126,9 @@ async def log_agent_activity(
     agent_id: int,
     activity: AgentActivityCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Log an activity entry for an agent."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    if not is_owner_or_manager(current_entity) and current_entity.id != agent_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only log your own activity")
     result = await db.execute(select(Entity).filter(Entity.id == agent_id))
     agent = result.scalar_one_or_none()
     if not agent:
@@ -167,7 +160,8 @@ async def log_agent_activity(
                 db_activity.project_id = project_id
 
     await db.flush()
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.AGENT_ACTIVITY_LOGGED.value,
         {
             "agent_id": agent_id,
@@ -183,7 +177,7 @@ async def log_agent_activity(
             "command": activity.command,
         },
         project_id=project_id,
-        entity_id=agent_id
+        entity_id=agent_id,
     )
     await db.commit()
     await db.refresh(db_activity)

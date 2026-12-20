@@ -1,5 +1,4 @@
-"""
-Smoke tests for AGENTS.md §10 — Chat Designer.
+"""Smoke tests for AGENTS.md §10 — Chat Designer.
 
 Covers:
   * PlanV1 parsing happy path + malformed input.
@@ -21,22 +20,20 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import tests_helper  # noqa: F401  — auto-clean throwaway entities/projects on exit
-
 from fastapi.testclient import TestClient
 
+import tests_helper  # noqa: F401  (imported for its side effects or fixtures)
 from agent_kanban_pm.app import app
+from agent_kanban_pm.cli.chat import drop_task, render_plan
 from agent_kanban_pm.cli.chat_designer import (
     ChatDesigner,
     DesignerError,
     DesignerInvocation,
-    PlanV1,
     PlanTask,
+    PlanV1,
     parse_plan_block,
 )
-from agent_kanban_pm.cli.chat import drop_task, render_plan
 from agent_kanban_pm.runtime.preferences import RoleAssignment
-
 
 SAMPLE_OUTPUT = """\
 Some pre-amble the orchestrator might add.
@@ -90,7 +87,6 @@ def test_parse_priority_out_of_range():
 
 def test_designer_retries_on_first_failure():
     """ChatDesigner.design() should retry once when parse fails on first try."""
-
     role = RoleAssignment(agent="fake", command="echo", mode="headless")
     designer = ChatDesigner.__new__(ChatDesigner)
     designer.role_assignment = role
@@ -113,6 +109,7 @@ def test_designer_retries_on_first_failure():
         return "garbage with no plan block" if calls["n"] == 1 else valid
 
     import agent_kanban_pm.cli.chat_designer as cd
+
     original = cd.run_subprocess
     cd.run_subprocess = fake_run
     try:
@@ -141,6 +138,7 @@ def test_designer_raises_after_retry_fails():
     )
 
     import agent_kanban_pm.cli.chat_designer as cd
+
     original = cd.run_subprocess
     cd.run_subprocess = lambda inv, prompt: "still no plan block at all"
     try:
@@ -175,6 +173,7 @@ def test_drop_task_rewires_depends_on():
 def _create_human_owner(name: str) -> int:
     """Insert a HUMAN OWNER directly in the DB (no public register endpoint)."""
     import asyncio
+
     from agent_kanban_pm.db import async_session_maker
     from agent_kanban_pm.models import Entity, EntityType, Role
 
@@ -205,11 +204,6 @@ def _ensure_human_and_project(client, name: str, path: str) -> tuple[int, int]:
     )
     assert r.status_code in (200, 201), f"create project: {r.status_code} {r.text[:200]}"
     project_id = r.json()["id"]
-    client.patch(
-        f"/projects/{project_id}",
-        json={"approval_status": "APPROVED"},
-        headers=headers,
-    )
     return human_id, project_id
 
 
@@ -220,9 +214,7 @@ def test_endpoint_designer_path(tmp_path):
     status_file = workspace / "STATUS.md"
     status_file.write_text("existing agent handoff\n", encoding="utf-8")
     with TestClient(app) as client:
-        human_id, project_id = _ensure_human_and_project(
-            client, "ChatDesigner Smoke", str(workspace)
-        )
+        human_id, project_id = _ensure_human_and_project(client, "ChatDesigner Smoke", str(workspace))
         headers = {"x-entity-id": str(human_id)}
 
         body = {
@@ -268,9 +260,7 @@ def test_endpoint_designer_path(tmp_path):
 def test_endpoint_regex_fallback_still_works():
     """Posting without items[] must still hit the regex fallback (browser parity)."""
     with TestClient(app) as client:
-        human_id, project_id = _ensure_human_and_project(
-            client, "ChatRegex Smoke", "/tmp/chatregex_smoke"
-        )
+        human_id, project_id = _ensure_human_and_project(client, "ChatRegex Smoke", "/tmp/chatregex_smoke")
         headers = {"x-entity-id": str(human_id)}
         r = client.post(
             "/ui/tasks/chat-plan",
@@ -295,8 +285,10 @@ def test_render_plan_renders_questions_and_tasks():
     )
     out = render_plan(plan)
     assert "Test summary" in out
-    assert "Q1?" in out and "Q2?" in out
-    assert "Task A" in out and "[8]" in out
+    assert "Q1?" in out
+    assert "Q2?" in out
+    assert "Task A" in out
+    assert "[8]" in out
     print("PASS test_render_plan_renders_questions_and_tasks")
 
 

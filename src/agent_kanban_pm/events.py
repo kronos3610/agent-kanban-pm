@@ -8,21 +8,28 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
-from typing import Dict, List, Optional, Callable, Any, Set
 from enum import Enum
-from sqlalchemy import select, update, or_
-from sqlalchemy.ext.asyncio import AsyncSession
+
+from sqlalchemy import or_, select, update
 
 from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.models import (PendingEvent, AgentConnection, ProtocolType, ConnectionStatus,
-                                    OutboxEvent, OutboxDelivery)
+from agent_kanban_pm.models import (
+    AgentConnection,
+    ConnectionStatus,
+    OutboxDelivery,
+    OutboxEvent,
+    PendingEvent,
+    ProtocolType,
+)
 
 logger = logging.getLogger(__name__)
 
 
 class EventType(str, Enum):
-    """Event types that can be published/subscribed to"""
+    """Event types that can be published/subscribed to."""
+
     # Task events
     TASK_CREATED = "task_created"
     TASK_UPDATED = "task_updated"
@@ -79,10 +86,10 @@ class EventBus:
     """Dispatch committed notifications with bounded retry delays."""
 
     def __init__(self):
-        self._subscribers: Dict[str, List[Callable]] = {}
+        self._subscribers: dict[str, list[Callable]] = {}
         self._websocket_manager = None
-        self._queue: Optional[asyncio.Queue] = None
-        self._worker_task: Optional[asyncio.Task] = None
+        self._queue: asyncio.Queue | None = None
+        self._worker_task: asyncio.Task | None = None
 
     def start(self):
         """Start the background event processing worker."""
@@ -134,7 +141,7 @@ class EventBus:
         self._queue = None
 
     def set_websocket_manager(self, manager):
-        """Set the websocket manager for real-time broadcasts"""
+        """Set the websocket manager for real-time broadcasts."""
         self._websocket_manager = manager
 
     def subscribe(self, event_type: str, callback: Callable):
@@ -146,20 +153,27 @@ class EventBus:
             logger.debug(f"Subscriber registered for event_type={event_type}")
 
     def unsubscribe(self, event_type: str, callback: Callable):
-        """Unsubscribe from an event type"""
+        """Unsubscribe from an event type."""
         if event_type in self._subscribers:
-            try:
+            with contextlib.suppress(ValueError):
                 self._subscribers[event_type].remove(callback)
-            except ValueError:
-                pass
 
     def enqueue(self, db, event_type, data, project_id=None, entity_id=None):
         """Add a notification to the caller's transaction. No delivery before commit."""
         from agent_kanban_pm.models import OutboxEvent
-        row = OutboxEvent(payload=json.dumps({
-            "event_type": event_type, "timestamp": datetime.now(UTC).isoformat(),
-            "project_id": project_id, "entity_id": entity_id, "data": data,
-        }, default=str))
+
+        row = OutboxEvent(
+            payload=json.dumps(
+                {
+                    "event_type": event_type,
+                    "timestamp": datetime.now(UTC).isoformat(),
+                    "project_id": project_id,
+                    "entity_id": entity_id,
+                    "data": data,
+                },
+                default=str,
+            )
+        )
         db.add(row)
         return row
 
@@ -176,18 +190,31 @@ class EventBus:
         stale = now - timedelta(seconds=30)
         token = __import__("uuid").uuid4().hex
         async with async_session_maker() as db:
-            ids = list((await db.execute(select(OutboxEvent.id).where(
-                OutboxEvent.delivered_at.is_(None),
-                or_(OutboxEvent.retry_at.is_(None), OutboxEvent.retry_at <= now),
-                or_(OutboxEvent.claimed_at.is_(None), OutboxEvent.claimed_at < stale),
-            ).order_by(OutboxEvent.id).limit(50))).scalars())
+            ids = list(
+                (
+                    await db.execute(
+                        select(OutboxEvent.id)
+                        .where(
+                            OutboxEvent.delivered_at.is_(None),
+                            or_(OutboxEvent.retry_at.is_(None), OutboxEvent.retry_at <= now),
+                            or_(OutboxEvent.claimed_at.is_(None), OutboxEvent.claimed_at < stale),
+                        )
+                        .order_by(OutboxEvent.id)
+                        .limit(50)
+                    )
+                ).scalars()
+            )
             claimed = []
             for event_id in ids:
-                result = await db.execute(update(OutboxEvent).where(
-                    OutboxEvent.id == event_id,
-                    OutboxEvent.delivered_at.is_(None),
-                    or_(OutboxEvent.claimed_at.is_(None), OutboxEvent.claimed_at < stale),
-                ).values(claimed_at=now, claim_token=token))
+                result = await db.execute(
+                    update(OutboxEvent)
+                    .where(
+                        OutboxEvent.id == event_id,
+                        OutboxEvent.delivered_at.is_(None),
+                        or_(OutboxEvent.claimed_at.is_(None), OutboxEvent.claimed_at < stale),
+                    )
+                    .values(claimed_at=now, claim_token=token)
+                )
                 if result.rowcount == 1:
                     claimed.append(event_id)
             await db.commit()
@@ -196,48 +223,79 @@ class EventBus:
     async def _renew_claim(self, event_ids: list[int], token: str):
         while True:
             await asyncio.sleep(10)
+            try:
+                async with async_session_maker() as db:
+                    await db.execute(
+                        update(OutboxEvent)
+                        .where(
+                            OutboxEvent.id.in_(event_ids),
+                            OutboxEvent.claim_token == token,
+                            OutboxEvent.delivered_at.is_(None),
+                        )
+                        .values(claimed_at=datetime.now(UTC))
+                    )
+                    await db.commit()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Outbox claim renewal failed; continuing", exc_info=True)
+
+    async def _release_unprocessed_claims(self, event_ids: list[int], token: str):
+        if not event_ids:
+            return
+        try:
             async with async_session_maker() as db:
-                await db.execute(update(OutboxEvent).where(
-                    OutboxEvent.id.in_(event_ids),
-                    OutboxEvent.claim_token == token,
-                    OutboxEvent.delivered_at.is_(None),
-                ).values(claimed_at=datetime.now(UTC)))
+                await db.execute(
+                    update(OutboxEvent)
+                    .where(
+                        OutboxEvent.id.in_(event_ids),
+                        OutboxEvent.claim_token == token,
+                        OutboxEvent.delivered_at.is_(None),
+                    )
+                    .values(claimed_at=None, claim_token=None)
+                )
                 await db.commit()
+        except Exception:
+            logger.warning("Failed releasing outbox claims during shutdown", exc_info=True)
 
     async def dispatch_pending(self):
         event_ids, token = await self._claim_pending()
-        for event_id in event_ids:
-            async with async_session_maker() as db:
-                row = await db.get(OutboxEvent, event_id)
-                if row is None or row.claim_token != token or row.delivered_at is not None:
-                    continue
-                payload = json.loads(row.payload)
-            payload["event_id"] = event_id
-            error = None
-            renewal = asyncio.create_task(self._renew_claim(event_ids, token))
+        for idx, event_id in enumerate(event_ids):
             try:
-                await self._handle_event(payload)
-            except Exception as exc:
-                error = str(exc)
-                logger.exception("Event %s delivery failed", event_id)
-            finally:
-                renewal.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await renewal
-            async with async_session_maker() as db:
-                saved = await db.get(OutboxEvent, event_id)
-                if saved is None or saved.claim_token != token:
-                    continue
-                saved.attempts += 1
-                saved.last_error = error
-                saved.claimed_at = None
-                saved.claim_token = None
-                if error:
-                    saved.retry_at = datetime.now(UTC) + timedelta(seconds=min(60, 2 ** min(saved.attempts, 6)))
-                else:
-                    saved.retry_at = None
-                    saved.delivered_at = datetime.now(UTC)
-                await db.commit()
+                async with async_session_maker() as db:
+                    row = await db.get(OutboxEvent, event_id)
+                    if row is None or row.claim_token != token or row.delivered_at is not None:
+                        continue
+                    payload = json.loads(row.payload)
+                payload["event_id"] = event_id
+                error = None
+                renewal = asyncio.create_task(self._renew_claim(event_ids[idx:], token))
+                try:
+                    await self._handle_event(payload)
+                except Exception as exc:
+                    error = str(exc)
+                    logger.exception("Event %s delivery failed", event_id)
+                finally:
+                    renewal.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await renewal
+                async with async_session_maker() as db:
+                    saved = await db.get(OutboxEvent, event_id)
+                    if saved is None or saved.claim_token != token:
+                        continue
+                    saved.attempts += 1
+                    saved.last_error = error
+                    saved.claimed_at = None
+                    saved.claim_token = None
+                    if error:
+                        saved.retry_at = datetime.now(UTC) + timedelta(seconds=min(60, 2 ** min(saved.attempts, 6)))
+                    else:
+                        saved.retry_at = None
+                        saved.delivered_at = datetime.now(UTC)
+                    await db.commit()
+            except asyncio.CancelledError:
+                await self._release_unprocessed_claims(event_ids[idx:], token)
+                raise
         return len(event_ids)
 
     async def _process_events(self):
@@ -248,13 +306,14 @@ class EventBus:
             except asyncio.CancelledError:
                 raise
             except Exception:
-                logger.exception('Outbox dispatcher failed')
+                logger.exception("Outbox dispatcher failed")
                 await asyncio.sleep(1)
 
     async def _deliver_channel(self, event_id: int, channel: str, handler):
         async with async_session_maker() as db:
-            existing = await db.scalar(select(OutboxDelivery.id).where(
-                OutboxDelivery.event_id == event_id, OutboxDelivery.channel == channel))
+            existing = await db.scalar(
+                select(OutboxDelivery.id).where(OutboxDelivery.event_id == event_id, OutboxDelivery.channel == channel)
+            )
         if existing is not None:
             return
         await handler()
@@ -264,8 +323,14 @@ class EventBus:
                 await db.commit()
             except Exception:
                 await db.rollback()
-                if await db.scalar(select(OutboxDelivery.id).where(
-                        OutboxDelivery.event_id == event_id, OutboxDelivery.channel == channel)) is None:
+                if (
+                    await db.scalar(
+                        select(OutboxDelivery.id).where(
+                            OutboxDelivery.event_id == event_id, OutboxDelivery.channel == channel
+                        )
+                    )
+                    is None
+                ):
                     raise
 
     async def _handle_event(self, event_payload: dict):
@@ -278,23 +343,30 @@ class EventBus:
         deliveries = []
         for callback in set(callbacks + wildcard_subs):
             identity = f"{callback.__module__}.{callback.__qualname__}"
-            deliveries.append(self._deliver_channel(
-                event_id, f"subscriber:{identity}",
-                lambda callback=callback: self._safe_call(callback, event_payload),
-            ))
+            deliveries.append(
+                self._deliver_channel(
+                    event_id,
+                    f"subscriber:{identity}",
+                    lambda callback=callback: self._safe_call(callback, event_payload),
+                )
+            )
         if self._websocket_manager:
-            deliveries.append(self._deliver_channel(
-                event_id, "websocket", lambda: self._broadcast_websocket(event_payload)))
-        deliveries.append(self._deliver_channel(
-            event_id, "mcp_queue",
-            lambda: self._persist_for_agents(event_type, event_payload, project_id, event_id),
-        ))
+            deliveries.append(
+                self._deliver_channel(event_id, "websocket", lambda: self._broadcast_websocket(event_payload))
+            )
+        deliveries.append(
+            self._deliver_channel(
+                event_id,
+                "mcp_queue",
+                lambda: self._persist_for_agents(event_type, event_payload, project_id, event_id),
+            )
+        )
         results = await asyncio.gather(*deliveries, return_exceptions=True)
         errors = [result for result in results if isinstance(result, Exception)]
         if errors:
             raise RuntimeError("; ".join(str(error) for error in errors))
 
-    async def _safe_call(self, callback: Callable, payload: Dict):
+    async def _safe_call(self, callback: Callable, payload: dict):
         """Call a subscriber callback safely, supporting both sync and async."""
         try:
             if asyncio.iscoroutinefunction(callback):
@@ -305,11 +377,11 @@ class EventBus:
             logger.error(f"Error in event subscriber {callback.__name__}: {e}")
             raise
 
-    async def _broadcast_websocket(self, payload: Dict):
+    async def _broadcast_websocket(self, payload: dict):
         """Broadcast event to UI clients via WebSockets."""
         if not self._websocket_manager:
             return
-        
+
         project_id = payload.get("project_id")
         if project_id:
             await self._websocket_manager.broadcast_to_project(payload, project_id)
@@ -319,17 +391,16 @@ class EventBus:
     async def _persist_for_agents(
         self,
         event_type: str,
-        payload: Dict,
-        project_id: Optional[int],
+        payload: dict,
+        project_id: int | None,
         outbox_event_id: int,
     ):
-        """Persist event for agents who subscribe via MCP polling"""
+        """Persist event for agents who subscribe via MCP polling."""
         async with async_session_maker() as session:
             # Only query online MCP agents
             result = await session.execute(
                 select(AgentConnection).filter(
-                    AgentConnection.protocol == ProtocolType.MCP,
-                    AgentConnection.status == ConnectionStatus.ONLINE
+                    AgentConnection.protocol == ProtocolType.MCP, AgentConnection.status == ConnectionStatus.ONLINE
                 )
             )
             connections = result.scalars().all()
@@ -345,19 +416,23 @@ class EventBus:
                     if sub_projects and project_id not in sub_projects:
                         continue
 
-                    existing = await session.scalar(select(PendingEvent.id).where(
-                        PendingEvent.outbox_event_id == outbox_event_id,
-                        PendingEvent.agent_id == conn.entity_id,
-                    ))
+                    existing = await session.scalar(
+                        select(PendingEvent.id).where(
+                            PendingEvent.outbox_event_id == outbox_event_id,
+                            PendingEvent.agent_id == conn.entity_id,
+                        )
+                    )
                     if existing is not None:
                         continue
-                    session.add(PendingEvent(
-                        outbox_event_id=outbox_event_id,
-                        agent_id=conn.entity_id,
-                        event_type=event_type,
-                        payload=json.dumps(payload),
-                        project_id=project_id
-                    ))
+                    session.add(
+                        PendingEvent(
+                            outbox_event_id=outbox_event_id,
+                            agent_id=conn.entity_id,
+                            event_type=event_type,
+                            payload=json.dumps(payload),
+                            project_id=project_id,
+                        )
+                    )
                 except Exception as e:
                     logger.error(f"Error checking MCP subscription for agent {conn.entity_id}: {e}")
 

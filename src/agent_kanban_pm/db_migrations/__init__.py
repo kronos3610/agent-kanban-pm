@@ -12,6 +12,7 @@ Three database states are handled by ``db.init_db``:
 
 Every schema change from now on is a revision in ``versions/``.
 """
+
 from pathlib import Path
 
 from alembic import command

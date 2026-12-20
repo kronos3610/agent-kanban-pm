@@ -1,11 +1,12 @@
-"""
-Role Supervisor
+"""Role Supervisor.
 
 Manages headless agent processes in separate tmux sessions per the
 7-role taxonomy defined in AGENTS.md. Each role runs as its own
 process with its own heartbeat, session, and terminal stream.
 
-The supervisor is started by `kanban run` and:
+The supervisor is opt-in (`kanban run --supervisor`, or `kanban roles start`).
+Task work does not need it: the server launches one session per assigned task.
+When started it:
 1. Reads role assignments from preferences.yaml
 2. Resolves each role's adapter spec from the registry
 3. Spawns each agent in a tmux session with proper env vars
@@ -13,39 +14,37 @@ The supervisor is started by `kanban run` and:
 5. Captures terminal output per task/session
 """
 
-import os
-import sys
 import json
-import shutil
-import signal
-import subprocess
 import logging
+import os
+import shutil
+import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional
-from dataclasses import dataclass, field
 
-from agent_kanban_pm.runtime.preferences import (
-    Preferences, RoleConfig, RoleAssignment, AgentRole,
-    load_preferences, PREFERENCES_PATH,
-)
 from agent_kanban_pm.runtime.adapter_loader import (
+    AdapterSpec,
     load_all_adapters,
     standalone_assignment_to_adapter,
-    AdapterSpec,
+)
+from agent_kanban_pm.runtime.instance import get_mcp_config_dir, get_tmux_prefix
+from agent_kanban_pm.runtime.preferences import (
+    RoleAssignment,
+    load_preferences,
 )
 from agent_kanban_pm.runtime.process_launcher import (
-    runner_available,
+    capture_pane,
     has_session,
     kill_session,
-    start_session,
-    capture_pane,
-    send_text,
+    runner_available,
     send_prompt_reply,
+    send_text,
+    start_session,
 )
-from agent_kanban_pm.runtime.instance import get_tmux_prefix, get_mcp_config_dir
 
 logger = logging.getLogger(__name__)
 
@@ -61,16 +60,16 @@ class ManagedSession:
     role: str
     agent: str
     tmux_session: str
-    pid: Optional[int] = None
-    process: Optional[subprocess.Popen] = None
-    adapter: Optional[AdapterSpec] = None
+    pid: int | None = None
+    process: subprocess.Popen | None = None
+    adapter: AdapterSpec | None = None
     restart_count: int = 0
     last_seen: float = 0.0
-    entity_id: Optional[int] = None
-    agent_session_id: Optional[int] = None
-    project_id: Optional[int] = None
-    pending_approval_id: Optional[int] = None
-    last_pane_signature: Optional[str] = None
+    entity_id: int | None = None
+    agent_session_id: int | None = None
+    project_id: int | None = None
+    pending_approval_id: int | None = None
+    last_pane_signature: str | None = None
 
 
 def tmux_capture_pane(session_name: str, lines: int = 50) -> str:
@@ -108,7 +107,7 @@ def build_env_for_role(
     assignment: RoleAssignment,
     adapter: AdapterSpec,
     api_base: str,
-) -> Dict[str, str]:
+) -> dict[str, str]:
     env = os.environ.copy()
     env["KANBAN_AGENT_NAME"] = adapter.name
     env["KANBAN_AGENT_ROLE"] = role
@@ -123,7 +122,7 @@ def build_command_for_role(
     assignment: RoleAssignment,
     role: str,
     api_base: str,
-    mcp_config_path: Optional[Path] = None,
+    mcp_config_path: Path | None = None,
 ) -> list:
     cmd_path = shutil.which(adapter.invoke.command)
     if not cmd_path:
@@ -132,13 +131,14 @@ def build_command_for_role(
     args = [cmd_path]
     if mcp_config_path and adapter.invoke.mcp_flag:
         args.extend([adapter.invoke.mcp_flag, str(mcp_config_path)])
-    elif adapter.protocol == "mcp" and adapter.invoke.mcp_flag:
-        args.append(adapter.invoke.mcp_flag)
-    elif adapter.protocol == "stdio" and adapter.invoke.mcp_flag:
+    elif (adapter.protocol == "mcp" and adapter.invoke.mcp_flag) or (
+        adapter.protocol == "stdio" and adapter.invoke.mcp_flag
+    ):
         args.append(adapter.invoke.mcp_flag)
 
     model = assignment.model or (adapter.models[0].id if adapter.models else None)
     from agent_kanban_pm.runtime.model_selection import model_arguments
+
     args.extend(model_arguments(adapter, model))
 
     is_auto = getattr(assignment, "autonomy", "supervised") == "auto"
@@ -163,6 +163,7 @@ def build_command_for_role(
         extra_args = list(adapter.task_command.args)
         if is_auto:
             extra_args.extend(adapter.task_command.auto_args)
+
         def _is_task_placeholder(value: str) -> bool:
             return "{prompt}" in value or "{workspace}" in value
 
@@ -180,11 +181,7 @@ def build_command_for_role(
                 continue
             if arg in ["--print", "-p"]:
                 continue
-            if (
-                arg.startswith("-")
-                and following is not None
-                and _is_task_placeholder(following)
-            ):
+            if arg.startswith("-") and following is not None and _is_task_placeholder(following):
                 index += 1
                 continue
             if arg not in args:
@@ -225,8 +222,8 @@ def spawn_role_in_tmux(
     assignment: RoleAssignment,
     adapter: AdapterSpec,
     api_base: str,
-    workspace_path: Optional[str] = None,
-    task_prompt: Optional[str] = None,
+    workspace_path: str | None = None,
+    task_prompt: str | None = None,
 ) -> ManagedSession:
     session_name = tmux_session_name(role)
     env = build_env_for_role(role, assignment, adapter, api_base)
@@ -247,6 +244,7 @@ def spawn_role_in_tmux(
         )
 
         from agent_kanban_pm.runtime.pty_manager import pty_manager
+
         proc = pty_manager.get_session_process(session_name)
 
         logger.info(f"Spawned role '{role}' (agent={adapter.name}) in session '{session_name}'")
@@ -260,9 +258,7 @@ def spawn_role_in_tmux(
             last_seen=time.time(),
         )
 
-    raise RuntimeError(
-        "No execution runner available."
-    )
+    raise RuntimeError("No execution runner available.")
 
 
 class RoleSupervisor:
@@ -271,11 +267,13 @@ class RoleSupervisor:
             self.api_base = api_base
         else:
             from agent_kanban_pm.runtime.instance import get_api_base
+
             self.api_base = get_api_base()
-        self.sessions: Dict[str, ManagedSession] = {}
+        self.sessions: dict[str, ManagedSession] = {}
         self._running = False
 
-    def start(self):
+    def start(self, only_roles: list[str] | None = None):
+        """Open standing sessions; ``only_roles`` limits which roles get one."""
         prefs = load_preferences()
         if not prefs:
             logger.error("No preferences found. Run: kanban init")
@@ -289,6 +287,8 @@ class RoleSupervisor:
             return
 
         for role_name, assignment in role_assignments.items():
+            if only_roles is not None and role_name not in only_roles:
+                continue
             adapter = adapters.get(assignment.agent)
             if not adapter:
                 adapter = standalone_assignment_to_adapter(role_name, assignment)
@@ -325,7 +325,7 @@ class RoleSupervisor:
                 logger.info(f"Terminated process for role '{role_name}' (pid={session.pid})")
         self.sessions.clear()
 
-    def status(self) -> Dict:
+    def status(self) -> dict:
         result = {}
         for role_name, session in self.sessions.items():
             alive = False
@@ -393,7 +393,7 @@ class RoleSupervisor:
             self.stop()
 
     def _check_health(self):
-        for role_name, session in self.sessions.items():
+        for role_name, session in list(self.sessions.items()):
             alive = False
             if tmux_available() and session.tmux_session:
                 alive = tmux_is_running(session.tmux_session)
@@ -401,8 +401,16 @@ class RoleSupervisor:
                 alive = session.process.poll() is None
 
             if not alive and self._running:
-                logger.warning(f"Role '{role_name}' session died. Restarting...")
-                self.restart(role_name)
+                if session.restart_count >= 5:
+                    logger.error(f"Role '{role_name}' exceeded max restarts (5); leaving stopped.")
+                    continue
+                backoff = min(60, 2**session.restart_count)
+                logger.warning(f"Role '{role_name}' session died. Restarting in {backoff}s...")
+                time.sleep(backoff)
+                try:
+                    self.restart(role_name)
+                except Exception as exc:
+                    logger.error(f"Failed to restart role '{role_name}': {exc}")
 
     # -----------------------------------------------------------------
     # Approval queue integration
@@ -412,23 +420,24 @@ class RoleSupervisor:
         self,
         method: str,
         path: str,
-        body: Optional[dict] = None,
-        entity_id: Optional[int] = None,
-    ) -> Optional[dict]:
+        body: dict | None = None,
+        entity_id: int | None = None,
+    ) -> dict | None:
         url = f"{self.api_base.rstrip('/')}{path}"
         data = json.dumps(body).encode("utf-8") if body is not None else None
-        req = urllib.request.Request(url, data=data, method=method)
+        req = urllib.request.Request(url, data=data, method=method)  # noqa: S310
         if data is not None:
             req.add_header("Content-Type", "application/json")
         if entity_id is not None:
             req.add_header("X-Entity-ID", str(entity_id))
         try:
             from agent_kanban_pm.runtime.instance import get_auth_token
+
             req.add_header("X-Kanban-Token", get_auth_token())
         except Exception:
             pass
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
+            with urllib.request.urlopen(req, timeout=5) as resp:  # noqa: S310
                 payload = resp.read().decode("utf-8")
                 return json.loads(payload) if payload else {}
         except urllib.error.HTTPError as exc:
@@ -439,7 +448,7 @@ class RoleSupervisor:
             logger.debug(f"Approval API {method} {path} returned non-JSON")
         return None
 
-    def _resolve_agent_entity_id(self, agent_name: str) -> Optional[int]:
+    def _resolve_agent_entity_id(self, agent_name: str) -> int | None:
         result = self._api_request("GET", "/entities?entity_type=agent")
         if not isinstance(result, list):
             return None
@@ -467,10 +476,10 @@ class RoleSupervisor:
         session.agent_session_id = record.get("id")
         session.project_id = record.get("project_id")
 
-    def _request_approval(self, session: ManagedSession, prompt_line: str, approval_type: str) -> Optional[int]:
-        if session.entity_id is None:
+    def _request_approval(self, session: ManagedSession, prompt_line: str, approval_type: str) -> int | None:
+        if session.entity_id is None or session.project_id is None:
             return None
-        project_id = session.project_id if session.project_id is not None else 1
+        project_id = session.project_id
         body = {
             "project_id": project_id,
             "session_id": session.agent_session_id,
@@ -483,13 +492,12 @@ class RoleSupervisor:
         result = self._api_request("POST", "/agents/approvals", body, entity_id=session.entity_id)
         if result and "id" in result:
             logger.info(
-                f"Filed approval #{result['id']} for role '{session.role}' "
-                f"(type={approval_type}): {prompt_line!r}"
+                f"Filed approval #{result['id']} for role '{session.role}' (type={approval_type}): {prompt_line!r}"
             )
             return int(result["id"])
         return None
 
-    def _fetch_approval(self, approval_id: int, entity_id: int) -> Optional[dict]:
+    def _fetch_approval(self, approval_id: int, entity_id: int) -> dict | None:
         result = self._api_request("GET", "/agents/approvals?limit=200", entity_id=entity_id)
         if isinstance(result, list):
             for item in result:

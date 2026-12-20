@@ -2,13 +2,12 @@
 
 import logging
 from datetime import UTC, datetime
+
 from sqlalchemy import select
 
 from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.models import (
-    DiffReview, DiffReviewStatus
-)
-from agent_kanban_pm.events import event_bus, EventType
+from agent_kanban_pm.events import EventType, event_bus
+from agent_kanban_pm.models import DiffReview, DiffReviewStatus
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +20,7 @@ class ReviewHandlers:
         project_id = args["project_id"]
         async with async_session_maker() as db:
             from agent_kanban_pm.services.coordination import review_evidence
+
             evidence = await review_evidence(db, project_id, args.get("task_id"))
             review = DiffReview(
                 work_revision=evidence["work_revision"],
@@ -38,7 +38,8 @@ class ReviewHandlers:
             )
             db.add(review)
             await db.flush()
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.DIFF_REVIEW_REQUESTED.value,
                 {
                     "review_id": review.id,
@@ -48,7 +49,7 @@ class ReviewHandlers:
                     "is_critical": review.is_critical,
                 },
                 project_id=project_id,
-                entity_id=self.caller_entity.id
+                entity_id=self.caller_entity.id,
             )
             await db.commit()
             await db.refresh(review)
@@ -69,13 +70,15 @@ class ReviewHandlers:
             if not review:
                 return {"error": "Diff review not found"}
             from agent_kanban_pm.services.coordination import authorize_review_update
+
             authorize_review_update(review, self.caller_entity)
             review.status = new_status
             review.review_notes = args.get("review_notes")
             review.reviewer_id = self.caller_entity.id
             if new_status in (DiffReviewStatus.APPROVED, DiffReviewStatus.REJECTED, DiffReviewStatus.CHANGES_REQUESTED):
                 review.reviewed_at = datetime.now(UTC)
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.DIFF_REVIEW_COMPLETED.value,
                 {
                     "review_id": review.id,
@@ -84,7 +87,7 @@ class ReviewHandlers:
                     "reviewer_id": self.caller_entity.id,
                 },
                 project_id=review.project_id,
-                entity_id=self.caller_entity.id
+                entity_id=self.caller_entity.id,
             )
             await db.commit()
             return {

@@ -3,11 +3,8 @@
 import logging
 
 from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.models import (
-    Role,
-    OrchestrationDecision, DecisionType
-)
-from agent_kanban_pm.events import event_bus, EventType
+from agent_kanban_pm.events import EventType, event_bus
+from agent_kanban_pm.models import DecisionType, OrchestrationDecision
 
 logger = logging.getLogger(__name__)
 
@@ -22,13 +19,14 @@ class StageHandlers:
             return {"error": "project_id is required"}
         async with async_session_maker() as db:
             from agent_kanban_pm.runtime.stage_policy import get_stage_policies
+
             policies = await get_stage_policies(db, project_id)
             from agent_kanban_pm.schemas import StagePolicyResponse
+
             return {"policies": [StagePolicyResponse.from_model(p).model_dump() for p in policies]}
 
     async def _handle_record_stage_policy_decision(self, args: dict) -> dict:
         """Record an orchestrator decision about a stage transition."""
-        self._require_role(Role.MANAGER)
         project_id = args.get("project_id")
         task_id = args.get("task_id")
         from_stage_id = args.get("from_stage_id")
@@ -49,7 +47,8 @@ class StageHandlers:
             )
             db.add(decision)
             await db.flush()
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.STAGE_POLICY_UPDATED.value,
                 {
                     "project_id": project_id,
@@ -82,6 +81,7 @@ class StageHandlers:
         if not project_id or not from_stage_id or not to_stage_id:
             return {"error": "project_id, from_stage_id, and to_stage_id are required"}
         from agent_kanban_pm.runtime.stage_policy import get_stage_policy_for_stage, validate_transition
+
         async with async_session_maker() as db:
             to_policy = await get_stage_policy_for_stage(db, project_id, to_stage_id)
             from_policy = await get_stage_policy_for_stage(db, project_id, from_stage_id)

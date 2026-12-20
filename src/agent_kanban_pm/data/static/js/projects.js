@@ -1,8 +1,3 @@
-function escapeHtml(value) {
-        var div = document.createElement('div');
-        div.textContent = value == null ? '' : String(value);
-        return div.innerHTML;
-    }
     function showToast(message, type) {
         var toast = document.getElementById('toast');
         toast.textContent = message;
@@ -13,10 +8,6 @@ function escapeHtml(value) {
 
     function submitCreateProject(e) {
         e.preventDefault();
-        if (!CURRENT_ENTITY_ID) {
-            showToast('Authentication required. Please set X-Entity-ID header.', 'error');
-            return;
-        }
         var form = e.target;
         var data = {
             name: form.name.value.trim(),
@@ -24,16 +15,22 @@ function escapeHtml(value) {
             path: form.path.value.trim()
         };
         if (!data.name) { showToast('Project name is required', 'error'); return; }
+        var submitBtn = form.querySelector('button[type="submit"]');
+        if (submitBtn && submitBtn.disabled) return;
+        if (submitBtn) submitBtn.disabled = true;
 
         apiFetch('/ui/projects/create', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-entity-id': CURRENT_ENTITY_ID },
+            headers: window.entityHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify(data)
         }, 'Failed to create project')
         .then(function (project) {
             window.location.href = '/ui/projects/' + project.id + '/board';
         })
-        .catch(function (err) { showToast('Error: ' + err.message, 'error'); });
+        .catch(function (err) {
+            if (submitBtn) submitBtn.disabled = false;
+            showToast('Error: ' + err.message, 'error');
+        });
     }
 
     // Wire up the form
@@ -61,7 +58,7 @@ function escapeHtml(value) {
         }
         apiFetch(
             '/ui/projects/' + projectId,
-            { method: 'DELETE', headers: { 'x-entity-id': CURRENT_ENTITY_ID } },
+            { method: 'DELETE', headers: window.entityHeaders() },
             'Failed to delete project'
         )
             .then(function () {
@@ -75,7 +72,7 @@ function escapeHtml(value) {
     function openProjectFolder(path) {
         fetch('/ui/api/open-workspace', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'x-entity-id': CURRENT_ENTITY_ID || '' },
+            headers: window.entityHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ path: path }),
         }).then(async function (r) {
             const data = await r.json().catch(function () { return {}; });

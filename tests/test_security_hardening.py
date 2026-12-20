@@ -25,8 +25,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-import tests_helper  # noqa: F401  — autouse cleanup listeners
-
+import tests_helper  # noqa: F401  (imported for its side effects or fixtures)
 from agent_kanban_pm.app import app
 from agent_kanban_pm.runtime.instance import (
     ALLOWED_HOSTS,

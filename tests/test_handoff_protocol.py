@@ -10,7 +10,6 @@ from agent_kanban_pm.runtime.handoff_protocol import (
     parse_status_state,
     profile_for_agent,
     read_status_file,
-    status_path_for_workspace,
     status_matches_session,
 )
 from agent_kanban_pm.runtime.preferences import Preferences, RoleAssignment, RoleConfig
@@ -18,7 +17,8 @@ from agent_kanban_pm.runtime.preferences import Preferences, RoleAssignment, Rol
 
 def test_default_profiles_match_multi_agent_protocol():
     """profile_for_agent resolves from adapter YAML first, then
-    falls back to DEFAULT_AGENT_PROFILES for agents without YAML."""
+    falls back to DEFAULT_AGENT_PROFILES for agents without YAML.
+    """
     claude = profile_for_agent("claude")
     opencode = profile_for_agent("opencode")
     codex = profile_for_agent("codex")
@@ -112,7 +112,7 @@ def test_available_handoff_agents_includes_active_team_and_defaults(monkeypatch)
 
     monkeypatch.setattr(
         "agent_kanban_pm.runtime.handoff_protocol.discover_popular_clis",
-        lambda: [],
+        list,
     )
 
     agents = available_handoff_agents(prefs=prefs, adapters=[])
@@ -123,12 +123,18 @@ def test_available_handoff_agents_includes_active_team_and_defaults(monkeypatch)
 
 def test_reassigning_shared_workspace_resets_stale_completion_and_preserves_notes(tmp_path):
     initialize_status_file(
-        tmp_path, task_id=1, project_id=7, session_id=11, run_token="first",
-        current_agent="agent-a", assigned_role="worker",
+        tmp_path,
+        task_id=1,
+        project_id=7,
+        session_id=11,
+        run_token="first",
+        current_agent="agent-a",
+        assigned_role="worker",
     )
     status_path = tmp_path / "STATUS.md"
     status_path.write_text(status_path.read_text() + "Human notes stay here.\n", encoding="utf-8")
     from agent_kanban_pm.runtime.handoff_protocol import update_status_file
+
     update_status_file(tmp_path, {"state": "done", "handoff_ready": True, "summary": "First task"})
     assert "Human notes stay here." in status_path.read_text()
     stale = read_status_file(tmp_path)
@@ -136,8 +142,13 @@ def test_reassigning_shared_workspace_resets_stale_completion_and_preserves_note
     assert status_matches_session(stale, second) is False
 
     initialize_status_file(
-        tmp_path, task_id=2, project_id=7, session_id=12, run_token="second",
-        current_agent="agent-b", assigned_role="worker",
+        tmp_path,
+        task_id=2,
+        project_id=7,
+        session_id=12,
+        run_token="second",
+        current_agent="agent-b",
+        assigned_role="worker",
     )
     fresh = read_status_file(tmp_path)
     assert fresh["state"] == "assigned"

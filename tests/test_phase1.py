@@ -4,32 +4,47 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import tests_helper  # noqa: F401  — auto-clean throwaway entities/projects on exit
 from fastapi.testclient import TestClient
+
+import tests_helper
 from agent_kanban_pm.app import app
+
 
 def test_phase1():
     with TestClient(app) as client:
         print("=== Resolve local owner ===")
-        owner = tests_helper.get_local_owner(client)
+        owner, owner_headers = tests_helper.local_owner_headers(client)
         owner_id = owner["id"]
+        project = client.post(
+            "/projects",
+            json={"name": "Phase1 Heartbeat Project"},
+            headers=owner_headers,
+        ).json()
+        stages = client.get(f"/projects/{project['id']}").json()["stages"]
+        task = client.post(
+            "/tasks",
+            json={"title": "Phase1 Task", "project_id": project["id"], "stage_id": stages[0]["id"]},
+            headers=owner_headers,
+        ).json()
+        task_id = task["id"]
 
         print("=== Register agent ===")
-        r = client.post("/entities/register/agent", json={
-            "name": "Heartbeat Agent",
-            "entity_type": "agent"
-        }, headers={"x-entity-id": str(owner_id)})
+        r = client.post(
+            "/entities/register/agent",
+            json={"name": "Heartbeat Agent", "entity_type": "agent"},
+            headers={"x-entity-id": str(owner_id)},
+        )
         print(f"Status: {r.status_code}")
         agent = r.json()
         agent_id = agent["id"]
         headers = {"x-entity-id": str(agent_id)}
 
         print("\n=== Report status via REST ===")
-        r = client.post(f"/agents/{agent_id}/status", json={
-            "status_type": "working",
-            "message": "Starting task analysis",
-            "task_id": 1
-        }, headers=headers)
+        r = client.post(
+            f"/agents/{agent_id}/status",
+            json={"status_type": "working", "message": "Starting task analysis", "task_id": task_id},
+            headers=headers,
+        )
         print(f"Status: {r.status_code}, Body: {r.json()}")
         assert r.status_code == 200
 
@@ -40,11 +55,11 @@ def test_phase1():
         assert status["status_type"] == "working"
 
         print("\n=== Log activity ===")
-        r = client.post(f"/agents/{agent_id}/activity", json={
-            "message": "Analyzed requirements",
-            "activity_type": "thought",
-            "task_id": 1
-        }, headers=headers)
+        r = client.post(
+            f"/agents/{agent_id}/activity",
+            json={"message": "Analyzed requirements", "activity_type": "thought", "task_id": task_id},
+            headers=headers,
+        )
         print(f"Status: {r.status_code}, Body: {r.json()}")
         assert r.status_code == 201
 
@@ -54,10 +69,9 @@ def test_phase1():
         assert any(a["activity_type"] == "thought" for a in r.json())
 
         print("\n=== Update status again ===")
-        r = client.post(f"/agents/{agent_id}/status", json={
-            "status_type": "done",
-            "message": "Task completed"
-        }, headers=headers)
+        r = client.post(
+            f"/agents/{agent_id}/status", json={"status_type": "done", "message": "Task completed"}, headers=headers
+        )
         print(f"Status: {r.status_code}, Body: {r.json()}")
         assert r.status_code == 200
 
@@ -68,6 +82,7 @@ def test_phase1():
         assert status["status_type"] == "done"
 
         print("\n=== PHASE 1 TESTS PASSED ===")
+
 
 if __name__ == "__main__":
     test_phase1()

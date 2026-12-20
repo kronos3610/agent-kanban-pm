@@ -1,4 +1,5 @@
 """Stable workflow identities, independent of user-facing stage labels."""
+
 import re
 
 
@@ -12,6 +13,9 @@ def default_stage_key(context):
 
 
 STAGE_STATUSES = {
-    "backlog": "pending", "to_do": "pending", "in_progress": "in_progress",
-    "review": "in_review", "done": "completed",
+    "backlog": "pending",
+    "to_do": "pending",
+    "in_progress": "in_progress",
+    "review": "in_review",
+    "done": "completed",
 }

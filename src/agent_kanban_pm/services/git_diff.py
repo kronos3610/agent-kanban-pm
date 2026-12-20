@@ -8,7 +8,6 @@ from pathlib import Path
 
 from agent_kanban_pm.runtime.assignment_launcher import _detect_base_ref
 
-
 MAX_DIFF_CHARS = 500_000
 MAX_UNTRACKED_BYTES = 100_000
 
@@ -17,8 +16,12 @@ def _git(path: Path, *args: str, timeout: int = 10) -> subprocess.CompletedProce
     command = ["git", "-C", str(path), *args]
     try:
         return subprocess.run(
-            command, capture_output=True, text=True, errors="replace",
-            timeout=timeout, check=False,
+            command,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            timeout=timeout,
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired):
         return subprocess.CompletedProcess(command, 1, "", "")
@@ -64,7 +67,8 @@ def read_task_git_diff(
         return None
     project_git_dir = _common_git_dir(project)
     live_worktree = (
-        workspace != project and workspace.is_dir()
+        workspace != project
+        and workspace.is_dir()
         and _common_git_dir(workspace) == project_git_dir
         and _git(workspace, "rev-parse", "--show-toplevel").stdout.strip() == str(workspace)
     )
@@ -86,8 +90,7 @@ def read_task_git_diff(
         base = verified_base.stdout.strip()
     elif base_ref:
         merge_base = _git(repo, "merge-base", base_ref, head)
-        if merge_base.returncode == 0 and merge_base.stdout.strip():
-            base = merge_base.stdout.strip()
+        base = merge_base.stdout.strip() if merge_base.returncode == 0 and merge_base.stdout.strip() else head
     else:
         base = head
     target = None if live_worktree else head
@@ -120,6 +123,7 @@ def read_task_git_diff(
         "truncated": truncated,
         "message": (
             "No committed changes on this task branch. Uncommitted changes from a removed worktree are unavailable."
-            if source == "branch" and not patch else None
+            if source == "branch" and not patch
+            else None
         ),
     }

@@ -13,7 +13,16 @@ let wbTerminalMode = 'focused';
 try { if (localStorage.getItem('kanban.terminal.mode') === 'raw') wbTerminalMode = 'raw'; } catch(e) {}
 let wbWs = null;
 
-function esc(s){ if(!s)return''; const d=document.createElement('div'); d.textContent=String(s); return d.innerHTML; }
+function timeUntil(ds){
+  if(!ds)return'';
+  const s=Math.floor((new Date(ds)-new Date())/1000);
+  if(Number.isNaN(s))return'';
+  if(s<=0)return'soon';
+  if(s<60)return'in '+s+'s';
+  const m=Math.floor(s/60); if(m<60)return'in '+m+'m';
+  const h=Math.floor(m/60); if(h<24)return'in '+h+'h';
+  return'in '+Math.floor(h/24)+'d';
+}
 function ta(ds){
   if(!ds)return'never';
   const s=Math.floor((new Date()-new Date(ds))/1000);
@@ -31,8 +40,7 @@ function showToast(msg,type='info'){
   setTimeout(()=>{el.style.opacity='0';setTimeout(()=>el.remove(),400);},3500);
 }
 function workbenchFetch(url,opts={}){
-  const h={'Content-Type':'application/json',...(opts.headers||{})};
-  if(CURRENT_ENTITY_ID)h['X-Entity-ID']=CURRENT_ENTITY_ID;
+  const h=window.entityHeaders({'Content-Type':'application/json',...(opts.headers||{})});
   return window.apiFetch(url,{...opts,headers:h});
 }
 
@@ -62,23 +70,23 @@ function renderUsage(rows){
     const remaining=quota?Math.max(0,Number(quota.remaining_percent)):null;
     const quotaClass=remaining===null?'unknown':remaining<10?'critical':remaining<25?'warning':'healthy';
     const quotaLabel=remaining===null?'Quota unavailable':remaining.toFixed(1)+'% quota remaining';
-    const reset=quota&&quota.resets_at?' · resets '+ta(quota.resets_at):'';
+    const reset=quota&&quota.resets_at?' · resets '+timeUntil(quota.resets_at):'';
     const model=row.models&&row.models.length?row.models.join(', '):'model unavailable';
     const routes=(row.routing||[]).map(r=>r.role+' '+(r.primary?'primary':'fallback')+' · '+r.strategy).join('; ');
     return `<article class="usage-card">
-      <div class="usage-card-head"><div><strong>${esc(row.cli)}</strong><div class="usage-role">${esc((row.roles||[]).join(', ')||'unassigned')}</div></div><span class="usage-source">${row.tracked?row.sessions+' session'+(row.sessions===1?'':'s'):'awaiting telemetry'}</span></div>
-      ${routes?`<div class="usage-routing">Auto-routing: ${esc(routes)}</div>`:''}
+      <div class="usage-card-head"><div><strong>${window.escapeHtml(row.cli)}</strong><div class="usage-role">${window.escapeHtml((row.roles||[]).join(', ')||'unassigned')}</div></div><span class="usage-source">${row.tracked?row.sessions+' session'+(row.sessions===1?'':'s'):'awaiting telemetry'}</span></div>
+      ${routes?`<div class="usage-routing">Auto-routing: ${window.escapeHtml(routes)}</div>`:''}
       <div class="usage-total">${row.tracked?fmtTokens(row.total_tokens):'—'}<span> tokens</span></div>
       <div class="usage-breakdown"><span>In ${fmtTokens(row.tracked?row.input_tokens:null)}</span><span>Out ${fmtTokens(row.tracked?row.output_tokens:null)}</span><span>Reasoning ${fmtTokens(row.tracked?row.reasoning_tokens:null)}</span></div>
-      <div class="quota-row"><div class="quota-track"><i class="${quotaClass}" style="width:${remaining===null?0:remaining}%"></i></div><span>${esc(quotaLabel+reset)}</span></div>
-      <div class="usage-foot"><span>${esc(model)}</span><span>${row.cost_usd===null?'Cost unavailable':'$'+Number(row.cost_usd).toFixed(4)}</span></div>
+      <div class="quota-row"><div class="quota-track"><i class="${quotaClass}" style="width:${remaining===null?0:remaining}%"></i></div><span>${window.escapeHtml(quotaLabel+reset)}</span></div>
+      <div class="usage-foot"><span>${window.escapeHtml(model)}</span><span>${row.cost_usd===null?'Cost unavailable':'$'+Number(row.cost_usd).toFixed(4)}</span></div>
     </article>`;
   }).join('');
 }
 async function loadUsage(){
   const el=document.getElementById('wb-usage-grid');
   try{renderUsage(await workbenchFetch('/agents/usage?project_id='+PROJECT_ID));}
-  catch(e){el.innerHTML='<div class="usage-empty">Failed to load usage: '+esc(e.message)+'</div>';}
+  catch(e){el.innerHTML='<div class="usage-empty">Failed to load usage: '+window.escapeHtml(e.message)+'</div>';}
 }
 
 /* ── LIVE ── */
@@ -104,11 +112,11 @@ async function loadLive(){
 function sBadge(status){
   const map={active:'s-active',done:'s-done',error:'s-error',idle:'s-idle',starting:'as-thinking'};
   const cls=map[status]||'s-idle';
-  return `<span class="s-badge ${cls}">${esc(status)}</span>`;
+  return `<span class="s-badge ${cls}">${window.escapeHtml(status)}</span>`;
 }
 function asBadge(st){
-  const cls='as-'+(st||'idle');
-  return `<span class="s-badge ${cls}">${esc(st||'idle')}</span>`;
+  const safe=window.escapeHtml(st||'idle');
+  return `<span class="s-badge as-${safe}">${safe}</span>`;
 }
 
 function renderAgentGrid(heartbeats){
@@ -117,11 +125,11 @@ function renderAgentGrid(heartbeats){
   g.innerHTML=heartbeats.map(a=>`
     <div class="agent-card-wb">
       <div class="agent-card-wb-header">
-        <span class="agent-name-wb">${esc(a.agent_name||'Agent '+a.agent_id)}</span>
+        <span class="agent-name-wb">${window.escapeHtml(a.agent_name||'Agent '+a.agent_id)}</span>
         ${asBadge(a.status_type)}
       </div>
       ${a.task_id?`<div class="agent-task-chip" onclick="filterToTask(${a.task_id})">&#128203; Task #${a.task_id}</div>`:'<div style="font-size:0.72rem;color:var(--text-muted);">No task assigned</div>'}
-      <div class="agent-msg-wb">${esc(a.message||'')}</div>
+      <div class="agent-msg-wb">${window.escapeHtml(a.message||'')}</div>
       <div class="agent-ts-wb">${ta(a.updated_at)}</div>
     </div>`).join('');
 }
@@ -131,10 +139,10 @@ function renderSessionsTable(sessions){
   if(!sessions||!sessions.length){tb.innerHTML='<tr><td colspan="6" style="text-align:center;color:var(--text-muted);font-size:0.8rem;padding:1.5rem;">No sessions recorded.</td></tr>';return;}
   tb.innerHTML=sessions.slice(0,30).map(s=>`
     <tr onclick="openSessionFromTable(${s.id})" title="Open session details">
-      <td style="font-weight:600;">${esc(s.agent_name||'Agent '+s.agent_id)}</td>
+      <td style="font-weight:600;">${window.escapeHtml(s.agent_name||'Agent '+s.agent_id)}</td>
       <td>${s.task_id?`<span style="color:var(--accent-primary);">Task #${s.task_id}</span>`:'-'}</td>
       <td>${sBadge(s.status)}</td>
-      <td><code>${esc((s.workspace_path||'').split('/').slice(-3).join('/'))}</code></td>
+      <td><code>${window.escapeHtml((s.workspace_path||'').split('/').slice(-3).join('/'))}</code></td>
       <td style="font-size:0.75rem;">${s.started_at?new Date(s.started_at).toLocaleString():'-'}</td>
       <td style="font-size:0.75rem;">${ta(s.last_seen_at)}</td>
     </tr>`).join('');
@@ -149,7 +157,7 @@ function renderTerminalSessionList(){
   if(!sessions.length){list.innerHTML='<div style="padding:1rem;font-size:0.8rem;color:var(--text-muted);">No sessions match.</div>';return;}
   list.innerHTML=sessions.map(s=>`
     <div class="terminal-session-item${wbSelectedSessionId===s.id?' selected':''}" onclick="loadWbTerminal(${s.id})">
-      <div class="si-agent">${esc(s.agent_name||'Agent '+s.agent_id)} ${sBadge(s.status)}</div>
+      <div class="si-agent">${window.escapeHtml(s.agent_name||'Agent '+s.agent_id)} ${sBadge(s.status)}</div>
       ${s.task_id?`<div class="si-task">Task #${s.task_id}</div>`:''}
       <div class="si-time">${ta(s.last_seen_at)}</div>
     </div>`).join('');
@@ -237,9 +245,9 @@ function renderHandoffSessionList(){
   if(!sessions.length){list.innerHTML='<div class="handoff-empty">No sessions recorded.</div>';return;}
   list.innerHTML=sessions.map(s=>`
     <div class="terminal-session-item${wbSelectedSessionId===s.id?' selected':''}" onclick="loadWbHandoff(${s.id}, true)">
-      <div class="si-agent">${esc(s.agent_name||'Agent '+s.agent_id)} ${sBadge(s.status)}</div>
+      <div class="si-agent">${window.escapeHtml(s.agent_name||'Agent '+s.agent_id)} ${sBadge(s.status)}</div>
       ${s.task_id?`<div class="si-task">Task #${s.task_id}</div>`:''}
-      <div class="si-time">${esc((s.workspace_path||'').split('/').slice(-3).join('/'))}</div>
+      <div class="si-time">${window.escapeHtml((s.workspace_path||'').split('/').slice(-3).join('/'))}</div>
     </div>`).join('');
 }
 function renderHandoff(data){
@@ -251,11 +259,11 @@ function renderHandoff(data){
     return;
   }
   const durableArtifacts=Array.isArray(durable.artifacts)&&durable.artifacts.length
-    ?`<h5 style="font-size:0.82rem;margin:0.85rem 0 0.4rem;">Verified artifacts</h5><pre class="handoff-pre">${esc(JSON.stringify(durable.artifacts,null,2))}</pre>`:'';
+    ?`<h5 style="font-size:0.82rem;margin:0.85rem 0 0.4rem;">Verified artifacts</h5><pre class="handoff-pre">${window.escapeHtml(JSON.stringify(durable.artifacts,null,2))}</pre>`:'';
   const durableBlock=durable.summary?`
     <div class="handoff-summary">
-      <div class="section-hdr"><h5>Recorded handoff</h5><span class="text-secondary">${esc(durable.state||'done')}</span></div>
-      <pre class="handoff-pre">${esc(durable.summary)}</pre>
+      <div class="section-hdr"><h5>Recorded handoff</h5><span class="text-secondary">${window.escapeHtml(durable.state||'done')}</span></div>
+      <pre class="handoff-pre">${window.escapeHtml(durable.summary)}</pre>
       ${durableArtifacts}
     </div>`:'';
   if(!data.exists){
@@ -269,21 +277,21 @@ function renderHandoff(data){
   const fm=data.frontmatter||{};
   const outputs=Array.isArray(fm.outputs)?fm.outputs.join('\n'):String(fm.outputs||'');
   el.innerHTML=durableBlock+`
-    <div class="section-hdr"><h5>STATUS.md</h5><code style="font-size:0.72rem;color:var(--text-muted);">${esc(data.path)}</code></div>
+    <div class="section-hdr"><h5>STATUS.md</h5><code style="font-size:0.72rem;color:var(--text-muted);">${window.escapeHtml(data.path)}</code></div>
     <dl class="handoff-kv">
-      <dt>State</dt><dd>${esc(data.state||'-')}</dd>
+      <dt>State</dt><dd>${window.escapeHtml(data.state||'-')}</dd>
       <dt>Ready</dt><dd>${data.handoff_ready?'yes':'no'}</dd>
-      <dt>Current agent</dt><dd>${esc(fm.current_agent||'-')}</dd>
-      <dt>Assigned role</dt><dd>${esc(fm.assigned_role||'-')}</dd>
-      <dt>Task</dt><dd>${esc(fm.task_id||'-')}</dd>
-      <dt>Blockers</dt><dd>${esc(fm.blockers||'none')}</dd>
+      <dt>Current agent</dt><dd>${window.escapeHtml(fm.current_agent||'-')}</dd>
+      <dt>Assigned role</dt><dd>${window.escapeHtml(fm.assigned_role||'-')}</dd>
+      <dt>Task</dt><dd>${window.escapeHtml(fm.task_id||'-')}</dd>
+      <dt>Blockers</dt><dd>${window.escapeHtml(fm.blockers||'none')}</dd>
     </dl>
     <h5 style="font-size:0.82rem;margin:0 0 0.4rem;">Summary</h5>
-    <pre class="handoff-pre">${esc(fm.summary||'')}</pre>
+    <pre class="handoff-pre">${window.escapeHtml(fm.summary||'')}</pre>
     <h5 style="font-size:0.82rem;margin:0.85rem 0 0.4rem;">Outputs</h5>
-    <pre class="handoff-pre">${esc(outputs)}</pre>
+    <pre class="handoff-pre">${window.escapeHtml(outputs)}</pre>
     <h5 style="font-size:0.82rem;margin:0.85rem 0 0.4rem;">Signals To Next</h5>
-    <pre class="handoff-pre">${esc(fm.signals_to_next||'')}</pre>
+    <pre class="handoff-pre">${window.escapeHtml(fm.signals_to_next||'')}</pre>
   `;
 }
 async function loadWbHandoff(sessionId, switchTab, showLoading=true){
@@ -300,7 +308,7 @@ async function loadWbHandoff(sessionId, switchTab, showLoading=true){
     renderHandoff(data);
   }catch(e){
     if(requestSerial!==wbHandoffRequestSerial||wbSelectedSessionId!==sessionId)return;
-    if(el)el.innerHTML='<div class="handoff-empty">Failed to load handoff: '+esc(e.message)+'</div>';
+    if(el)el.innerHTML='<div class="handoff-empty">Failed to load handoff: '+window.escapeHtml(e.message)+'</div>';
   }
 }
 
@@ -327,11 +335,11 @@ async function loadApprovals(){
 function colorDiff(raw){
   if(!raw)return'';
   return raw.split('\n').map(line=>{
-    if(line.startsWith('+++')|| line.startsWith('---'))return`<span class="t-time">${esc(line)}</span>`;
-    if(line.startsWith('+'))return`<span class="diff-add">${esc(line)}</span>`;
-    if(line.startsWith('-'))return`<span class="diff-rm">${esc(line)}</span>`;
-    if(line.startsWith('@@'))return`<span class="diff-hunk">${esc(line)}</span>`;
-    return esc(line);
+    if(line.startsWith('+++')|| line.startsWith('---'))return`<span class="t-time">${window.escapeHtml(line)}</span>`;
+    if(line.startsWith('+'))return`<span class="diff-add">${window.escapeHtml(line)}</span>`;
+    if(line.startsWith('-'))return`<span class="diff-rm">${window.escapeHtml(line)}</span>`;
+    if(line.startsWith('@@'))return`<span class="diff-hunk">${window.escapeHtml(line)}</span>`;
+    return window.escapeHtml(line);
   }).join('\n');
 }
 
@@ -341,19 +349,19 @@ function approvalCard(a,withControls){
   const diffHtml=a.diff_content?`<details class="approval-diff-wrap"><summary>Show diff (${a.diff_content.split('\n').length} lines)</summary><pre class="approval-diff">${colorDiff(a.diff_content)}</pre></details>`:'';
   const draft=wbApprovalDrafts.get(a.id)||'';
   const disabled=wbResolvingApprovals.has(a.id)?' disabled':'';
-  const controls=withControls?`<div class="approval-controls"><input class="approval-note-input" data-approval-id="${a.id}" id="wb-note-${a.id}" type="text" placeholder="Optional note" value="${esc(draft)}"/><button class="btn btn-success btn-sm"${disabled} onclick="resolveWbApproval(${a.id},'approved')">Approve</button><button class="btn btn-danger btn-sm"${disabled} onclick="resolveWbApproval(${a.id},'rejected')">Reject</button></div>`
-    :`<div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.35rem;">${a.response_message?'"'+esc(a.response_message)+'"':''} ${a.resolved_at?ta(a.resolved_at):''}</div>`;
+  const controls=withControls?`<div class="approval-controls"><input class="approval-note-input" data-approval-id="${a.id}" id="wb-note-${a.id}" type="text" placeholder="Optional note"/><button class="btn btn-success btn-sm"${disabled} onclick="resolveWbApproval(${a.id},'approved')">Approve</button><button class="btn btn-danger btn-sm"${disabled} onclick="resolveWbApproval(${a.id},'rejected')">Reject</button></div>`
+    :`<div style="font-size:0.75rem;color:var(--text-muted);margin-top:0.35rem;">${a.response_message?'"'+window.escapeHtml(a.response_message)+'"':''} ${a.resolved_at?ta(a.resolved_at):''}</div>`;
   return`<div class="approval-card" id="wb-approval-${a.id}">
     <div class="approval-card-header">
-      <span class="approval-title">${esc(a.title)}</span>
+      <span class="approval-title">${window.escapeHtml(a.title)}</span>
       <div style="display:flex;gap:0.4rem;align-items:center;">
-        <span style="font-size:0.68rem;padding:0.15rem 0.45rem;border-radius:1rem;background:rgba(var(--accent-primary-rgb),0.1);color:var(--accent-primary);font-weight:700;">${esc(a.approval_type)}</span>
-        <span style="font-size:0.7rem;padding:0.15rem 0.5rem;border-radius:1rem;background:${color}22;color:${color};font-weight:700;">${a.status}</span>
+        <span style="font-size:0.68rem;padding:0.15rem 0.45rem;border-radius:1rem;background:rgba(var(--accent-primary-rgb),0.1);color:var(--accent-primary);font-weight:700;">${window.escapeHtml(a.approval_type)}</span>
+        <span style="font-size:0.7rem;padding:0.15rem 0.5rem;border-radius:1rem;background:${color}22;color:${color};font-weight:700;">${window.escapeHtml(a.status)}</span>
       </div>
     </div>
     <div class="approval-meta">Agent #${a.agent_id}${a.task_id?' · Task #'+a.task_id:''}${a.session_id?' · Session #'+a.session_id:''}</div>
-    <div class="approval-msg">${esc(a.message)}</div>
-    ${a.command?`<pre class="approval-command">${esc(a.command)}</pre>`:''}
+    <div class="approval-msg">${window.escapeHtml(a.message)}</div>
+    ${a.command?`<pre class="approval-command">${window.escapeHtml(a.command)}</pre>`:''}
     ${diffHtml}
     ${controls}
   </div>`;
@@ -373,6 +381,10 @@ function renderPendingApprovals(list){
   const pendingIds=new Set(list.map(a=>a.id));
   Array.from(wbApprovalDrafts.keys()).forEach(id=>{if(!pendingIds.has(id))wbApprovalDrafts.delete(id);});
   el.innerHTML=list.length?list.map(a=>approvalCard(a,true)).join(''):'<p style="color:var(--text-muted);font-size:0.82rem;">No pending approvals.</p>';
+  list.forEach(a=>{
+    const input=document.getElementById('wb-note-'+a.id);
+    if(input)input.value=wbApprovalDrafts.get(a.id)||'';
+  });
   if(focusedId!==null&&pendingIds.has(focusedId)){
     const input=document.getElementById('wb-note-'+focusedId);
     if(input){input.focus();if(selection&&selection[0]!==null)input.setSelectionRange(selection[0],selection[1]);}
@@ -418,10 +430,10 @@ function renderLaunchQueue(rows){
   }else{
     body.innerHTML=rows.map(row=>`<tr id="wb-queue-${row.id}">
       <td><strong>#${row.id}</strong><div style="color:var(--text-muted);font-size:0.7rem;">${ta(row.created_at)}</div></td>
-      <td>Task #${row.task_id}<div style="color:var(--text-muted);">${esc(row.role||'worker')} / Agent #${row.agent_id}</div></td>
+      <td>Task #${row.task_id}<div style="color:var(--text-muted);">${window.escapeHtml(row.role||'worker')} / Agent #${row.agent_id}</div></td>
       <td>${sBadge(row.status)}</td><td>${row.attempts}</td>
       <td>${row.retry_at?ta(row.retry_at):'-'}</td>
-      <td class="queue-error">${esc(row.last_error||'')}</td>
+      <td class="queue-error">${window.escapeHtml(row.last_error||'')}</td>
       <td><div class="queue-actions">${queueActions(row)}</div></td>
     </tr>`).join('');
   }
@@ -434,7 +446,7 @@ async function loadLaunchQueue(){
   try{
     renderLaunchQueue(await workbenchFetch('/agents/launch-requests?project_id='+PROJECT_ID+'&limit=200'));
   }catch(e){
-    document.getElementById('wb-queue-body').innerHTML='<tr><td colspan="7" class="queue-error">Failed to load queue: '+esc(e.message)+'</td></tr>';
+    document.getElementById('wb-queue-body').innerHTML='<tr><td colspan="7" class="queue-error">Failed to load queue: '+window.escapeHtml(e.message)+'</td></tr>';
   }
 }
 async function cancelLaunchRequest(id){
@@ -465,23 +477,45 @@ async function loadDecisions(){
     el.innerHTML=decisions.map(d=>`
       <div class="decision-card">
         <div class="decision-header">
-          <span class="decision-type-badge">${esc(d.decision_type)}</span>
+          <span class="decision-type-badge">${window.escapeHtml(d.decision_type)}</span>
           <span class="decision-ts">${d.created_at?new Date(d.created_at).toLocaleString():''}</span>
         </div>
-        <div class="decision-summary">${esc(d.input_summary)}</div>
-        <div class="decision-rationale">${esc(d.rationale)}</div>
+        <div class="decision-summary">${window.escapeHtml(d.input_summary)}</div>
+        <div class="decision-rationale">${window.escapeHtml(d.rationale)}</div>
         <div class="decision-chips">
-          ${(d.affected_task_ids||'').split(',').filter(Boolean).map(t=>`<span class="decision-chip" style="color:var(--accent-primary);">Task #${esc(t.trim())}</span>`).join('')}
-          ${(d.affected_agent_ids||'').split(',').filter(Boolean).map(a=>`<span class="decision-chip" style="color:#f59e0b;">Agent #${esc(a.trim())}</span>`).join('')}
+          ${(d.affected_task_ids||'').split(',').filter(Boolean).map(t=>`<span class="decision-chip" style="color:var(--accent-primary);">Task #${window.escapeHtml(t.trim())}</span>`).join('')}
+          ${(d.affected_agent_ids||'').split(',').filter(Boolean).map(a=>`<span class="decision-chip" style="color:#f59e0b;">Agent #${window.escapeHtml(a.trim())}</span>`).join('')}
         </div>
       </div>`).join('');
   }catch(e){el.innerHTML='<p style="color:var(--text-muted);font-size:0.82rem;">Failed to load decisions.</p>';}
 }
 
 /* ── WebSocket ── */
+let wbLiveRefreshTimer=null;
+function scheduleLiveRefresh(){
+  if(wbLiveRefreshTimer)return;
+  wbLiveRefreshTimer=setTimeout(()=>{wbLiveRefreshTimer=null;loadLive();},400);
+}
 let wbWsBackoff = 1000;
 const WB_WS_MAX_BACKOFF = 30000;
+let wbWsReconnectTimer = null;
+let wbWsClosed = false;
+function cleanupWbWs(){
+  wbWsClosed = true;
+  if(wbWsReconnectTimer){clearTimeout(wbWsReconnectTimer);wbWsReconnectTimer=null;}
+  if(wbTerminalRefreshTimer){clearTimeout(wbTerminalRefreshTimer);wbTerminalRefreshTimer=null;}
+  if(wbWs){
+    try{wbWs.onclose=null;wbWs.close();}catch(e){}
+    wbWs=null;
+  }
+}
 function connectWbWs(){
+  if(wbWsReconnectTimer){clearTimeout(wbWsReconnectTimer);wbWsReconnectTimer=null;}
+  if(wbWs){
+    try{wbWs.onclose=null;wbWs.close();}catch(e){}
+    wbWs=null;
+  }
+  wbWsClosed=false;
   const proto=location.protocol==='https:'?'wss:':'ws:';
   wbWs=new WebSocket(proto+'//'+location.host+'/ws/projects/'+PROJECT_ID);
   wbWs.onopen=function(){ wbWsBackoff=1000; };
@@ -489,15 +523,22 @@ function connectWbWs(){
     try{
       const msg=JSON.parse(ev.data);
       const et=msg.event_type||msg.type||'';
-      if(et==='agent_status_updated'){loadLive();loadLaunchQueue();}
-      if(et==='task_assigned')loadLaunchQueue();
-      if(et==='agent_approval_requested'){showToast('&#9888; Approval: '+(msg.data&&msg.data.title||'new request'),'warning');loadApprovals();}
+      if(et==='agent_status_updated'){scheduleLiveRefresh();loadLaunchQueue();}
+      if(et==='task_assigned'){scheduleLiveRefresh();loadLaunchQueue();}
+      if(et==='task_moved'||et==='task_updated'||et==='task_completed')scheduleLiveRefresh();
+      if(et==='agent_approval_requested'){showToast('\u26A0 Approval: '+(msg.data&&msg.data.title||'new request'),'warning');loadApprovals();}
       if(et==='agent_approval_resolved'){showToast('Approval resolved','info');loadApprovals();}
       if(et==='agent_activity_logged'&&wbSelectedSessionId&&msg.data&&msg.data.session_id===wbSelectedSessionId)scheduleWbTerminalRefresh();
     }catch(e){}
   };
-  wbWs.onclose=()=>{setTimeout(connectWbWs,wbWsBackoff);wbWsBackoff=Math.min(wbWsBackoff*2,WB_WS_MAX_BACKOFF);};
+  wbWs.onclose=()=>{
+    if(wbWsClosed)return;
+    wbWsReconnectTimer=setTimeout(connectWbWs,wbWsBackoff);
+    wbWsBackoff=Math.min(wbWsBackoff*2,WB_WS_MAX_BACKOFF);
+  };
 }
+window.addEventListener('pagehide',cleanupWbWs);
+window.addEventListener('beforeunload',cleanupWbWs);
 
 /* ── Init ── */
 document.addEventListener('DOMContentLoaded',function(){
@@ -508,6 +549,12 @@ document.addEventListener('DOMContentLoaded',function(){
   loadUsage();
   loadLaunchQueue();
   connectWbWs();
-  setInterval(loadLive,5000);
+  // The socket announces changes; polling is the fallback. Poll fast only while it is down.
+  let wbLastPoll=Date.now();
+  setInterval(()=>{
+    if(document.hidden)return;
+    const live=wbWs&&wbWs.readyState===WebSocket.OPEN;
+    if(Date.now()-wbLastPoll>=(live?20000:5000)){wbLastPoll=Date.now();loadLive();}
+  },5000);
   // Approvals refresh via WebSocket events only (no polling)
 });

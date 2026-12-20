@@ -100,7 +100,7 @@
         panel.setAttribute('aria-hidden', 'false');
         document.getElementById('task-panel-backdrop').hidden = false;
         document.body.classList.add('task-panel-open');
-        expandedCardTabs[taskId] = options.tab || 'overview';
+        expandedCardTabs[taskId] = options.tab || expandedCardTabs[taskId] || 'overview';
         attachTaskPanel(taskId, true);
         if (options.history !== false && taskIdFromUrl() !== taskId) {
             var url = new URL(window.location.href);
@@ -209,7 +209,7 @@
     function loadReviewGateBadges() {
         document.querySelectorAll('.kanban-task-revamp[data-status="in_review"], .kanban-task-revamp[data-status="completed"]').forEach(function(card) {
             var taskId = Number(card.dataset.taskId);
-            apiFetch('/ui/tasks/' + taskId + '/completion-gates', {}, 'Could not load completion gates')
+            apiFetch('/ui/api/tasks/' + taskId + '/completion-gates', {}, 'Could not load completion gates')
                 .then(function(data) { updateReviewGateBadge(taskId, data); })
                 .catch(function() {});
         });
@@ -245,10 +245,10 @@
             : !(task.assignees || []).length
                 ? '<button class="btn btn-primary" type="button" onclick="openAssignModal(' + taskId + ')">Assign work</button>'
                 : stage && stage.dataset.stageKey === 'backlog'
-                    ? (card.dataset.startState === 'eligible'
+                    ? ((card && card.dataset.startState) === 'eligible'
                         ? '<button class="btn btn-primary" type="button" onclick="startTask(' + taskId + ',this,\'eligible\')">Start</button>'
-                        : '<button class="btn btn-primary" type="button" onclick="startTask(' + taskId + ',this,\'' + (card.dataset.startState || 'needs_assignment') + '\')">' +
-                            (card.dataset.startState === 'choose_agent' ? 'Choose agent' : 'Assign agent') + '</button>')
+                        : '<button class="btn btn-primary" type="button" onclick="startTask(' + taskId + ',this,\'' + escapeHtml((card && card.dataset.startState) || 'needs_assignment') + '\')">' +
+                            ((card && card.dataset.startState) === 'choose_agent' ? 'Choose agent' : 'Assign agent') + '</button>')
                     : '<a class="btn btn-primary" href="/ui/projects/' + PROJECT_ID + '/workbench#terminal:task:' + taskId + '">View activity</a>';
         overview.innerHTML =
             '<section class="task-overview-section"><h3>Description</h3><p class="task-overview-description">' +
@@ -294,7 +294,7 @@
             apiFetch('/tasks/' + taskId, {}, 'Could not load task'),
             apiFetch('/agents/sessions?task_id=' + taskId + '&limit=1', {}, 'Could not load sessions'),
             apiFetch('/agents/approvals?task_id=' + taskId + '&status_filter=pending&limit=10', {}, 'Could not load approvals'),
-            apiFetch('/ui/tasks/' + taskId + '/completion-gates', {}, 'Could not load completion gates')
+            apiFetch('/ui/api/tasks/' + taskId + '/completion-gates', {}, 'Could not load completion gates')
         ]);
         if (serial !== panelLoadSerial || activeTaskId !== taskId) return;
         if (results[0].status !== 'fulfilled') {

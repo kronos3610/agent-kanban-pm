@@ -1,15 +1,19 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from typing import Optional
-from pathlib import Path
 import asyncio
+from pathlib import Path
 
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.db import get_db
 from agent_kanban_pm.models import (
-    Project, Entity, ProjectWorkspace,
+    Entity,
+    EntityType,
+    Project,
+    ProjectWorkspace,
 )
-from agent_kanban_pm.auth import get_current_entity, require_owner, is_owner_or_manager
+
 from . import roles
 
 router = APIRouter(include_in_schema=False)
@@ -19,10 +23,11 @@ router = APIRouter(include_in_schema=False)
 async def ui_get_settings():
     """Get current app settings. Manager-owned PM: reads from preferences.yaml."""
     from agent_kanban_pm.runtime.preferences import (
-        load_preferences,
         get_manager_agent_name,
         get_manager_mode,
+        load_preferences,
     )
+
     prefs = load_preferences()
     if not prefs:
         return {"manager": None, "mode": None, "workers": []}
@@ -33,24 +38,24 @@ async def ui_get_settings():
     mode = prefs.manager.mode if prefs.manager else get_manager_mode()
     workers = [w.agent for w in prefs.workers]
     if not workers:
-        workers = sorted({
-            a.agent
-            for role, a in prefs.get_role_assignments().items()
-            if role != "orchestrator"
-        })
+        workers = sorted({a.agent for role, a in prefs.get_role_assignments().items() if role != "orchestrator"})
     return {"manager": manager, "mode": mode, "workers": workers}
 
 
 @router.get("/ui/api/entities")
-async def ui_list_entities(all: bool = False, db: AsyncSession = Depends(get_db)):
+async def ui_list_entities(
+    all: bool = False,  # noqa: A002  (public query parameter name)
+    db: AsyncSession = Depends(get_db),
+):
     """List entities for UI dropdowns.
 
     Default UI behavior is role-scoped. `all=true` is for debugging legacy DB
     rows and should not drive normal task assignment.
     """
-    query = select(Entity).filter(Entity.is_active == True)
+    query = select(Entity).filter(Entity.is_active == True)  # noqa: E712  (SQLAlchemy column comparison)
     if not all:
         from agent_kanban_pm.runtime.preferences import load_preferences
+
         prefs = load_preferences()
         role_names = set()
         if prefs:
@@ -71,20 +76,25 @@ async def ui_get_roles():
 @router.post("/ui/api/roles/assign")
 async def ui_assign_cli_to_role(
     request: Request,
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Assign an adapter or standalone CLI command to a role."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    if not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only managers can configure role CLIs")
+    if current_entity.entity_type != EntityType.HUMAN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agents cannot reconfigure role CLIs")
 
     import shutil
-    from agent_kanban_pm.runtime.preferences import (
-        Preferences, ManagerConfig, RoleConfig, RoleAssignment,
-        AutonomyConfig, validate_role_name, load_preferences, save_preferences,
-    )
+
     from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
+    from agent_kanban_pm.runtime.preferences import (
+        AutonomyConfig,
+        ManagerConfig,
+        Preferences,
+        RoleAssignment,
+        RoleConfig,
+        load_preferences,
+        save_preferences,
+        validate_role_name,
+    )
 
     body = await request.json()
     if not isinstance(body, dict):
@@ -109,6 +119,10 @@ async def ui_assign_cli_to_role(
     same_agent = previous is not None and previous.agent == agent
     if not adapter:
         command = command or (previous.command if same_agent else None) or agent
+        if "/" in command or "\\" in command or any(ch.isspace() for ch in command):
+            raise HTTPException(
+                status_code=422, detail="Standalone CLI command must be a bare executable name without path separators"
+            )
         if not shutil.which(command):
             raise HTTPException(status_code=422, detail=f"CLI '{command}' was not found on PATH")
 
@@ -121,7 +135,13 @@ async def ui_assign_cli_to_role(
     model = body.get("model") or (models[0] if models else (adapter_models[0] if adapter_models else None))
     if same_agent and "model" not in body:
         model = previous.model
-    if adapter and model and adapter_models and model not in adapter_models and not (same_agent and model == previous.model):
+    if (
+        adapter
+        and model
+        and adapter_models
+        and model not in adapter_models
+        and not (same_agent and model == previous.model)
+    ):
         raise HTTPException(status_code=422, detail=f"Model must be one of: {', '.join(adapter_models)}")
 
     prefs = prefs or Preferences(
@@ -142,17 +162,21 @@ async def ui_assign_cli_to_role(
 
     # Patch the assignment: options not owned by this editor must survive.
     values = previous.model_dump() if previous else {}
-    values.update(dict(
-        agent=agent,
-        mode=body.get("mode") or (previous.mode if previous else "headless"),
-        model=model,
-        models=models if "models" in body else (previous.models if same_agent else adapter_models),
-        command=None if adapter else command,
-        display_name=body.get("display_name") or (previous.display_name if same_agent else (adapter.display_name if adapter else agent)),
-        protocol=body.get("protocol") or (previous.protocol if same_agent else (adapter.protocol if adapter else "stdio")),
-        capabilities=previous.capabilities if same_agent else (adapter.capabilities if adapter else [role_name]),
-        autonomy=autonomy,
-    ))
+    values.update(
+        {
+            "agent": agent,
+            "mode": body.get("mode") or (previous.mode if previous else "headless"),
+            "model": model,
+            "models": models if "models" in body else (previous.models if same_agent else adapter_models),
+            "command": None if adapter else command,
+            "display_name": body.get("display_name")
+            or (previous.display_name if same_agent else (adapter.display_name if adapter else agent)),
+            "protocol": body.get("protocol")
+            or (previous.protocol if same_agent else (adapter.protocol if adapter else "stdio")),
+            "capabilities": previous.capabilities if same_agent else (adapter.capabilities if adapter else [role_name]),
+            "autonomy": autonomy,
+        }
+    )
     assignment = RoleAssignment.model_validate(values)
     prefs.set_role_assignment(role_name, assignment)
     if role_name == "orchestrator":
@@ -161,34 +185,71 @@ async def ui_assign_cli_to_role(
     return await roles._role_assignment_payload()
 
 
+_FORBIDDEN_BROWSE_PREFIXES = (
+    Path("/etc"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/dev"),
+    Path("/boot"),
+    Path("/root"),
+    Path("/sbin"),
+    Path("/usr/sbin"),
+    Path("/private/etc"),
+    Path("/private/var/db"),
+)
+
+
+def _is_forbidden_browse_path(target: Path, home: Path) -> bool:
+    if target.is_relative_to(home):
+        return False
+    for prefix in _FORBIDDEN_BROWSE_PREFIXES:
+        resolved_prefix = prefix.resolve() if prefix.exists() else prefix
+        if target == resolved_prefix or target.is_relative_to(resolved_prefix):
+            return True
+    return False
+
+
 @router.get("/ui/api/folders")
-async def ui_browse_folders(path: Optional[str] = None):
+async def ui_browse_folders(
+    path: str | None = None,
+    current_entity: Entity = Depends(get_current_entity),
+):
     """Browse local folders for project workspace selection."""
-    requested = Path(path).expanduser() if path else Path.home()
+    if current_entity.entity_type != EntityType.HUMAN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agents cannot browse folders")
+    home = Path.home().resolve()
+    requested = Path(path).expanduser() if path else home
     try:
         current = requested.resolve()
     except Exception:
-        current = Path.home().resolve()
+        current = home
+
+    if _is_forbidden_browse_path(current, home):
+        raise HTTPException(status_code=403, detail="Access to system directory is forbidden")
 
     if not current.exists() or not current.is_dir():
-        current = Path.home().resolve()
+        current = home
 
     folders = []
     try:
         for child in sorted(current.iterdir(), key=lambda p: p.name.lower()):
             if child.is_dir() and not child.name.startswith("."):
-                folders.append({
-                    "name": child.name,
-                    "path": str(child),
-                })
+                folders.append(
+                    {
+                        "name": child.name,
+                        "path": str(child),
+                    }
+                )
     except PermissionError:
         folders = []
 
-    parent = current.parent if current.parent != current else None
+    parent = (
+        current.parent if current.parent != current and not _is_forbidden_browse_path(current.parent, home) else None
+    )
     return {
         "path": str(current),
         "parent": str(parent) if parent else None,
-        "home": str(Path.home().resolve()),
+        "home": str(home),
         "folders": folders,
     }
 
@@ -197,7 +258,7 @@ async def ui_browse_folders(path: Optional[str] = None):
 async def ui_open_workspace(
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_owner),
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Open a project's workspace folder using the OS native file manager.
 
@@ -230,7 +291,7 @@ async def ui_open_workspace(
             continue
         try:
             known.add(str(Path(raw).expanduser().resolve()))
-        except Exception:
+        except Exception:  # noqa: S112
             continue
     if str(requested) not in known:
         raise HTTPException(

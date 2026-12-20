@@ -26,6 +26,9 @@ jobs:
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 
+      - name: Exclude non-site files
+        run: rm -f site/README.md site/*.orig
+
       - name: Upload static site
         uses: actions/upload-pages-artifact@v3
         with:

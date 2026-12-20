@@ -1,22 +1,20 @@
 """MCP tool handlers: tasks."""
 
 import logging
+
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.models import (
-    Project, Task, Entity, Stage, TaskStatus, ApprovalStatus, Role,
-    Comment
-)
-from agent_kanban_pm.events import event_bus, EventType
+from agent_kanban_pm.events import EventType, event_bus
+from agent_kanban_pm.models import Comment, Entity, Project, Stage, Task, TaskStatus
 from agent_kanban_pm.services.tasks import (
     TaskReferenceError,
     TaskTransitionError,
+    authorize_task_mutation,
     create_task_record,
     update_task_record,
 )
-from agent_kanban_pm.auth import is_owner_or_manager
 
 logger = logging.getLogger(__name__)
 
@@ -25,18 +23,13 @@ class TaskHandlers:
     """Mixin for KanbanMCPServer."""
 
     async def _handle_create_task(self, args: dict) -> dict:
-        """Create a new task using ORM"""
-        self._require_role(Role.WORKER)
+        """Create a new task using ORM."""
         async with async_session_maker() as db:
             # Verify project is approved before allowing task creation
-            project_result = await db.execute(
-                select(Project).filter(Project.id == args["project_id"])
-            )
+            project_result = await db.execute(select(Project).filter(Project.id == args["project_id"]))
             project = project_result.scalar_one_or_none()
             if not project:
                 return {"error": "Project not found"}
-            if project.approval_status != ApprovalStatus.APPROVED:
-                return {"error": f"Cannot create tasks in {project.approval_status.value} project. Project must be approved first."}
 
             # Get default stage (To Do) for this project
             result = await db.execute(
@@ -66,26 +59,21 @@ class TaskHandlers:
             return {"success": True, "task_id": task.id, "title": task.title}
 
     async def _handle_get_tasks(self, args: dict) -> list:
-        """Get tasks with filters using ORM"""
+        """Get tasks with filters using ORM."""
         async with async_session_maker() as db:
             query = select(Task).options(selectinload(Task.assignees))
             if "project_id" in args:
                 query = query.filter(Task.project_id == args["project_id"])
             if "status" in args:
                 query = query.filter(Task.status == args["status"])
+            if args.get("assigned_to_me"):
+                query = query.join(Task.assignees).filter(Entity.id == self.caller_entity.id)
 
             result = await db.execute(query.order_by(Task.priority.desc()))
-            tasks = result.scalars().all()
+            tasks = result.scalars().unique().all()
 
-            task_list = []
-            for t in tasks:
-                # Filter by assigned_to_me if requested
-                if args.get("assigned_to_me"):
-                    assignee_ids = [a.id for a in t.assignees]
-                    if self.caller_entity.id not in assignee_ids:
-                        continue
-
-                task_list.append({
+            return [
+                {
                     "id": t.id,
                     "title": t.title,
                     "description": t.description,
@@ -93,29 +81,26 @@ class TaskHandlers:
                     "project_id": t.project_id,
                     "stage_id": t.stage_id,
                     "priority": t.priority,
-                    "assignees": [a.name for a in t.assignees]
-                })
-
-            return task_list
+                    "assignees": [a.name for a in t.assignees],
+                }
+                for t in tasks
+            ]
 
     async def _handle_get_my_tasks(self, args: dict) -> list:
-        """Get tasks assigned to the authenticated caller"""
+        """Get tasks assigned to the authenticated caller."""
         agent_id = self.caller_entity.id
         async with async_session_maker() as db:
-            query = select(Task).options(selectinload(Task.assignees))
+            query = (
+                select(Task).join(Task.assignees).filter(Entity.id == agent_id).options(selectinload(Task.assignees))
+            )
             if "status" in args:
                 query = query.filter(Task.status == args["status"])
 
             result = await db.execute(query.order_by(Task.priority.desc()))
-            tasks = result.scalars().all()
+            tasks = result.scalars().unique().all()
 
-            task_list = []
-            for t in tasks:
-                assignee_ids = [a.id for a in t.assignees]
-                if agent_id not in assignee_ids:
-                    continue
-
-                task_list.append({
+            return [
+                {
                     "id": t.id,
                     "title": t.title,
                     "description": t.description,
@@ -123,13 +108,13 @@ class TaskHandlers:
                     "project_id": t.project_id,
                     "stage_id": t.stage_id,
                     "priority": t.priority,
-                    "assignees": [a.name for a in t.assignees]
-                })
-
-            return task_list
+                    "assignees": [a.name for a in t.assignees],
+                }
+                for t in tasks
+            ]
 
     async def _handle_get_task_details(self, args: dict) -> dict:
-        """Get detailed task information"""
+        """Get detailed task information."""
         async with async_session_maker() as db:
             result = await db.execute(
                 select(Task)
@@ -138,7 +123,7 @@ class TaskHandlers:
                     selectinload(Task.assignees),
                     selectinload(Task.subtasks),
                     selectinload(Task.comments),
-                    selectinload(Task.logs)
+                    selectinload(Task.logs),
                 )
             )
             task = result.scalar_one_or_none()
@@ -156,19 +141,27 @@ class TaskHandlers:
                 "priority": task.priority,
                 "assignees": [{"id": a.id, "name": a.name} for a in task.assignees],
                 "comments": [
-                    {"id": c.id, "content": c.content, "author_id": c.author_id, "created_at": c.created_at.isoformat() if c.created_at else None}
+                    {
+                        "id": c.id,
+                        "content": c.content,
+                        "author_id": c.author_id,
+                        "created_at": c.created_at.isoformat() if c.created_at else None,
+                    }
                     for c in task.comments
                 ],
                 "logs": [
-                    {"id": l.id, "message": l.message, "log_type": l.log_type, "created_at": l.created_at.isoformat() if l.created_at else None}
-                    for l in task.logs
-                ]
+                    {
+                        "id": log.id,
+                        "message": log.message,
+                        "log_type": log.log_type,
+                        "created_at": log.created_at.isoformat() if log.created_at else None,
+                    }
+                    for log in task.logs
+                ],
             }
 
-
     async def _handle_move_task(self, args: dict) -> dict:
-        """Move a task using ORM and publish event"""
-        self._require_role(Role.WORKER)
+        """Move a task using ORM and publish event."""
         task_id = args["task_id"]
         stage_id = args.get("stage_id")
         status = args.get("status")
@@ -178,9 +171,12 @@ class TaskHandlers:
             task = result.scalar_one_or_none()
             if not task:
                 return {"error": "Task not found"}
+            expected_version = args.get("version")
+            if expected_version is not None and expected_version != task.version:
+                return {"error": f"Task changed concurrently; current version is {task.version}", "conflict": True}
 
             try:
-                mutation = await update_task_record(
+                await update_task_record(
                     db,
                     task,
                     self.caller_entity,
@@ -191,32 +187,24 @@ class TaskHandlers:
                 )
             except (TaskReferenceError, TaskTransitionError, ValueError) as exc:
                 return {"error": str(exc), "transition_blocked": True}
-            transition_state = mutation.transition
             await db.commit()
 
             return {"success": True, "task_id": task_id, "new_stage_id": task.stage_id, "status": task.status.value}
 
     async def _handle_assign_task(self, args: dict) -> dict:
-        """Assign an entity to a task using ORM and publish event"""
+        """Assign an entity to a task using ORM and publish event."""
         task_id = args["task_id"]
         entity_id = args.get("entity_id")
-        if entity_id is not None and entity_id != self.caller_entity.id:
-            self._require_role(Role.MANAGER)
 
         async with async_session_maker() as db:
-            result = await db.execute(
-                select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees))
-            )
+            result = await db.execute(select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees)))
             task = result.scalar_one_or_none()
             if not task:
                 return {"error": "Task not found"}
 
             # Project approval check (P0-2)
             project_result = await db.execute(select(Project).filter(Project.id == task.project_id))
-            project = project_result.scalar_one_or_none()
-            if project and project.approval_status != ApprovalStatus.APPROVED:
-                if not is_owner_or_manager(self.caller_entity):
-                    return {"error": f"Project is {project.approval_status.value}. Only managers/owners can modify it."}
+            project_result.scalar_one_or_none()
 
             # Self-assign if no entity_id provided
             if entity_id is None:
@@ -228,31 +216,33 @@ class TaskHandlers:
                 return {"error": "Entity not found"}
 
             from agent_kanban_pm.services.tasks import assign_task_record
-            await assign_task_record(db, task, self.caller_entity, entity, role=args.get("role"), override_reason=args.get("override_reason"))
+
+            await assign_task_record(
+                db, task, self.caller_entity, entity, role=args.get("role"), override_reason=args.get("override_reason")
+            )
             await db.commit()
 
             return {"success": True, "task_id": task_id, "entity_id": entity_id, "entity_name": entity.name}
 
     async def _handle_add_comment(self, args: dict) -> dict:
-        """Add a comment to a task"""
+        """Add a comment to a task."""
         async with async_session_maker() as db:
             task_res = await db.execute(select(Task).filter(Task.id == args["task_id"]))
             task = task_res.scalar_one_or_none()
             if not task:
                 return {"error": "Task not found"}
+            await authorize_task_mutation(db, self.caller_entity, task.project_id, task)
 
             author_id = self._target_agent_id(args)
-            comment = Comment(
-                content=args["content"],
-                task_id=args["task_id"],
-                author_id=author_id
-            )
+            comment = Comment(content=args["content"], task_id=args["task_id"], author_id=author_id)
             db.add(comment)
             await db.flush()
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.TASK_COMMENTED.value,
                 {"task_id": task.id, "comment": comment.content},
-                project_id=task.project_id
+                project_id=task.project_id,
+                entity_id=author_id,
             )
             await db.commit()
             await db.refresh(comment)

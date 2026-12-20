@@ -67,15 +67,34 @@ Thumbs.db
 # Testing
 .pytest_cache/
 .coverage
+.coverage.*
 coverage.xml
 htmlcov/
+.tox/
+.nox/
+test-results/
+playwright-report/
+
+# Linters and type checkers
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.pre-commit-cache/
+
+# Node (only used for local JS syntax checks)
+node_modules/
 
 # Temporary files
 *.tmp
 
 # Merge / editor backups
 *.orig
+*.rej
 *.bak
+*.bak-*
+
+# Local Kanban runtime state (instance databases, tokens, worktrees)
+.kanban/
 
 # Per-worktree agent handoff state — must not be committed at repo root
 STATUS.md

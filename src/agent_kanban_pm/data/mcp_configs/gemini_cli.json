@@ -6,9 +6,7 @@
         "-m",
         "agent_kanban_pm.mcp.server"
       ],
-      "env": {
-        "DATABASE_URL": "sqlite+aiosqlite:///./kanban.db"
-      }
+      "env": {}
     }
   }
 }

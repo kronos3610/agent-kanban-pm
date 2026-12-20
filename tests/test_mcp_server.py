@@ -84,24 +84,16 @@ async def test_authentication_refreshes_role_and_active_state_on_every_call():
 
     caller = await server._authenticate()
     assert caller.role == Role.WORKER
-    server._require_role(Role.WORKER)
-
     async with async_session_maker() as db:
-        stored = await db.scalar(
-            select(Entity).filter(Entity.name == server._caller_name)
-        )
+        stored = await db.scalar(select(Entity).filter(Entity.name == server._caller_name))
         stored.role = Role.VIEWER
         await db.commit()
 
     caller = await server._authenticate()
     assert caller.role == Role.VIEWER
-    with pytest.raises(PermissionError):
-        server._require_role(Role.WORKER)
 
     async with async_session_maker() as db:
-        stored = await db.scalar(
-            select(Entity).filter(Entity.name == server._caller_name)
-        )
+        stored = await db.scalar(select(Entity).filter(Entity.name == server._caller_name))
         stored.is_active = False
         await db.commit()
 

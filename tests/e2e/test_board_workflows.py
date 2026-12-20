@@ -15,8 +15,7 @@ import httpx
 import pytest
 
 pytest.importorskip("playwright.sync_api")
-from playwright.sync_api import Browser, Page, expect, sync_playwright  # noqa: E402
-
+from playwright.sync_api import Browser, Page, expect, sync_playwright
 
 pytestmark = pytest.mark.e2e
 _ROOT = Path(__file__).resolve().parents[2]
@@ -56,9 +55,7 @@ def live_server(tmp_path_factory: pytest.TempPathFactory):
             "HOME": str(home_path),
             "KANBAN_TESTING": "1",
             "KANBAN_REGISTER_ALL_ADAPTERS": "0",
-            "PYTHONPATH": str(_ROOT / "src")
-            + os.pathsep
-            + env.get("PYTHONPATH", ""),
+            "PYTHONPATH": str(_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", ""),
         }
     )
     process = subprocess.Popen(
@@ -121,7 +118,6 @@ def _prepare_board(api: httpx.Client) -> dict:
     )
     project_response.raise_for_status()
     project_id = project_response.json()["id"]
-    api.post(f"/projects/{project_id}/approve", json={}, headers=headers).raise_for_status()
 
     detail = api.get(f"/projects/{project_id}")
     detail.raise_for_status()
@@ -166,9 +162,7 @@ def test_drag_and_keyboard_card_movement(page: Page, live_server: str, api: http
     card = page.locator(f"#task-card-{task_id}")
     expect(card).to_be_visible()
     assert card.evaluate("el => getComputedStyle(el, '::before').backgroundColor") == "rgb(100, 116, 139)"
-    todo_zone = page.locator(
-        '.kanban-column-revamp[data-stage-name="To Do"] .kanban-drop-zone-revamp'
-    )
+    todo_zone = page.locator('.kanban-column-revamp[data-stage-name="To Do"] .kanban-drop-zone-revamp')
     card.drag_to(todo_zone)
     _complete_workflow_override(page, "Queue this card for browser movement coverage.")
     expect(todo_zone.locator(f"#task-card-{task_id}")).to_be_visible()
@@ -178,16 +172,12 @@ def test_drag_and_keyboard_card_movement(page: Page, live_server: str, api: http
     card.focus()
     card.press("ArrowRight")
     _complete_workflow_override(page, "Start this card for keyboard movement coverage.")
-    progress_zone = page.locator(
-        '.kanban-column-revamp[data-stage-name="In Progress"] .kanban-drop-zone-revamp'
-    )
+    progress_zone = page.locator('.kanban-column-revamp[data-stage-name="In Progress"] .kanban-drop-zone-revamp')
     expect(progress_zone.locator(f"#task-card-{task_id}")).to_be_visible()
     expect(card).to_be_focused()
 
 
-def test_completion_gates_and_reasoned_done_override(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_completion_gates_and_reasoned_done_override(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     task_id = board["task"]["id"]
     moved = api.patch(
@@ -207,9 +197,7 @@ def test_completion_gates_and_reasoned_done_override(
     panel = page.locator("#task-detail-panel")
     expect(panel.get_by_role("heading", name="Completion gates")).to_be_visible()
     expect(panel.locator(".completion-gate")).to_have_count(6)
-    done_zone = page.locator(
-        '.kanban-column-revamp[data-stage-key="done"] .kanban-drop-zone-revamp'
-    )
+    done_zone = page.locator('.kanban-column-revamp[data-stage-key="done"] .kanban-drop-zone-revamp')
     panel.locator("#task-panel-stage").select_option(str(board["stages"]["Done"]))
     dialog = page.get_by_role("dialog", name="Move to Done anyway?")
     expect(dialog).to_be_visible()
@@ -229,89 +217,106 @@ def test_completion_gates_and_reasoned_done_override(
 
 def test_layout_preferences_and_refresh_preserve_task_context(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
-    task_id = board['task']['id']
+    task_id = board["task"]["id"]
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
-    page.locator('#view-toggle').click()
-    expect(page.locator('html')).to_have_attribute('data-view', 'list')
-    assert page.locator('.kanban-container-revamp').evaluate("el => getComputedStyle(el).flexDirection") == 'column'
-    page.locator('.appearance-menu summary').click()
-    page.locator('#density-select').select_option('compact')
-    face = page.locator(f'#task-card-{task_id} .task-compact-face')
-    compact = face.evaluate('el => parseFloat(getComputedStyle(el).paddingTop)')
-    page.locator('#density-select').select_option('spacious')
-    assert face.evaluate('el => parseFloat(getComputedStyle(el).paddingTop)') > compact
-    card = page.locator(f'#task-card-{task_id}')
+    page.locator("#view-toggle").click()
+    expect(page.locator("html")).to_have_attribute("data-view", "list")
+    assert page.locator(".kanban-container-revamp").evaluate("el => getComputedStyle(el).flexDirection") == "column"
+    page.locator(".appearance-menu summary").click()
+    page.locator("#density-select").select_option("compact")
+    face = page.locator(f"#task-card-{task_id} .task-compact-face")
+    compact = face.evaluate("el => parseFloat(getComputedStyle(el).paddingTop)")
+    page.locator("#density-select").select_option("spacious")
+    assert face.evaluate("el => parseFloat(getComputedStyle(el).paddingTop)") > compact
+    card = page.locator(f"#task-card-{task_id}")
     card.focus()
-    card.press('Enter')
-    panel = page.locator('#task-detail-panel')
+    card.press("Enter")
+    panel = page.locator("#task-detail-panel")
     panel.locator('[data-tab="activity"]').click()
-    page.evaluate('() => refreshBoardFromServer()')
+    page.evaluate("() => refreshBoardFromServer()")
     expect(panel).to_be_visible()
-    expect(panel.locator('[data-tab="activity"]')).to_have_class('expansion-tab active')
-    expect(panel.locator('#task-panel-title')).to_have_text(board['task']['title'])
+    expect(panel.locator('[data-tab="activity"]')).to_have_class("expansion-tab active")
+    expect(panel.locator("#task-panel-title")).to_have_text(board["task"]["title"])
     page.reload()
     expect(panel).to_be_visible()
-    expect(page.locator('html')).to_have_attribute('data-view', 'list')
-    expect(page.locator('#density-select')).to_have_value('spacious')
+    expect(page.locator("html")).to_have_attribute("data-view", "list")
+    expect(page.locator("#density-select")).to_have_value("spacious")
 
 
 def test_renamed_stage_keyboard_move_uses_stable_status(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
-    progress_id = board['stages']['In Progress']
-    api.patch(f'/stages/{progress_id}', json={'name': 'Building'}, headers=board['headers']).raise_for_status()
+    progress_id = board["stages"]["In Progress"]
+    api.patch(f"/stages/{progress_id}", json={"name": "Building"}, headers=board["headers"]).raise_for_status()
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
     card = page.locator(f"#task-card-{board['task']['id']}")
     card.focus()
-    card.press('ArrowRight')
-    _complete_workflow_override(page, 'Queue the renamed-stage card for keyboard coverage.')
-    expect(card).to_have_attribute('data-current-stage', str(board['stages']['To Do']))
-    expect(card).not_to_have_attribute('data-moving', 'true')
-    card.press('ArrowRight')
-    _complete_workflow_override(page, 'Start the renamed-stage card for keyboard coverage.')
-    expect(page.locator(f'.kanban-column-revamp[data-stage-id="{progress_id}"]')).to_contain_text(board['task']['title'])
-    expect(card).to_have_attribute('data-status', 'in_progress')
+    card.press("ArrowRight")
+    _complete_workflow_override(page, "Queue the renamed-stage card for keyboard coverage.")
+    expect(card).to_have_attribute("data-current-stage", str(board["stages"]["To Do"]))
+    expect(card).not_to_have_attribute("data-moving", "true")
+    card.press("ArrowRight")
+    _complete_workflow_override(page, "Start the renamed-stage card for keyboard coverage.")
+    expect(page.locator(f'.kanban-column-revamp[data-stage-id="{progress_id}"]')).to_contain_text(
+        board["task"]["title"]
+    )
+    expect(card).to_have_attribute("data-status", "in_progress")
 
 
 def test_role_editor_updates_models_and_preserves_other_drafts(page: Page, live_server: str, api: httpx.Client):
-    board = _prepare_board(api)
-    roles = [dict(role=name, agent='first', display_name='First', command='first',
-                  model='large', models=['large'], mode='interactive', autonomy='auto', installed=True)
-             for name in ['worker', 'security']]
-    data = {'roles': roles, 'role_names': ['worker', 'security'], 'candidates': [
-        dict(agent='first', display_name='First', command='first', models=['large'], installed=True),
-        dict(agent='second', display_name='Second', command='second', models=['small'], installed=True),
-    ]}
+    _prepare_board(api)
+    roles = [
+        {
+            "role": name,
+            "agent": "first",
+            "display_name": "First",
+            "command": "first",
+            "model": "large",
+            "models": ["large"],
+            "mode": "interactive",
+            "autonomy": "auto",
+            "installed": True,
+        }
+        for name in ["worker", "security"]
+    ]
+    data = {
+        "roles": roles,
+        "role_names": ["worker", "security"],
+        "candidates": [
+            {"agent": "first", "display_name": "First", "command": "first", "models": ["large"], "installed": True},
+            {"agent": "second", "display_name": "Second", "command": "second", "models": ["small"], "installed": True},
+        ],
+    }
     saved = []
-    page.route('**/ui/api/roles', lambda route: route.fulfill(json=data))
+    page.route("**/ui/api/roles", lambda route: route.fulfill(json=data))
+
     def save(route):
         payload = route.request.post_data_json
         saved.append(payload)
-        next(role for role in roles if role['role'] == payload['role']).update(payload)
+        next(role for role in roles if role["role"] == payload["role"]).update(payload)
         route.fulfill(json=data)
-    page.route('**/ui/api/roles/assign', save)
+
+    page.route("**/ui/api/roles/assign", save)
     page.goto(f"{live_server}/ui/users")
-    page.get_by_role('button', name='Configure roles', exact=True).click()
-    expect(page.locator('#role-mode-worker')).to_have_value('interactive')
-    expect(page.locator('#role-autonomy-worker')).to_have_value('auto')
-    page.locator('#role-autonomy-security').select_option('supervised')
-    page.locator('#role-agent-worker').select_option('second')
-    expect(page.locator('#role-model-worker')).to_have_value('small')
-    row = page.locator('.role-settings-row').filter(has=page.locator('#role-agent-worker'))
-    row.get_by_role('button', name='Save role').click()
-    expect(row.get_by_role('status')).to_have_text('Saved')
-    assert saved[0]['model'] == 'small'
-    assert saved[0]['mode'] == 'interactive'
-    assert saved[0]['autonomy'] == 'auto'
-    expect(page.locator('#role-autonomy-security')).to_have_value('supervised')
-    page.set_viewport_size({'width': 390, 'height': 844})
-    editor = page.locator('#role-editor-container')
-    assert editor.evaluate('el => el.scrollWidth <= el.clientWidth')
-    expect(row.get_by_role('button', name='Save role')).to_be_in_viewport()
+    page.get_by_role("button", name="Configure roles", exact=True).click()
+    expect(page.locator("#role-mode-worker")).to_have_value("interactive")
+    expect(page.locator("#role-autonomy-worker")).to_have_value("auto")
+    page.locator("#role-autonomy-security").select_option("supervised")
+    page.locator("#role-agent-worker").select_option("second")
+    expect(page.locator("#role-model-worker")).to_have_value("small")
+    row = page.locator(".role-settings-row").filter(has=page.locator("#role-agent-worker"))
+    row.get_by_role("button", name="Save role").click()
+    expect(row.get_by_role("status")).to_have_text("Saved")
+    assert saved[0]["model"] == "small"
+    assert saved[0]["mode"] == "interactive"
+    assert saved[0]["autonomy"] == "auto"
+    expect(page.locator("#role-autonomy-security")).to_have_value("supervised")
+    page.set_viewport_size({"width": 390, "height": 844})
+    editor = page.locator("#role-editor-container")
+    assert editor.evaluate("el => el.scrollWidth <= el.clientWidth")
+    expect(row.get_by_role("button", name="Save role")).to_be_in_viewport()
 
 
-def test_edit_modal_focus_and_detailed_error_toast(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_edit_modal_focus_and_detailed_error_toast(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     task_id = board["task"]["id"]
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
@@ -322,17 +327,13 @@ def test_edit_modal_focus_and_detailed_error_toast(
     expect(dialog).to_be_visible()
     title = page.locator("#task-form-title")
     expect(title).to_be_focused()
-    expect(page.locator("#task-form-desc")).to_have_value(
-        "Canonical description from the API"
-    )
+    expect(page.locator("#task-form-desc")).to_have_value("Canonical description from the API")
     expect(page.locator("#task-form-status")).to_have_value("pending")
 
     title.fill("Edited in a real browser")
     dialog.get_by_role("button", name="Save").click()
     expect(page.locator("#toast")).to_contain_text("Task updated!")
-    expect(page.locator(f"#task-card-{task_id}")).to_contain_text(
-        "Edited in a real browser"
-    )
+    expect(page.locator(f"#task-card-{task_id}")).to_contain_text("Edited in a real browser")
 
     page.route(
         f"**/ui/tasks/{task_id}/edit",
@@ -344,17 +345,11 @@ def test_edit_modal_focus_and_detailed_error_toast(
     )
     page.locator(f"#task-card-{task_id}").locator('button[title="Edit"]').click()
     page.locator("#task-form-title").fill("Rejected title")
-    page.get_by_role("dialog", name=f"Edit Task #{task_id}").get_by_role(
-        "button", name="Save"
-    ).click()
-    expect(page.locator("#toast")).to_contain_text(
-        "Title violates the browser test policy"
-    )
+    page.get_by_role("dialog", name=f"Edit Task #{task_id}").get_by_role("button", name="Save").click()
+    expect(page.locator("#toast")).to_contain_text("Title violates the browser test policy")
 
 
-def test_nested_override_modal_suspends_and_restores_edit_dialog(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_nested_override_modal_suspends_and_restores_edit_dialog(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     task_id = board["task"]["id"]
     page.route(
@@ -385,18 +380,25 @@ def test_nested_override_modal_suspends_and_restores_edit_dialog(
     expect(title).to_have_value("Unsaved title survives the override")
 
 
-def test_nested_override_modal_restores_assignment_dialog(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_nested_override_modal_restores_assignment_dialog(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     task_id = board["task"]["id"]
     roles = {
-        "roles": [{
-            "role": "worker", "agent": "browser-cli", "display_name": "Browser CLI",
-            "command": "browser-cli", "model": None, "models": [], "mode": "headless",
-            "autonomy": "supervised", "installed": True,
-        }],
-        "role_names": ["worker"], "candidates": [],
+        "roles": [
+            {
+                "role": "worker",
+                "agent": "browser-cli",
+                "display_name": "Browser CLI",
+                "command": "browser-cli",
+                "model": None,
+                "models": [],
+                "mode": "headless",
+                "autonomy": "supervised",
+                "installed": True,
+            }
+        ],
+        "role_names": ["worker"],
+        "candidates": [],
     }
     page.route("**/ui/api/roles", lambda route: route.fulfill(json=roles))
     page.route(
@@ -421,9 +423,7 @@ def test_nested_override_modal_restores_assignment_dialog(
     expect(assign.get_by_role("button", name="Assign", exact=True)).to_be_enabled()
 
 
-def test_approval_queue_can_resolve_request(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_approval_queue_can_resolve_request(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     suffix = uuid.uuid4().hex[:8]
     agent_response = api.post(
@@ -452,9 +452,7 @@ def test_approval_queue_can_resolve_request(
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
     expect(page.locator("#header-bell-count")).to_have_text("1")
     page.locator("#header-bell-btn").click()
-    page.locator("#bell-dropdown-list .insight-item").filter(
-        has_text="Approve browser action"
-    ).click()
+    page.locator("#bell-dropdown-list .insight-item").filter(has_text="Approve browser action").click()
 
     dialog = page.get_by_role("dialog", name="Approve browser action")
     expect(dialog).to_be_visible()
@@ -469,7 +467,8 @@ def test_approval_queue_can_resolve_request(
     )
     resolved.raise_for_status()
     matching = [item for item in resolved.json() if item["id"] == approval_id]
-    assert matching and matching[0]["status"] == "approved"
+    assert matching
+    assert matching[0]["status"] == "approved"
 
 
 def test_workbench_approval_refresh_preserves_draft_and_remote_resolution(
@@ -486,9 +485,12 @@ def test_workbench_approval_refresh_preserves_draft_and_remote_resolution(
     approval = api.post(
         "/agents/approvals",
         json={
-            "project_id": board["project_id"], "task_id": board["task"]["id"],
-            "agent_id": agent.json()["id"], "approval_type": "other",
-            "title": "Preserve this note", "message": "Wait for a decision",
+            "project_id": board["project_id"],
+            "task_id": board["task"]["id"],
+            "agent_id": agent.json()["id"],
+            "approval_type": "other",
+            "title": "Preserve this note",
+            "message": "Wait for a decision",
         },
         headers={"X-Entity-ID": str(agent.json()["id"])},
     )
@@ -516,9 +518,7 @@ def test_workbench_approval_refresh_preserves_draft_and_remote_resolution(
     expect(page.locator(f"#wb-note-{approval_id}")).to_have_count(0)
 
 
-def test_plan_work_pending_guard_blocks_duplicate_submissions(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_plan_work_pending_guard_blocks_duplicate_submissions(page: Page, live_server: str, api: httpx.Client):
     """One Enter press produces one request; repeats while pending are ignored."""
     board = _prepare_board(api)
     page.add_init_script(
@@ -561,9 +561,7 @@ def test_plan_work_pending_guard_blocks_duplicate_submissions(
     expect(inp).to_have_value("Ship the login fix")
 
 
-def test_plan_work_failure_keeps_text_and_allows_retry(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_plan_work_failure_keeps_text_and_allows_retry(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     page.add_init_script(
         """
@@ -605,9 +603,7 @@ def test_plan_work_failure_keeps_text_and_allows_retry(
     assert page.evaluate("window.__planCalls") == 2
 
 
-def test_mobile_navigation_reachable_on_phone_width(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_mobile_navigation_reachable_on_phone_width(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     page.set_viewport_size({"width": 390, "height": 844})
     page.add_init_script("localStorage.setItem('sidebar', 'collapsed')")
@@ -620,9 +616,9 @@ def test_mobile_navigation_reachable_on_phone_width(
     expect(nav_projects).to_be_hidden()
     toggle.focus()
     page.keyboard.press("Shift+Tab")
-    assert not page.evaluate(
-        "document.querySelector('#app-sidebar').contains(document.activeElement)"
-    ), "Closed drawer must not receive keyboard focus"
+    assert not page.evaluate("document.querySelector('#app-sidebar').contains(document.activeElement)"), (
+        "Closed drawer must not receive keyboard focus"
+    )
 
     toggle.click()
     expect(nav_projects).to_be_visible()
@@ -653,9 +649,7 @@ def test_mobile_navigation_reachable_on_phone_width(
     assert page.url.endswith("/ui/projects")
 
 
-def test_card_overflow_menu_focus_visibility_and_start(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_card_overflow_menu_focus_visibility_and_start(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     task_id = board["task"]["id"]
     agent_response = api.post(
@@ -692,16 +686,12 @@ def test_card_overflow_menu_focus_visibility_and_start(
     expect(more).to_be_focused()
 
     # Exactly one active agent makes the one-click Start action available.
-    start_btn = card.get_by_role(
-        "button", name=f"Start for task {board['task']['title']}", exact=True
-    )
+    start_btn = card.get_by_role("button", name=f"Start for task {board['task']['title']}", exact=True)
     expect(start_btn).to_be_visible()
     start_btn.click()
     _complete_workflow_override(page, "Start this assigned card from its explicit action.")
     expect(page.locator("#toast")).to_contain_text("Task queued for")
-    todo_zone = page.locator(
-        '.kanban-column-revamp[data-stage-key="to_do"] .kanban-drop-zone-revamp'
-    )
+    todo_zone = page.locator('.kanban-column-revamp[data-stage-key="to_do"] .kanban-drop-zone-revamp')
     expect(todo_zone.locator(f"#task-card-{task_id}")).to_be_visible()
 
     # Deleting from the menu removes the card after confirmation.
@@ -717,9 +707,7 @@ def test_card_overflow_menu_focus_visibility_and_start(
     expect(page.locator(f"#task-card-{task_id}")).to_have_count(0)
 
 
-def test_new_task_modal_shows_destination_stage(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_new_task_modal_shows_destination_stage(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
 
@@ -743,27 +731,17 @@ def test_new_task_modal_shows_destination_stage(
     stage.select_option(str(board["stages"]["To Do"]))
     dialog.get_by_role("button", name="Create task").click()
     expect(page.locator("#task-form-error")).to_contain_text("Stage rejected this task")
-    expect(page.locator("#task-form-title")).to_have_value(
-        "Created from the New task dialog"
-    )
+    expect(page.locator("#task-form-title")).to_have_value("Created from the New task dialog")
     expect(dialog).to_be_visible()
     page.unroute("**/ui/tasks/create")
 
     dialog.get_by_role("button", name="Create task").click()
     expect(page.locator("#toast")).to_contain_text("Task created")
-    todo_zone = page.locator(
-        '.kanban-column-revamp[data-stage-key="to_do"] .kanban-drop-zone-revamp'
-    )
-    expect(
-        todo_zone.locator(".task-title-revamp").filter(
-            has_text="Created from the New task dialog"
-        )
-    ).to_be_visible()
+    todo_zone = page.locator('.kanban-column-revamp[data-stage-key="to_do"] .kanban-drop-zone-revamp')
+    expect(todo_zone.locator(".task-title-revamp").filter(has_text="Created from the New task dialog")).to_be_visible()
 
 
-def test_phase2_setup_checklist_and_navigation_e2e(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_phase2_setup_checklist_and_navigation_e2e(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     pid = board["project_id"]
     page.goto(f"{live_server}/ui/projects/{pid}/board")
@@ -787,9 +765,7 @@ def test_phase2_setup_checklist_and_navigation_e2e(
     # Empty assignment dialog provides 'Configure agents' action
     page.route(
         "**/ui/api/roles",
-        lambda route: route.fulfill(
-            json={"roles": [], "candidates": [], "role_names": []}
-        ),
+        lambda route: route.fulfill(json={"roles": [], "candidates": [], "role_names": []}),
     )
     page.evaluate(f"() => openAssignModal({board['task']['id']})")
     assign_dialog = page.get_by_role("dialog", name="Assign Role to Task")
@@ -833,11 +809,7 @@ def test_phase2_setup_checklist_and_navigation_e2e(
     expect(page.locator("#team-list .role-settings-row").first).to_be_visible()
 
 
-
-
-def test_project_card_and_folder_rows_navigate(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_project_card_and_folder_rows_navigate(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     project_id = board["project_id"]
 
@@ -883,9 +855,7 @@ def test_project_card_and_folder_rows_navigate(
         picker.locator("#folder-picker-list button").filter(has_text="child").click()
         expect(picker.locator("#folder-picker-current")).to_have_value("/virtual/child")
         picker.locator("#folder-picker-list button").filter(has_text="grandchild").click()
-        expect(picker.locator("#folder-picker-current")).to_have_value(
-            "/virtual/child/grandchild"
-        )
+        expect(picker.locator("#folder-picker-current")).to_have_value("/virtual/child/grandchild")
 
     page.goto(f"{live_server}/ui/projects")
     page.get_by_role("button", name="New Project").click()
@@ -896,9 +866,7 @@ def test_project_card_and_folder_rows_navigate(
     picker.locator("#folder-picker-list button").filter(has_text="child").click()
     expect(picker.locator("#folder-picker-current")).to_have_value("/virtual/child")
     picker.locator("#folder-picker-list button").filter(has_text="grandchild").click()
-    expect(picker.locator("#folder-picker-current")).to_have_value(
-        "/virtual/child/grandchild"
-    )
+    expect(picker.locator("#folder-picker-current")).to_have_value("/virtual/child/grandchild")
 
     assert_nested_navigation(
         f"{live_server}/ui/projects/{project_id}/board",
@@ -907,17 +875,17 @@ def test_project_card_and_folder_rows_navigate(
     )
 
 
-def test_phase2_folder_picker_ignores_stale_browse_response(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_phase2_folder_picker_ignores_stale_browse_response(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     home_data = api.get("/ui/api/folders").json()
     target_path = home_data["parent"]
-    assert target_path and target_path != home_data["path"]
+    assert target_path
+    assert target_path != home_data["path"]
 
     def check_picker(url: str, trigger: str, dialog_name: str, release_before_go: bool):
         page.goto(url)
-        page.evaluate("""homeData => {
+        page.evaluate(
+            """homeData => {
             const fetchOriginal = window.fetch.bind(window);
             window.fetch = (input, options) => {
                 const url = typeof input === 'string' ? input : input.url;
@@ -933,7 +901,9 @@ def test_phase2_folder_picker_ignores_stale_browse_response(
                 }
                 return fetchOriginal(input, options);
             };
-        }""", home_data)
+        }""",
+            home_data,
+        )
         page.locator(trigger).click()
         picker = page.get_by_role("dialog", name=dialog_name)
         expect(picker).to_be_visible()
@@ -966,9 +936,7 @@ def test_phase2_folder_picker_ignores_stale_browse_response(
     )
 
 
-def test_phase1_viewport_theme_walkthrough(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_phase1_viewport_theme_walkthrough(page: Page, live_server: str, api: httpx.Client):
     """Primary task actions and navigation remain reachable at supported widths."""
     board = _prepare_board(api)
     url = f"{live_server}/ui/projects/{board['project_id']}/board"
@@ -1015,9 +983,7 @@ def test_phase1_viewport_theme_walkthrough(
         expect(page.locator(f"#task-card-{board['task']['id']}")).to_be_visible()
 
 
-def test_white_night_choices_keep_sidebar_readable(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_white_night_choices_keep_sidebar_readable(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     url = f"{live_server}/ui/projects/{board['project_id']}/board"
     page.set_viewport_size({"width": 1280, "height": 800})
@@ -1049,8 +1015,7 @@ def test_white_night_choices_keep_sidebar_readable(
         nav_link = page.locator(".sidebar-nav .nav-link:not(.active)").first
         expect(nav_link).to_have_css("color", expected_color)
         background = sidebar.evaluate(
-            "element => getComputedStyle(element).backgroundColor"
-            ".match(/[\\d.]+/g).slice(0, 3).map(Number)"
+            "element => getComputedStyle(element).backgroundColor.match(/[\\d.]+/g).slice(0, 3).map(Number)"
         )
         ratio = nav_link.evaluate(
             r"""(link, background) => {
@@ -1073,9 +1038,7 @@ def test_white_night_choices_keep_sidebar_readable(
     expect(page.locator("html")).to_have_attribute("data-theme", "light")
 
 
-def test_phase1_controls_at_200_percent_phone_zoom_equivalent(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_phase1_controls_at_200_percent_phone_zoom_equivalent(page: Page, live_server: str, api: httpx.Client):
     """Emulate 200% zoom with half the CSS viewport and twice the pixel density."""
     board = _prepare_board(api)
     page.set_viewport_size({"width": 390, "height": 900})
@@ -1086,12 +1049,12 @@ def test_phase1_controls_at_200_percent_phone_zoom_equivalent(
     )
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
     assert page.evaluate("innerWidth === 195 && devicePixelRatio === 2")
-    assert page.evaluate(
-        "document.documentElement.scrollWidth <= document.documentElement.clientWidth"
-    )
+    assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth")
     for selector in (
-        "#mobile-nav-toggle", ".appearance-menu summary",
-        "#new-task-btn", "#plan-work-btn",
+        "#mobile-nav-toggle",
+        ".appearance-menu summary",
+        "#new-task-btn",
+        "#plan-work-btn",
     ):
         box = page.locator(selector).bounding_box()
         assert box is not None
@@ -1114,9 +1077,7 @@ def test_phase1_controls_at_200_percent_phone_zoom_equivalent(
         assert box["x"] >= 0 and box["x"] + box["width"] <= 196, selector
 
 
-def test_mobile_drawer_closes_when_resized_to_desktop(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_mobile_drawer_closes_when_resized_to_desktop(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     page.set_viewport_size({"width": 390, "height": 844})
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
@@ -1130,20 +1091,17 @@ def test_mobile_drawer_closes_when_resized_to_desktop(
     expect(page.get_by_role("dialog", name="New task")).to_be_visible()
 
 
-def test_initial_socket_connection_keeps_rendered_card(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_initial_socket_connection_keeps_rendered_card(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
     card = page.locator(f"#task-card-{board['task']['id']}")
     original = card.element_handle()
     expect(page.locator("#board-connection-status")).to_have_text("Live")
-    assert original is not None and original.evaluate("element => element.isConnected")
+    assert original is not None
+    assert original.evaluate("element => element.isConnected")
 
 
-def test_live_activity_event_updates_task_card(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_live_activity_event_updates_task_card(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
     agent_response = api.post(
@@ -1186,12 +1144,13 @@ def test_live_activity_event_updates_task_card(
     expect(summary.locator(".task-live-message")).to_have_text("Running targeted board tests")
 
 
-def test_board_refreshes_after_websocket_reconnect(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_board_refreshes_after_websocket_reconnect(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     sockets = []
-    page.route_web_socket("**/ws/projects/**", lambda socket: sockets.append(socket))
+    page.route_web_socket(
+        "**/ws/projects/**",
+        lambda socket: sockets.append(socket),  # noqa: PLW0108  (Playwright needs a plain function)
+    )
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
     deadline = time.monotonic() + 5
     while not sockets and time.monotonic() < deadline:
@@ -1201,7 +1160,11 @@ def test_board_refreshes_after_websocket_reconnect(
     sockets[0].close()
     api.patch(
         f"/ui/tasks/{board['task']['id']}/move",
-        json={"stage_id": board["stages"]["To Do"], "status": "pending", "override_reason": "Exercise WebSocket reconnection after a manual move."},
+        json={
+            "stage_id": board["stages"]["To Do"],
+            "status": "pending",
+            "override_reason": "Exercise WebSocket reconnection after a manual move.",
+        },
         headers=board["headers"],
     ).raise_for_status()
     expect(page.locator(f"#task-card-{board['task']['id']}")).to_have_attribute(
@@ -1211,31 +1174,23 @@ def test_board_refreshes_after_websocket_reconnect(
     expect(page.locator("#board-connection-status")).to_have_text("Live", timeout=7000)
 
 
-def test_task_actions_are_usable_on_touch(
-    browser: Browser, live_server: str, api: httpx.Client
-):
+def test_task_actions_are_usable_on_touch(browser: Browser, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
-    context = browser.new_context(
-        viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True
-    )
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     try:
         page = context.new_page()
         page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
         card = page.locator(f"#task-card-{board['task']['id']}")
         card.scroll_into_view_if_needed()
         assert page.evaluate("matchMedia('(hover: none)').matches")
-        assert card.locator(".task-actions-revamp").evaluate(
-            "el => getComputedStyle(el).opacity"
-        ) == "1"
+        assert card.locator(".task-actions-revamp").evaluate("el => getComputedStyle(el).opacity") == "1"
         card.locator(".task-menu-btn").tap()
         expect(card.locator(".task-menu-item")).to_be_visible()
     finally:
         context.close()
 
 
-def test_phase3_task_panel_deep_link_focus_and_stage_control(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_phase3_task_panel_deep_link_focus_and_stage_control(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     task_id = board["task"]["id"]
     url = f"{live_server}/ui/projects/{board['project_id']}/board"
@@ -1246,28 +1201,16 @@ def test_phase3_task_panel_deep_link_focus_and_stage_control(
     card.press("Enter")
     panel = page.locator("#task-detail-panel")
     expect(panel).to_be_visible()
-    expect(panel.locator("#task-panel-title")).to_have_text(
-        card.locator(".task-title-revamp").inner_text()
-    )
-    expect(panel.get_by_role("tab", name="Overview")).to_have_attribute(
-        "aria-selected", "true"
-    )
-    expect(panel.locator(".task-overview-description")).to_contain_text(
-        "Canonical description from the API"
-    )
+    expect(panel.locator("#task-panel-title")).to_have_text(card.locator(".task-title-revamp").inner_text())
+    expect(panel.get_by_role("tab", name="Overview")).to_have_attribute("aria-selected", "true")
+    expect(panel.locator(".task-overview-description")).to_contain_text("Canonical description from the API")
     assert page.url.endswith(f"?task={task_id}")
     panel.get_by_role("tab", name="Logs").click()
-    expect(panel.get_by_role("tab", name="Logs")).to_have_attribute(
-        "aria-selected", "true"
-    )
+    expect(panel.get_by_role("tab", name="Logs")).to_have_attribute("aria-selected", "true")
     panel.get_by_role("tab", name="Overview").click()
-    panel.get_by_role("combobox", name="Task stage").select_option(
-        str(board["stages"]["To Do"])
-    )
+    panel.get_by_role("combobox", name="Task stage").select_option(str(board["stages"]["To Do"]))
     _complete_workflow_override(page, "Queue this card from the task detail panel.")
-    expect(page.locator(
-        f'.kanban-column-revamp[data-stage-name="To Do"] #task-card-{task_id}'
-    )).to_be_visible()
+    expect(page.locator(f'.kanban-column-revamp[data-stage-name="To Do"] #task-card-{task_id}')).to_be_visible()
     expect(panel).to_be_visible()
     page.go_back()
     expect(panel).to_be_hidden()
@@ -1280,9 +1223,7 @@ def test_phase3_task_panel_deep_link_focus_and_stage_control(
     assert "?task=" not in page.url
 
 
-def test_phase3_edit_draft_survives_refresh_and_conflict(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_phase3_edit_draft_survives_refresh_and_conflict(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     task_id = board["task"]["id"]
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
@@ -1307,26 +1248,18 @@ def test_phase3_edit_draft_survives_refresh_and_conflict(
     changed.raise_for_status()
     page.evaluate("refreshBoardFromServer()")
     expect(title).to_have_value("My unsaved draft")
-    expect(dialog.locator("#task-form-error")).to_contain_text(
-        "changed while you were editing"
-    )
+    expect(dialog.locator("#task-form-error")).to_contain_text("changed while you were editing")
     dialog.get_by_role("button", name="Save changes").click()
-    expect(dialog.locator("#task-form-error")).to_contain_text(
-        "changed while you were editing"
-    )
+    expect(dialog.locator("#task-form-error")).to_contain_text("changed while you were editing")
     expect(title).to_have_value("My unsaved draft")
     expect(panel).to_be_visible()
 
 
-def test_phase3_named_priority_preserves_existing_numeric_value(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_phase3_named_priority_preserves_existing_numeric_value(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     task_id = board["task"]["id"]
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
-    page.locator(f"#task-card-{task_id}").get_by_role(
-        "button", name=f"Edit task {task_id}", exact=True
-    ).click()
+    page.locator(f"#task-card-{task_id}").get_by_role("button", name=f"Edit task {task_id}", exact=True).click()
     dialog = page.get_by_role("dialog", name=f"Edit Task #{task_id}")
     priority = dialog.locator("#task-form-priority")
     expect(priority).to_have_value("4")
@@ -1336,22 +1269,24 @@ def test_phase3_named_priority_preserves_existing_numeric_value(
     expect(dialog).to_be_hidden()
     assert api.get(f"/tasks/{task_id}").json()["priority"] == 4
 
-    page.locator(f"#task-card-{task_id}").get_by_role(
-        "button", name=f"Edit task {task_id}", exact=True
-    ).click()
+    page.locator(f"#task-card-{task_id}").get_by_role("button", name=f"Edit task {task_id}", exact=True).click()
     priority.select_option("8")
     dialog.get_by_role("button", name="Save changes").click()
     expect(dialog).to_be_hidden()
     assert api.get(f"/tasks/{task_id}").json()["priority"] == 8
 
 
-
 def test_phase4_board_search_filters_and_refresh(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     created = api.post(
         "/ui/tasks/create",
-        json={"project_id": board["project_id"], "stage_id": board["stages"]["Backlog"],
-              "title": "Urgent second task", "priority": 9, "status": "pending"},
+        json={
+            "project_id": board["project_id"],
+            "stage_id": board["stages"]["Backlog"],
+            "title": "Urgent second task",
+            "priority": 9,
+            "status": "pending",
+        },
         headers=board["headers"],
     )
     created.raise_for_status()
@@ -1376,14 +1311,13 @@ def test_phase4_board_search_filters_and_refresh(page: Page, live_server: str, a
     expect(page.locator("#board-filter-empty")).to_be_hidden()
 
 
-def test_phase5_plan_preview_cancel_and_selected_commit_once(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_phase5_plan_preview_cancel_and_selected_commit_once(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
     page.locator("#plan-work-btn").click()
     input_box = page.locator("#chat-task-input")
-    input_box.fill("Build a small onboarding flow")
+    request = "Design the onboarding flow\nBuild the screens\nAdd tests\nWrite the docs"
+    input_box.fill(request)
     input_box.press("Enter")
     preview = page.locator("#plan-preview-modal")
     expect(preview).to_be_visible()
@@ -1392,7 +1326,7 @@ def test_phase5_plan_preview_cancel_and_selected_commit_once(
     preview.get_by_role("button", name="Cancel").click()
     expect(preview).to_be_hidden()
     expect(page.locator(".kanban-task-revamp")).to_have_count(1)
-    expect(input_box).to_have_value("Build a small onboarding flow")
+    expect(input_box).to_have_value(request)
 
     input_box.press("Enter")
     expect(preview).to_be_visible()
@@ -1410,9 +1344,7 @@ def test_phase5_plan_preview_cancel_and_selected_commit_once(
     expect(input_box).to_have_value("")
 
 
-def test_terminal_focus_keeps_raw_output_and_task_link(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_terminal_focus_keeps_raw_output_and_task_link(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     agent_response = api.post(
         "/entities/register/agent",
@@ -1515,15 +1447,9 @@ def test_terminal_focus_keeps_raw_output_and_task_link(
     expect(preview).to_contain_text("Live agent update")
 
 
-
-def test_activity_handoff_refresh_ignores_previous_session_response(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_activity_handoff_refresh_ignores_previous_session_response(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
-    sessions = [
-        {"id": session_id, "agent_id": session_id, "status": "active"}
-        for session_id in (901, 902)
-    ]
+    sessions = [{"id": session_id, "agent_id": session_id, "status": "active"} for session_id in (901, 902)]
     page.route("**/agents/sessions?**", lambda route: route.fulfill(json=sessions))
     for session in sessions:
         page.route(
@@ -1531,7 +1457,10 @@ def test_activity_handoff_refresh_ignores_previous_session_response(
             lambda route, request, item=session: route.fulfill(json={"session": item, "activities": []}),
         )
     delayed = []
-    page.route("**/agents/sessions/901/handoff", lambda route: delayed.append(route))
+    page.route(
+        "**/agents/sessions/901/handoff",
+        lambda route: delayed.append(route),  # noqa: PLW0108  (Playwright needs a plain function)
+    )
     handoff = {"exists": False, "durable": {"summary": "Second session handoff"}}
     page.route("**/agents/sessions/902/handoff", lambda route: route.fulfill(json=handoff))
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/workbench")
@@ -1571,8 +1500,9 @@ def test_reviews_tab_displays_task_git_diff_by_file(page: Page, live_server: str
         lambda route: route.fulfill(
             status=200,
             content_type="application/json",
-            body=json.dumps({"source": "worktree", "base_ref": "main", "branch": "kanban/task",
-                             "diff": patch, "truncated": False}),
+            body=json.dumps(
+                {"source": "worktree", "base_ref": "main", "branch": "kanban/task", "diff": patch, "truncated": False}
+            ),
         ),
     )
     page.goto(f"{live_server}/ui/projects/{project_id}/board")
@@ -1589,10 +1519,7 @@ def test_reviews_tab_displays_task_git_diff_by_file(page: Page, live_server: str
     expect(panel.locator(".task-diff-file").nth(1)).to_contain_text("<img src=x onerror=alert(1)>")
 
 
-
-def test_reviews_tab_can_approve_and_reject_saved_patches(
-    page: Page, live_server: str, api: httpx.Client
-):
+def test_reviews_tab_can_approve_and_reject_saved_patches(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     task_id = board["task"]["id"]
     project_id = board["project_id"]
@@ -1643,16 +1570,23 @@ def test_reviews_tab_can_approve_and_reject_saved_patches(
     assert statuses[reject_id] == "rejected"
 
 
-
 def test_launch_queue_controls_cancel_and_retry(page: Page, live_server: str, api: httpx.Client):
     board = _prepare_board(api)
     state = {
-        "id": 901, "event_id": 801, "actor_id": board["owner_id"],
-        "task_id": board["task"]["id"], "agent_id": 77, "role": "worker",
-        "source_session_id": None, "stage_id": board["stages"]["Backlog"],
-        "status": "blocked", "attempts": 3, "retry_at": None,
+        "id": 901,
+        "event_id": 801,
+        "actor_id": board["owner_id"],
+        "task_id": board["task"]["id"],
+        "agent_id": 77,
+        "role": "worker",
+        "source_session_id": None,
+        "stage_id": board["stages"]["Backlog"],
+        "status": "blocked",
+        "attempts": 3,
+        "retry_at": None,
         "last_error": "<img src=x onerror=alert(1)> unavailable",
-        "session_id": None, "created_at": "2026-09-19T00:00:00",
+        "session_id": None,
+        "created_at": "2026-09-19T00:00:00",
         "archived_at": None,
     }
     actions = []
@@ -1689,3 +1623,37 @@ def test_launch_queue_controls_cancel_and_retry(page: Page, live_server: str, ap
     row.get_by_role("button", name="Retry").click()
     expect(row).to_contain_text("queued")
     assert actions == ["cancel", "retry"]
+
+
+def test_reviews_tab_can_send_a_task_back_and_accept_it(page: Page, live_server: str, api: httpx.Client):
+    board = _prepare_board(api)
+    project_id = board["project_id"]
+    created = api.post(
+        "/tasks",
+        json={"title": "Finished work", "project_id": project_id, "stage_id": board["stages"]["Review"]},
+        headers=board["headers"],
+    )
+    created.raise_for_status()
+    task_id = created.json()["id"]
+
+    def stage_of_task() -> int:
+        return api.get(f"/tasks/{task_id}").json()["stage_id"]
+
+    page.goto(f"{live_server}/ui/projects/{project_id}/board?task={task_id}")
+    panel = page.locator("#task-detail-panel")
+    panel.get_by_role("tab", name="Reviews").click()
+    decision = panel.locator(f"#task-decision-{task_id}")
+    decision.get_by_role("button", name="Send back").click()
+    assert stage_of_task() == board["stages"]["Review"], "sending back without notes must do nothing"
+
+    decision.locator(".task-decision-note").fill("Cover the empty state")
+    decision.get_by_role("button", name="Send back").click()
+    expect(page.locator(".toast").filter(has_text="Sent back")).to_be_visible()
+    assert stage_of_task() == board["stages"]["In Progress"]
+
+    page.goto(f"{live_server}/ui/projects/{project_id}/board?task={task_id}")
+    panel = page.locator("#task-detail-panel")
+    panel.get_by_role("tab", name="Reviews").click()
+    panel.locator(f"#task-decision-{task_id}").get_by_role("button", name="Accept and merge").click()
+    expect(page.locator(".toast").filter(has_text="Task accepted")).to_be_visible()
+    assert stage_of_task() == board["stages"]["Done"]
