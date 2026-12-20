@@ -31,7 +31,7 @@ strategy, and escalation decisions.
 │       Worker          UI          Test/Review       Git/PR       │
 │       agent         agent            agents         agent        │
 │          │            │               │              │          │
-│          └──── per-task git worktrees + STATUS.md handoff ──────┘
+│          └── per-task git worktrees + submitted handoffs ───────┘
 └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -51,7 +51,10 @@ Orchestrator agent plans work
   └─► records decisions
         │
         ▼
-TASK_ASSIGNED event
+TASK_ASSIGNED event, committed to the SQLite outbox
+        │
+        ▼
+Scheduler records a durable launch request and admits it when capacity allows
         │
         ▼
 Assignment launcher starts task session
@@ -68,11 +71,19 @@ Session streamer watches terminal + verified STATUS.md / submitted handoffs
   ├─► updates AgentHeartbeat / AgentCheckpoint
   ├─► captures approval prompts into AgentApproval
   └─► after durable handoff submission:
-        ├─ worker complete: move In Progress/To Do -> Review
-        ├─ assign Review-stage roles (test, diff_review) when configured
-        ├─ review complete: move Review -> Done
-        └─ assign Done-stage roles (git_pr) when configured
+        ├─ worker complete: move To Do/In Progress -> Review
+        ├─ start the Review-stage roles in turn: test, diff_review, git_pr
+        ├─ git_pr hands off a pull request; the server verifies it on GitHub
+        │    (head is the reviewed revision, right repository and branch)
+        └─ Review -> Done only when every required completion gate passes
 ```
+
+Completion gates, evaluated in `runtime/review_gate.py`: implementation
+handoff, test result, diff review, human decision, pull request supplied, and
+pull request merged. A pull request that is still open completes the Git/PR
+session and leaves the card in Review. `runtime/pull_request_watch.py` then
+asks GitHub once a minute, records the merge or rejection, and moves the card
+to Done when the remaining gates pass.
 
 ## State Model
 
@@ -81,6 +92,7 @@ Project
   ├─ Stage: Backlog, To Do, In Progress, Review, Done
   ├─ Task: status, stage, assignees, optimistic version
   ├─ StagePolicy: expected roles, outputs, review mode
+  ├─ DiffReview: recorded review verdict for a task's changes
   └─ ProjectWorkspace: local repo/workspace roots
 
 Agent session
@@ -90,7 +102,14 @@ Agent session
   ├─ AgentCheckpoint: restart context and terminal tail
   ├─ AgentApproval: durable approval prompt queue
   ├─ AgentSession handoff fields: durable, run-scoped completion record
+  ├─ TaskLease: one active claim per task, guarding duplicate launches
+  ├─ UsageRecord / QuotaSnapshot: per-agent tokens, cost and quota headroom
   └─ STATUS.md: optional worktree-local handoff input and readable notes
+
+Delivery
+  ├─ OutboxEvent / OutboxDelivery: committed events awaiting dispatch
+  ├─ LaunchRequest: durable intent to start a session
+  └─ PendingEvent: events held for agents that are not connected
 ```
 
 ## Boundaries
@@ -144,9 +163,12 @@ not supported by the current SQLite/local-process architecture.
 
 ## Consistency and Event Semantics
 
-SQLite is the durable source of truth. In-process events are notifications of
-committed state, not an independent source of truth. Event handlers must be
-idempotent because delivery can be repeated during retries or recovery.
+SQLite is the durable source of truth. Events are written to a SQLite outbox
+(`events.py`) by REST and MCP producers alike and dispatched by the one HTTP
+server; they are notifications of committed state, not an independent source
+of truth. Event handlers must be idempotent because delivery can be repeated
+during retries or recovery. Launches follow the same pattern: the scheduler
+records a `LaunchRequest` before anything starts, so MCP only writes intent.
 
 - State changes and their audit records should commit in one transaction.
 - Events should be published only after the corresponding commit succeeds.
@@ -157,9 +179,10 @@ idempotent because delivery can be repeated during retries or recovery.
 - Terminal activity is append-only and may be sampled; task, session, lease,
   checkpoint, and handoff state determine lifecycle decisions.
 
-The current runtime is designed for one server process. Supporting multiple
-processes or hosts would require a durable event/outbox mechanism, distributed
-locking, and a process runner that is not held only in local memory.
+The current runtime is designed for one server process. The outbox makes
+events durable, but supporting multiple processes or hosts would still require
+distributed locking and a process runner that is not held only in local
+memory.
 
 ## Failure and Recovery
 
@@ -198,20 +221,25 @@ its current stage and is surfaced for human/orchestrator review.
 
 ## Architectural Evolution
 
-The next structural step is a single `agent_kanban_pm` package with shared
-service modules for tasks, projects, sessions, approvals, and transitions.
-REST and MCP adapters should call these services rather than maintaining
-parallel business rules. Database schema evolution should use Alembic, while
-subprocess execution should use async subprocesses or worker threads outside
-database transactions.
+The code is a single `agent_kanban_pm` package, and schema changes go through
+Alembic migrations in `db_migrations/`. Shared service modules in `services/`
+hold task, project, review, coordination and prompt-delivery rules. The
+remaining step is to finish moving business rules out of individual REST and
+MCP handlers into those services, and to keep subprocess execution in async
+subprocesses or worker threads outside database transactions.
 
 ## Package Layout
 
 ```text
-src/agent_kanban_pm/cli/     CLI entrypoint and local commands
-src/agent_kanban_pm/runtime/ launcher, streamer, supervisor, adapters, handoff helpers
-src/agent_kanban_pm/data/    packaged templates, static files, adapters, MCP configs
-src/agent_kanban_pm/routers/ REST/UI/WebSocket route modules
-src/agent_kanban_pm/models.py / schemas.py database and API contracts
-src/agent_kanban_pm/mcp/server.py MCP tool surface for local agents
+src/agent_kanban_pm/app.py           FastAPI app, middleware, background loops
+src/agent_kanban_pm/cli/             `kanban` entrypoint, local commands, planning chat
+src/agent_kanban_pm/routers/         REST, UI, agent-activity and WebSocket routes
+src/agent_kanban_pm/services/        shared task, project, review and prompt-delivery rules
+src/agent_kanban_pm/runtime/         scheduler, launcher, streamer, supervisor, review gates,
+                                     pull-request evidence and watch, adapters, usage collectors
+src/agent_kanban_pm/mcp/             MCP server, tool schemas and per-area handlers
+src/agent_kanban_pm/events.py        durable SQLite outbox and event dispatch
+src/agent_kanban_pm/models.py / schemas.py   database and API contracts
+src/agent_kanban_pm/db.py / db_migrations/   engine setup and Alembic migrations
+src/agent_kanban_pm/data/            packaged templates, static files, agent adapters, MCP configs
 ```
