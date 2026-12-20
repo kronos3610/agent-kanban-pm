@@ -28,6 +28,7 @@ wheels/
 *.db
 *.db-shm
 *.db-wal
+*.db.init.lock
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

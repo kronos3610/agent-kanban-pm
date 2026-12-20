@@ -139,9 +139,12 @@ async def completion_blocker(  # noqa: PLR0911
     required = set(json.loads(source_policy.required_outputs_json or "[]")) if source_policy else set()
     provided = set()
     review_context = None
+    awaiting_merge = False
     for row in relevant:
         claimed = set(json.loads(row.handoff_outputs_json or "[]"))
         role = row.assigned_role or "worker"
+        if role == "git_pr" and pull_request_state(row) == "open":
+            awaiting_merge = True
         if "code_changes" in claimed and role not in {"test", "diff_review", "git_pr"} and row.work_revision:
             provided.add("code_changes")
         if "status_summary" in claimed and row.handoff_summary:
@@ -194,6 +197,8 @@ async def completion_blocker(  # noqa: PLR0911
             except (OSError, ValueError):
                 pass
     if not required <= provided:
+        if required - provided == {"final_summary"} and awaiting_merge:
+            return "Waiting for the pull request to be merged on GitHub"
         return "Missing required outputs: " + ", ".join(sorted(required - provided))
     return None
 
@@ -204,6 +209,14 @@ def _json_list(value):
     except (TypeError, ValueError):
         return []
     return parsed if isinstance(parsed, list) else []
+
+
+def pull_request_state(session) -> str | None:
+    """State of the pull request a git_pr session handed off: open, merged or rejected."""
+    for artifact in _json_list(session.handoff_artifacts_json):
+        if isinstance(artifact, dict) and artifact.get("kind") == "pull_request":
+            return artifact.get("state")
+    return None
 
 
 async def completion_gate_status(db, task):
@@ -395,7 +408,14 @@ async def completion_gate_status(db, task):
             (
                 "GitHub verified the merged PR at the reviewed revision."
                 if git_complete
-                else "Waiting for GitHub to confirm a merged PR at the reviewed revision."
+                else {
+                    "open": "The pull request is open. Merge it on GitHub and this gate completes within a minute.",
+                    "rejected": (submitted_artifact or {}).get("detail")
+                    or "The pull request can no longer complete this task.",
+                }.get(
+                    (submitted_artifact or {}).get("state"),
+                    "Waiting for GitHub to confirm a merged PR at the reviewed revision.",
+                )
             ),
             required="git_pr" in required_roles,
             url=(verified_artifact or submitted_artifact or {}).get("url"),

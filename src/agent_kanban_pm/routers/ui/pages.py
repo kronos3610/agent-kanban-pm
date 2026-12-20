@@ -24,6 +24,7 @@ from agent_kanban_pm.models import (
     Task,
     TaskStatus,
 )
+from agent_kanban_pm.runtime.review_gate import pull_request_state
 from agent_kanban_pm.runtime.stage_identity import STAGE_STATUSES
 
 from . import roles
@@ -465,8 +466,15 @@ async def project_kanban_board(
                 session_status = current_git_session.status.value
                 label = "Git/PR blocked" if session_status == "blocked" else "Git/PR active"
                 state = {"state": session_status, "label": label}
-            elif current_git_session and current_git_session.status == AgentSessionStatus.DONE:
-                state = {"state": "completed", "label": "Git/PR complete"}
+            elif (
+                current_git_session
+                and current_git_session.status == AgentSessionStatus.DONE
+                and pull_request_state(current_git_session) != "rejected"
+            ):
+                if pull_request_state(current_git_session) == "open":
+                    state = {"state": "completed", "label": "PR awaiting merge"}
+                else:
+                    state = {"state": "completed", "label": "Git/PR complete"}
             elif latest_request and latest_request["status"] in {
                 "queued",
                 "blocked",

@@ -422,6 +422,10 @@ async def lifespan(app: FastAPI):
     # Mark orphaned sessions as ERROR when runner is gone
     session_sweeper_task = asyncio.create_task(_orphaned_session_sweeper())
     outbox_sweeper_task = asyncio.create_task(_outbox_sweeper())
+    # Complete Review cards whose open pull request has since been merged
+    from agent_kanban_pm.runtime.pull_request_watch import pull_request_watch_loop
+
+    pull_request_watch_task = asyncio.create_task(pull_request_watch_loop())
     yield
     # Shutdown
     for t in (
@@ -431,6 +435,7 @@ async def lifespan(app: FastAPI):
         event_sweeper_task,
         session_sweeper_task,
         outbox_sweeper_task,
+        pull_request_watch_task,
     ):
         t.cancel()
         with suppress(asyncio.CancelledError):

@@ -99,3 +99,28 @@ async def test_authentication_refreshes_role_and_active_state_on_every_call():
 
     with pytest.raises(RuntimeError, match="not found"):
         await server._authenticate()
+
+
+async def test_creation_follows_to_do_identity_after_reorder():
+    await init_db()
+    async with async_session_maker() as db:
+        actor = Entity(name="MCP creator", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
+        project = Project(name="Reordered project")
+        db.add_all([actor, project])
+        await db.flush()
+        todo = Stage(project_id=project.id, name="Ready", workflow_key="to_do", order=3)
+        db.add_all(
+            [
+                todo,
+                Stage(project_id=project.id, name="Backlog", order=1),
+                Stage(project_id=project.id, name="Done", order=2),
+            ]
+        )
+        await db.commit()
+    server = KanbanMCPServer.__new__(KanbanMCPServer)
+    server.caller_entity = actor
+    result = await server._handle_create_task({"project_id": project.id, "title": "Reordered"})
+    async with async_session_maker() as db:
+        task = await db.get(Task, result["task_id"])
+        assert task.stage_id == todo.id
+        assert task.status == TaskStatus.PENDING

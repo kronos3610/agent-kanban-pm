@@ -274,7 +274,7 @@
           <div class="kanban-task-revamp" draggable="true" tabindex="0" role="group"
             aria-label="Task {{ task.title }} in {{ stage.name }}. Use left and right arrow keys to move."
             aria-keyshortcuts="ArrowLeft ArrowRight" onkeydown="handleTaskKeydown(event, this)"
-            data-task-id="{{ task.id }}" data-current-stage="{{ stage.id }}" data-status="{{ task.status.value }}"
+            data-task-id="{{ task.id }}" data-version="{{ task.version }}" data-current-stage="{{ stage.id }}" data-status="{{ task.status.value }}"
             data-priority="P{{ task.priority }}" data-priority-value="{{ task.priority }}"
             data-execution="{{ latest_session_by_task.get(task.id, '') }}" data-needs-me="{{ 'true' if task.id in pending_approval_task_ids else 'false' }}"
             data-start-state="{{ start_state.state if start_state else '' }}"
@@ -432,10 +432,10 @@
                 {% if stage.key in ['review', 'in_progress'] %}
                 <div class="task-decision" id="task-decision-{{ task.id }}">
                   <h4 class="task-review-heading">Your decision</h4>
-                  <p class="task-review-guidance"><strong>Accept</strong> commits any uncommitted agent changes, merges the task branch into the branch checked out in your project folder, marks the task Done and removes the worktree. <strong>Send back</strong> returns the task to the agent with your notes.</p>
+                  <p class="task-review-guidance"><strong>Accept</strong> commits any uncommitted agent changes, merges the task branch into the branch checked out in your project folder, marks the task Done and removes the worktree when safe. <strong>Send back</strong> returns the task to the agent with your notes.</p>
                   <textarea class="task-review-note task-decision-note" aria-label="Notes for task {{ task.title }}" placeholder="Notes (required to send back)"></textarea>
                   <div class="task-review-actions">
-                    <button type="button" class="btn btn-sm btn-primary" onclick="acceptTask({{ task.id }}, this)">Accept and merge</button>
+                    <button type="button" class="btn btn-sm btn-primary" data-accept-task disabled onclick="acceptTask({{ task.id }}, this)">Accept and merge</button>
                     <button type="button" class="btn btn-sm task-review-reject" onclick="sendTaskBack({{ task.id }}, this)">Send back</button>
                   </div>
                 </div>
@@ -621,7 +621,7 @@
             <label for="task-form-stage">Stage</label>
             <select id="task-form-stage" class="form-input">
               {% for stage in project.stages %}
-              <option value="{{ stage.id }}">{{ stage.name }}</option>
+              <option value="{{ stage.id }}" data-key="{{ stage.key }}">{{ stage.name }}</option>
               {% endfor %}
             </select>
             <small id="task-form-stage-hint" class="text-secondary" style="display:none;">

@@ -130,6 +130,11 @@
         else if (PLAN_STAGE_ID) stageSelect.value = String(PLAN_STAGE_ID);
         else stageSelect.selectedIndex = 0;
         stageSelect.disabled = false;
+        for (var option of stageSelect.options) option.disabled = option.dataset.key === 'done';
+        if (stageSelect.selectedOptions[0]?.disabled) {
+            stageSelect.value = Array.from(stageSelect.options).find(function(o) { return !o.disabled; })?.value || '';
+        }
+        document.getElementById('task-form-status').closest('.form-group').hidden = true;
         document.getElementById('task-form-stage-hint').style.display = 'none';
         document.getElementById('task-form-title').value = '';
         document.getElementById('task-form-desc').value = '';
@@ -155,6 +160,8 @@
         if (taskEl.dataset.currentStage) stageSelect.value = taskEl.dataset.currentStage;
         // The edit endpoint does not move cards; the board does.
         stageSelect.disabled = true;
+        for (var option of stageSelect.options) option.disabled = false;
+        document.getElementById('task-form-status').closest('.form-group').hidden = false;
         document.getElementById('task-form-stage-hint').style.display = '';
         var title = taskEl.querySelector('.task-title-revamp');
         var initialTitle = title ? title.textContent.trim() : '';
@@ -291,6 +298,7 @@
         setTaskFormError('');
         var request;
         if (mode === 'create') {
+            delete data.status; // Creation derives status from the destination stage.
             data.project_id = PROJECT_ID;
             data.stage_id = parseInt(document.getElementById('task-form-stage').value);
             request = apiFetch('/ui/tasks/create', { method: 'POST', headers: window.entityHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify(data) }, 'Failed to create task')

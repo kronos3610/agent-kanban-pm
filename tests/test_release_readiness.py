@@ -57,3 +57,10 @@ def test_release_docs_and_changelog_are_present_and_ordered():
         < changelog.index("## [0.4.0rc9]")
         < changelog.index("## [0.4.0rc1]")
     )
+
+
+def test_publish_requires_browser_dependencies():
+    steps = _workflow("release.yml")["jobs"]["build"]["steps"]
+    commands = "\n".join(step.get("run", "") for step in steps)
+    assert "dev,e2e" in commands
+    assert commands.index("playwright install --with-deps chromium") < commands.index("pytest -q")

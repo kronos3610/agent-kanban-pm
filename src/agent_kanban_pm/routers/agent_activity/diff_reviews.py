@@ -1,16 +1,16 @@
 import asyncio
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agent_kanban_pm.auth import get_current_entity, is_supervisor
+from agent_kanban_pm.auth import get_current_entity, independent_supervisor
 from agent_kanban_pm.db import get_db
 from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
-    AgentSession,
     DiffReview,
     DiffReviewStatus,
     Entity,
@@ -47,32 +47,22 @@ async def get_task_git_diff(
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found in project")
     project = (await db.execute(select(Project).filter(Project.id == project_id))).scalar_one_or_none()
-    sessions = []
-    if project is not None and project.path:
-        sessions = (
-            await db.execute(
-                select(AgentSession, Entity)
-                .join(Entity, AgentSession.agent_id == Entity.id)
-                .filter(AgentSession.project_id == project_id, AgentSession.task_id == task_id)
-                .order_by(desc(AgentSession.started_at), desc(AgentSession.id))
-            )
-        ).all()
-    empty_snapshot = None
-    for session, agent in sessions:
+    from agent_kanban_pm.services.task_review import TaskMergeError, implementation_session, landing_preview
+
+    session, agent = await implementation_session(db, task_id)
+    if session and project and project.path:
         branch = _task_branch_name(task, agent)
-        snapshot = await asyncio.to_thread(
-            read_task_git_diff,
-            project.path,
-            session.workspace_path,
-            branch,
-            session.review_base_revision,
-        )
+        try:
+            snapshot = await asyncio.to_thread(landing_preview, project.path, session.workspace_path, branch)
+        except TaskMergeError as exc:
+            snapshot = await asyncio.to_thread(
+                read_task_git_diff, project.path, session.workspace_path, branch, session.review_base_revision
+            )
+            if snapshot is not None:
+                snapshot["message"] = f"Preview only. {exc}"
         if snapshot is not None:
-            snapshot["session_id"] = session.id
-            if snapshot["diff"]:
-                return snapshot
-            if empty_snapshot is None:
-                empty_snapshot = snapshot
+            snapshot.update(session_id=session.id, version=task.version)
+            return snapshot
 
     review = (
         await db.execute(
@@ -82,18 +72,26 @@ async def get_task_git_diff(
             .limit(1)
         )
     ).scalar_one_or_none()
+    decision = {
+        "version": task.version,
+        "session_id": session.id if session else None,
+        "can_finish_without_merge": session is None
+        or not project
+        or not project.path
+        or (session.workspace_path == project.path and not (Path(project.path) / ".git").exists()),
+    }
     if review is not None:
         return {
+            **decision,
             "source": "review",
             "diff": review.diff_content,
             "message": "Saved review snapshot; the task workspace is unavailable.",
             "review_id": review.id,
         }
-    if empty_snapshot is not None:
-        return empty_snapshot
     if project is None or not project.path:
-        return {"source": "none", "diff": "", "message": "This project has no Git workspace."}
+        return {**decision, "source": "none", "diff": "", "message": "This project has no Git workspace."}
     return {
+        **decision,
         "source": "none",
         "diff": "",
         "message": "No task Git changes are available. The worktree may have been removed before its changes were saved.",
@@ -138,7 +136,7 @@ async def create_diff_review(
             status_code=422,
             detail="requester_id is derived from the authenticated caller",
         )
-    if review.reviewer_id == current_entity.id and not is_supervisor(current_entity):
+    if review.reviewer_id == current_entity.id and not independent_supervisor(current_entity, current_entity.id):
         raise HTTPException(
             status_code=422,
             detail="An independent reviewer must differ from the requester",

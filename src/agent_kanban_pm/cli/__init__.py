@@ -630,6 +630,7 @@ def _worktree_rows():
 
     from agent_kanban_pm.db import async_session_maker
     from agent_kanban_pm.models import AgentSession, Project, Stage, Task
+    from agent_kanban_pm.runtime.workspaces import owns_workspace
 
     root = Path.home() / ".kanban" / "worktrees"
     found = []
@@ -676,7 +677,7 @@ def _worktree_rows():
         stage = stages.get(task.stage_id) if task and task.stage_id else None
         status = (
             subprocess.run(
-                ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all"],
+                ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all", "--ignored"],
                 capture_output=True,
                 text=True,
             )
@@ -686,7 +687,7 @@ def _worktree_rows():
         if status is None or status.returncode != 0:
             changes = None
         else:
-            changes = [line for line in status.stdout.splitlines() if line[3:] != "STATUS.md"]
+            changes = [line for line in status.stdout.splitlines() if line != "?? STATUS.md"]
         size = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True)
         row.update(
             {
@@ -713,7 +714,7 @@ def _worktree_rows():
                 return Path(out.stdout.strip()).resolve() if out.returncode == 0 and out.stdout.strip() else None
 
             mine = common_dir(project.path)
-            belongs = mine is not None and mine == common_dir(path)
+            belongs = mine is not None and mine == common_dir(path) and owns_workspace(project.path, path)
         row["belongs"] = belongs
         if row["running"]:
             row["state"] = "in use"
@@ -772,7 +773,13 @@ def cmd_worktrees_prune(args):
         if answer.strip().lower() not in ("y", "yes"):
             print("Nothing deleted.")
             return
-    for row in targets:
+    # Recheck after the confirmation prompt. A session may have started or edited files.
+    refreshed = {r["path"]: r for r in _worktree_rows()}
+    for target in targets:
+        row = refreshed.get(target["path"])
+        if not row or row["running"] or (not args.force and (row["dirty"] or not row["spare"])):
+            print(f"keep    {target['path']}  (worktree changed)")
+            continue
         path = row["path"]
         project = row["project"]
         removed = False
@@ -785,11 +792,12 @@ def cmd_worktrees_prune(args):
                 ).returncode
                 == 0
             )
-        if not removed:
+        if not removed and args.force and not row["is_git"] and not (path / ".git").exists():
             shutil.rmtree(path, ignore_errors=True)
             if project is not None and project.path and shutil.which("git"):
                 subprocess.run(["git", "-C", project.path, "worktree", "prune"], capture_output=True)
-        ownership_path(path).unlink(missing_ok=True)
+        if not path.exists():
+            ownership_path(path).unlink(missing_ok=True)
         print(f"deleted {path}" if not path.exists() else f"FAILED  {path}")
 
 

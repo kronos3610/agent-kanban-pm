@@ -285,7 +285,7 @@ def prune_git_worktree(project_path: str, worktree_path: str | Path) -> bool:
     wt_str = str(worktree_path)
     try:
         status = subprocess.run(
-            [git, "-C", wt_str, "status", "--porcelain", "--untracked-files=all"],
+            [git, "-C", wt_str, "status", "--porcelain", "--untracked-files=all", "--ignored"],
             capture_output=True,
             text=True,
             timeout=10,
@@ -757,7 +757,7 @@ class AssignmentLauncher:
             await db.commit()
 
             git_bin = shutil.which("git")
-            from agent_kanban_pm.runtime.review_gate import implementation_for_task
+            from agent_kanban_pm.runtime.review_gate import implementation_for_task, pull_request_state
 
             source = None
             if matching_role_name in {"test", "diff_review", "git_pr"} and stage_key in {"review", "done", "completed"}:
@@ -782,17 +782,18 @@ class AssignmentLauncher:
                     self.last_skip = ("Waiting for the implementation session to finish", True)
                     return None
                 previous = await db.scalar(
-                    select(AgentSession.id)
+                    select(AgentSession)
                     .where(
                         AgentSession.source_session_id == source.id,
                         AgentSession.assigned_role == matching_role_name,
                         AgentSession.agent_id == agent.id,
                         AgentSession.status == AgentSessionStatus.DONE,
                     )
+                    .order_by(AgentSession.id.desc())
                     .limit(1)
                 )
-                if previous:
-                    return previous
+                if previous and not (matching_role_name == "git_pr" and pull_request_state(previous) == "rejected"):
+                    return previous.id
                 await db.commit()
                 from agent_kanban_pm.runtime.workspaces import git_revision
 

@@ -99,7 +99,7 @@ a standing orchestrator, and `--all-roles` with it for one session per role.
    or answer a pending approval. The dashboard's **Needs attention** list and
    the board's **Needs me** filter take you directly to tasks waiting for a
    decision.
-4. When an agent finishes, the card moves to Review. Open its **Reviews** tab,
+4. After a verified handoff, move the card to Review if required. Open its **Reviews** tab,
    read the diff, then choose **Accept and merge** or write a note and choose
    **Send back**.
 5. Use **Plan work** to add several cards at once: one line per card. A single
@@ -189,21 +189,22 @@ folder directly with no git isolation.
 ## Stage handoff
 
 The default board stages are Backlog, To Do, In Progress, Review, and Done.
-The server does not choose which agent should do new work, but it does keep the
-standard role handoff moving once an assigned session finishes:
+A worker assignment can start from To Do or In Progress. A successful run
+requires a verified handoff through `POST /agents/sessions/{id}/handoff` or
+`STATUS.md`. A zero process exit alone leaves the card in place and the run
+is marked failed. Commit implementation changes before handing off.
 
-1. A worker assignment starts from To Do or In Progress.
-2. The agent session finishes successfully. A handoff submitted through
-   `POST /agents/sessions/{id}/handoff` or a verified `STATUS.md` can provide
-   the summary. The streamer also accepts a zero process exit without either
-   handoff and builds the summary from the terminal output before moving the
-   card to Review.
-3. Review-stage policy roles, normally `test` and `diff_review`, are assigned
-   and launched only when both a stage policy and role assignments in
-   `~/.kanban/preferences.yaml` are configured.
-4. When review/test sessions complete, the card moves to Done.
-5. A Done-stage policy can launch `git_pr` to prepare Git or PR work. Moving a
-   card to Review alone does not commit, merge, or publish code.
+New projects require an explicit human or orchestrator move into Review and
+Done. For automatic transitions, disable `requires_orchestrator_move` on each
+destination you want to automate. Required outputs, independent review and
+critical-change decisions still apply. Entering Review queues its configured
+roles when assigned in `~/.kanban/preferences.yaml`. The default Review roles
+are `test`, `diff_review` and `git_pr`.
+
+An open GitHub PR can finish the Git/PR session while the task stays in Review.
+The server waits 60 seconds between polling passes. It verifies the destination
+and reviewed revision again before recording a merge. Automatic completion
+requires all gates to pass. Request Git/PR again if the PR is rejected.
 
 Task worktrees remain available after a session ends so reviewers and Git
 handoffs can inspect uncommitted changes. Automatic cleanup never removes a
@@ -219,11 +220,14 @@ records an opinion on the saved patch only.
 
 **Your decision**, at the top of the same tab, is what finishes a task:
 
-- **Accept and merge** commits anything the agent left uncommitted (never
-  `STATUS.md`), merges the task branch into the branch checked out in your
-  project folder with a merge commit, moves the card to Done, and removes the
-  worktree and task branch. If the merge conflicts it is aborted and nothing
-  changes; resolve it in the worktree or send the task back.
+- **Accept and merge** uses the latest implementation preview. Refresh it
+  after changes to the task, branch or destination. The server commits pending
+  implementation changes, excluding runtime files, then merges the reviewed
+  revision into the displayed destination. It preserves existing merge work
+  and keeps the task worktree if there are ignored or staged files left.
+  Cleanup runs after the board records completion. A merge conflict leaves
+  the task branch available for resolution. For a task without a Git branch,
+  choose **Mark done without merging** when available, or move the card manually with a reason.
 - **Send back** needs a note. The note is added to the task, the card returns
   to In Progress, and the agent that did the work is started again with the
   note in its prompt.
@@ -240,9 +244,8 @@ meaning. Stages with no recognised key leave a moved task's status unchanged.
 The database session is the durable handoff source of truth. `STATUS.md` is
 an optional, agent-readable input and can be deleted with the worktree after
 its verified contents are recorded. The streamer checks for a submitted
-handoff before it handles an exited process. A zero exit advances the card;
-a nonzero exit or a missing runner records an error and leaves the card in its
-current stage. The assignment launcher runs one agent session at a time in a
+handoff before it handles an exited process. An exit without a verified
+handoff records an error and leaves the card in its current stage. The assignment launcher runs one agent session at a time in a
 non-Git workspace so tasks cannot overwrite a shared handoff.
 
 Chat planning records its decisions and cards in the database without writing

@@ -101,6 +101,12 @@ def read_task_git_diff(
     result = _git(repo, *command)
     if result.returncode != 0:
         return None
+    # Disabling rename detection yields both paths as deletion and addition,
+    # even for quoted names or names containing newlines.
+    names = _git(repo, "diff", "--name-only", "-z", "--no-renames", *command[4:])
+    if names.returncode:
+        return None
+    paths = [name for name in names.stdout.split("\0") if name]
     patch = result.stdout
     if live_worktree:
         untracked = _git(repo, "ls-files", "--others", "--exclude-standard", "-z")
@@ -108,6 +114,7 @@ def read_task_git_diff(
             for relative_path in untracked.stdout.split("\0"):
                 if not relative_path or relative_path == "STATUS.md":
                     continue
+                paths.append(relative_path)
                 patch += _untracked_patch(repo, relative_path)
                 if len(patch) > MAX_DIFF_CHARS:
                     break
@@ -120,6 +127,7 @@ def read_task_git_diff(
         "base_revision": base,
         "branch": branch if source == "branch" else _git(repo, "branch", "--show-current").stdout.strip(),
         "diff": patch,
+        "file_paths": paths,
         "truncated": truncated,
         "message": (
             "No committed changes on this task branch. Uncommitted changes from a removed worktree are unavailable."

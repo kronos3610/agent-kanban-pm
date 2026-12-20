@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Git/PR sessions can finish with an open pull request. While the card is
+  in Review, the server checks for merges with a minute between polling passes.
+  The card advances when policy permits automatic completion and all gates
+  pass. A rejected PR can be replaced by requesting Git/PR again.
+- Accept and merge requires a current preview. Clients of the UI endpoint
+  must submit the returned `landing`, `session_id` and `version` values.
+- Task creation derives status from the selected stage. Complete tasks
+  through a separate decision instead of creating them directly in Done.
+
+### Fixed
+
+- Pull request verification asked `gh pr view` for a `baseRepository` field it
+  does not have, so every Git/PR handoff failed with `Unknown JSON field`. The
+  lookup now reads the pull request through `gh api`.
+
 ## [0.9.0] — 2026-12-19
 
 ### Added

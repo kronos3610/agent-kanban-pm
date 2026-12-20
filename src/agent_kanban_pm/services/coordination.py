@@ -31,11 +31,11 @@ async def validate_approval_scope(db, project_id, task_id, session_id, agent_id)
 
 def authorize_review_update(review, actor):
     """An agent cannot sign off on a review it requested."""
-    from agent_kanban_pm.auth import is_supervisor
+    from agent_kanban_pm.auth import independent_supervisor
 
     if actor is None or not actor.is_active:
         raise PermissionError("An active reviewer is required")
-    if is_supervisor(actor):
+    if independent_supervisor(actor, review.requester_id):
         return
     if actor.id != review.reviewer_id or actor.id == review.requester_id:
         raise PermissionError(
@@ -98,12 +98,7 @@ async def review_evidence(db, project_id, task_id):
     if source.review_base_revision is None:
         source.review_base_revision = snapshot["base_revision"]
     patch = snapshot.get("diff", "")
-    paths = []
-    for line in patch.splitlines():
-        if line.startswith("diff --git a/") and " b/" in line:
-            path = line.split(" b/", 1)[1]
-            if path not in paths:
-                paths.append(path)
+    paths = snapshot["file_paths"]
     return {
         "work_revision": revision,
         "base_revision": source.review_base_revision,

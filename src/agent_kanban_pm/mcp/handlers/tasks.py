@@ -31,12 +31,14 @@ class TaskHandlers:
             if not project:
                 return {"error": "Project not found"}
 
-            # Get default stage (To Do) for this project
-            result = await db.execute(
-                select(Stage).filter(Stage.project_id == args["project_id"]).order_by(Stage.order)
+            stage_id = await db.scalar(
+                select(Stage.id)
+                .where(Stage.project_id == args["project_id"], Stage.workflow_key == "to_do")
+                .order_by(Stage.order, Stage.id)
+                .limit(1)
             )
-            stages = result.scalars().all()
-            stage_id = stages[1].id if len(stages) > 1 else (stages[0].id if stages else None)
+            if stage_id is None:
+                return {"error": "No To Do stage configured for this project"}
 
             creator_id = self.caller_entity.id
             try:
