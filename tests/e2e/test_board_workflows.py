@@ -1763,6 +1763,7 @@ def test_usage_panel_separates_cost_and_coverage(page: Page, live_server: str, a
         expect(counts).to_contain_text("Reasoning 5")
 
     check_tokens(grid)
+    expect(grid.locator(".usage-models code")).to_have_text("gpt-5.4")
     expect(grid).to_contain_text("1/2 sessions with tokens")
     expect(grid).to_contain_text("$0.005 estimated API cost")
     row.update(reported_cost_usd=0.12, estimated_cost_usd=None)
@@ -1772,6 +1773,7 @@ def test_usage_panel_separates_cost_and_coverage(page: Page, live_server: str, a
     page.goto(f"{live_server}/")
     dashboard = page.locator("#dashboard-usage-grid")
     check_tokens(dashboard)
+    expect(dashboard.locator(".usage-models code")).to_have_text("claude-fable-5-2")
     expect(dashboard).to_contain_text("Cache reads 50")
     expect(dashboard).to_contain_text("Cache writes 10")
     expect(dashboard).to_contain_text("$0.12 reported")
@@ -1780,3 +1782,67 @@ def test_usage_panel_separates_cost_and_coverage(page: Page, live_server: str, a
         {cost_usd:0.31,cost_source:"reported"}, {cost_usd:0,cost_source:"reported"}
     ].map(window.usageCostLabel)""")
     assert labels == ["No usage to price", "No token or cost report", "$0.31 reported", "$0.00 reported"]
+
+
+def test_live_usage_endpoints_and_reconnect(page: Page, live_server: str, api: httpx.Client):
+    from concurrent.futures import ThreadPoolExecutor
+
+    board = _prepare_board(api)
+    pid = board["project_id"]
+    name = f"meter-{uuid.uuid4().hex[:8]}"
+    agent = api.post("/entities/register/agent", json={"name": name, "entity_type": "agent"}, headers=board["headers"])
+    agent.raise_for_status()
+    aid = agent.json()["id"]
+    headers = {"X-Entity-ID": str(aid)}
+    session = api.post(
+        f"/agents/{aid}/sessions",
+        headers=headers,
+        json={"project_id": pid, "workspace_path": "/tmp/usage-browser-test"},
+    )
+    session.raise_for_status()
+    sid = session.json()["id"]
+    url = f"/agents/sessions/{sid}/usage"
+    assert "delta" in api.get(f"/agents/{aid}/capabilities").json()["telemetry"]["report_modes"]
+    assert api.get("/pricing").json()["rates"]["gpt-5.4"]["input"] == 2.5
+    stream = f"/agents/usage/stream?project_id={pid}&agent_id={aid}"
+
+    def snapshot(lines):
+        return next(json.loads(line[6:])[0] for line in lines if line.startswith("data: "))
+
+    page.goto(f"{live_server}/ui/projects/{pid}/workbench")
+    page.locator('.wb-tab[data-tab="usage"]').click()
+    card = page.locator(".usage-card").filter(has_text=name)
+    expect(card).to_contain_text("No token or cost report")
+    event = {"mode": "delta", "model": "gpt-5.4", "input_tokens": 82, "output_tokens": 8, "reasoning_tokens": 3}
+    assert api.post(url, headers=headers, json=event).status_code == 422
+    event["event_id"] = "turn-1"
+    with api.stream("GET", stream, timeout=5) as response:
+        response.raise_for_status()
+        lines = response.iter_lines()
+        assert snapshot(lines)["total_tokens"] is None
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            replies = list(
+                pool.map(lambda _: api.post(url, headers=headers, json=event).raise_for_status().json(), range(3))
+            )
+        assert len({r["id"] for r in replies}) == 1
+        assert sum(r["changed"] for r in replies) == 1
+        assert snapshot(lines)["total_tokens"] == 90
+        expect(card.locator(".usage-token-total dd")).to_have_text("90")
+    assert api.post(url, headers=headers, json={**event, "input_tokens": 91}).status_code == 409
+    assert api.post(url, headers=headers, json={"input_tokens": 90}).status_code == 409
+    api.post(
+        url, headers=headers, json={**event, "event_id": "turn-2", "model": "second-model", "cost_usd": 0.2}
+    ).raise_for_status()
+    with api.stream("GET", stream, timeout=5) as response:
+        result = snapshot(response.iter_lines())
+        assert result["total_tokens"] == 180
+        assert result["cost_source"] == "mixed"
+        assert result["reported_cost_usd"] == 0.2
+        assert result["estimated_cost_usd"] > 0
+    assert api.get(f"/agents/{aid}/models?project_id={pid}").json()["models"] == ["gpt-5.4", "second-model"]
+    expect(card.locator(".usage-token-total dd")).to_have_text("180")
+    page.goto(f"{live_server}/")
+    global_card = page.locator("#dashboard-usage-grid article").filter(has_text=name)
+    expect(global_card.locator(".usage-token-total dd")).to_have_text("180")
+    api.post(url, headers=headers, json={**event, "event_id": "turn-3"}).raise_for_status()
+    expect(global_card.locator(".usage-token-total dd")).to_have_text("270")

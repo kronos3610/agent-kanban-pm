@@ -272,6 +272,24 @@ def test_usage_reports_are_authenticated_and_idempotent(tmp_path):
         assert usage()["reported_cost_usd"] == 0.25
         assert usage()["estimated_cost_usd"] is None
 
+        # A delayed client cannot silently replace a newer cumulative measurement.
+        assert client.post(url, headers=headers, json={"input_tokens": 120}).status_code == 409
+        assert client.post(url, headers=headers, json={"reasoning_tokens": 150000}).status_code == 409
+        assert client.post(url, headers=headers, json={"prompt": "not telemetry"}).status_code == 422
+        assert client.post(url, headers=headers, json={"input_tokens": 2**63}).status_code == 422
+        assert client.post(url, headers=headers, json={"cost_usd": 0.25}).json()["changed"] is False
+        assert usage()["total_tokens"] == 1100000
+        aid = record["agent_id"]
+        assert client.get(f"/agents/{aid}/models?project_id={project_id}", headers=headers).json()["models"] == [
+            "gpt-5.4",
+            "model-a",
+        ]
+        assert client.get(f"/agents/{aid}/models?project_id=99999999", headers=headers).json()["models"] == []
+        assert client.get(f"/agents/{owner['id']}/capabilities", headers=headers).status_code == 404
+        price = client.get("/pricing", headers=headers).json()
+        assert price["rates"]["gpt-5.4"]["long_context_above"] == 272000
+        assert price["rates"]["claude-sonnet-4-6"]["write_1h"] == 6
+
 
 def test_native_telemetry_and_rates():
     from agent_kanban_pm.runtime.native_usage import agy_generation, pane_usage, parse_quota
@@ -362,6 +380,24 @@ def test_codex_live_binding_and_reconciliation(tmp_path, monkeypatch):
             assert item["total_tokens"] == n + 10
             assert item["approximate_sessions"] == 0
             assert item["token_sessions"] == 1
+            assert item["models"] == ["gpt-5.4"]
+
+        config = tmp_path / "config.toml"
+        for model in ("future-1", "future-2"):
+            config.write_text(f'model = "{model}"\n')
+            usage = client.get(f"/agents/usage?project_id={pid}", headers=headers).json()
+            item = next(r for r in usage if r["cli"] == "codex")
+            assert item["default_model"] == model
+            assert item["models"] == ["gpt-5.4"]
+        with (tmp_path / "sessions" / "rollout-correct.jsonl").open("a") as transcript:
+            transcript.write(json.dumps({"type": "turn_context", "payload": {"model": "future-live"}}) + "\n")
+        asyncio.run(collect_session_usage(sid))
+        usage = client.get(f"/agents/usage?project_id={pid}", headers=headers).json()
+        item = next(r for r in usage if r["cli"] == "codex")
+        assert item["models"] == ["future-live", "gpt-5.4"]
+        assert item["total_tokens"] == 110
+        sessions = client.get(f"/agents/sessions?project_id={pid}", headers=headers).json()
+        assert next(s for s in sessions if s["id"] == sid)["observed_models"] == item["models"]
 
 
 def test_sqlite_readers_and_copilot(tmp_path, monkeypatch):
@@ -394,6 +430,12 @@ def test_sqlite_readers_and_copilot(tmp_path, monkeypatch):
     row = _collect("opencode", workspace, now, now)
     assert (row.input_tokens, row.output_tokens, row.cost_usd, row.model) == (80, 25, 0.31, "gpt-5.4")
     assert _collect("opencode", workspace + "x", now, now) is None
+    with closing(sqlite3.connect(tmp_path / "opencode/opencode.db")) as db:
+        db.execute("CREATE TABLE message(session_id,data)")
+        for model in ("actual-a", "actual-b"):
+            db.execute("INSERT INTO message VALUES(?,?)", ("abc", json.dumps({"role": "assistant", "modelID": model})))
+        db.commit()
+    assert _collect("opencode", workspace, now, now).observed_models == ["actual-a", "actual-b"]
     seed(
         "goose/sessions/sessions.db",
         "sessions(id,working_dir,created_at,accumulated_input_tokens,accumulated_output_tokens)",

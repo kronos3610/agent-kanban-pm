@@ -616,6 +616,7 @@ app.include_router(tasks.router)
 app.include_router(stages.router)
 app.include_router(websockets.router)
 app.include_router(agent_activity.router)
+app.include_router(agent_activity.usage.pricing_router)
 
 
 @app.get("/health")

@@ -68,6 +68,7 @@ MIGRATED_COLUMNS = {
         "handoff_artifacts_json",
         "review_base_revision",
         "resolved_model",
+        "observed_models",
     ],
 }
 

@@ -126,9 +126,12 @@
 <script>
 document.addEventListener('DOMContentLoaded', async function () {
     const grid = document.getElementById('dashboard-usage-grid');
+    let serial = 0;
     async function refreshUsage() {
+        const request = ++serial;
         try {
             const rows = await window.apiFetch('/agents/usage');
+            if (request !== serial) return;
             grid.innerHTML = '';
             if (!rows.length) {
                 grid.textContent = 'No configured agents or usage records.';
@@ -159,14 +162,33 @@ document.addEventListener('DOMContentLoaded', async function () {
                 const cost = document.createElement('div');
                 cost.textContent = window.usageCostLabel(row);
                 cost.className = 'text-secondary';
-                card.append(title, tokens, cost, detail);
+                card.append(title, window.usageModels(row), tokens, cost, detail);
                 grid.appendChild(card);
             });
         } catch (error) {
-            grid.textContent = `Usage unavailable: ${error.message}`;
+            if (request === serial) grid.textContent = `Usage unavailable: ${error.message}`;
         }
     }
+    let socket, retry, pending;
+    function connect() {
+        socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+        socket.onopen = refreshUsage;
+        socket.onmessage = event => {
+            if (JSON.parse(event.data).event_type !== 'agent_usage_updated' || pending) return;
+            pending = setTimeout(() => { pending = null; refreshUsage(); }, 150);
+        };
+        socket.onclose = () => { retry = setTimeout(connect, 3000); };
+    }
+    window.addEventListener('pagehide', () => {
+        clearTimeout(retry);
+        clearTimeout(pending);
+        pending = null;
+        socket.onclose = null;
+        socket.close();
+    });
+    window.addEventListener('pageshow', event => { if (event.persisted) connect(); });
     refreshUsage();
+    connect();
     setInterval(() => { if (!document.hidden) refreshUsage(); }, 30000);
 });
 </script>
