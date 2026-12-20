@@ -101,10 +101,16 @@ async def _expire_orphaned_approvals() -> int:
             )
             .values(
                 status=AgentApprovalStatus.EXPIRED,
+                update_version=AgentApproval.update_version + 1,
                 resolved_at=now,
                 response_message="Expired: the session that asked is no longer running",
             )
             .execution_options(synchronize_session=False)
+        )
+        await db.execute(
+            update(AgentApproval)
+            .where(AgentApproval.prompt_slot.is_not(None), AgentApproval.session_id.in_(ended_sessions))
+            .values(prompt_slot=None, delivery_state="uncertain", delivery_at=now)
         )
         await db.commit()
     if result.rowcount:
@@ -139,6 +145,7 @@ async def _heartbeat_sweeper():
     while True:
         try:
             await asyncio.sleep(30)  # Check every 30 seconds
+            await _expire_orphaned_approvals()
 
             async with async_session_maker() as db:
                 idle_result = await db.execute(

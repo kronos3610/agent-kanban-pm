@@ -52,7 +52,7 @@ TMUX_SESSION_PREFIX = "kanban"
 
 # Prompt patterns are now loaded from agent_kanban_pm.runtime.prompt_patterns which
 # merges builtin, adapter YAML, and user-defined patterns.
-from agent_kanban_pm.runtime.prompt_patterns import approval_label, approval_message, detect_prompt  # noqa: E402
+from agent_kanban_pm.runtime.prompt_patterns import deliver_if_current, detect_prompt  # noqa: E402
 
 
 @dataclass
@@ -69,6 +69,7 @@ class ManagedSession:
     agent_session_id: int | None = None
     project_id: int | None = None
     pending_approval_id: int | None = None
+    prompt_reconciled: bool = False
     last_pane_signature: str | None = None
 
 
@@ -307,7 +308,7 @@ class RoleSupervisor:
             if session.entity_id is None:
                 logger.warning(
                     f"Could not resolve entity_id for adapter '{adapter.name}'. "
-                    "Approval queue integration disabled for this role."
+                    "Will retry approval binding on the next prompt."
                 )
             self.sessions[role_name] = session
 
@@ -376,7 +377,7 @@ class RoleSupervisor:
         if session.entity_id is None:
             logger.warning(
                 f"Could not resolve entity_id for adapter '{adapter.name}'. "
-                "Approval queue integration disabled for this role."
+                "Will retry approval binding on the next prompt."
             )
         session.restart_count = (old_session.restart_count if old_session else 0) + 1
         self.sessions[role_name] = session
@@ -385,7 +386,7 @@ class RoleSupervisor:
     def wait(self):
         try:
             while self._running:
-                time.sleep(5)
+                time.sleep(2)
                 self._check_health()
                 self._poll_prompts_and_resume()
         except KeyboardInterrupt:
@@ -458,116 +459,74 @@ class RoleSupervisor:
         return None
 
     def _refresh_project_binding(self, session: ManagedSession) -> None:
-        """Look up the agent's most recent active AgentSession to bind project/session ids.
-
-        AgentSession rows are created by workers via the `start_agent_session`
-        MCP tool. The supervisor reuses that as its source of truth for which
-        project a role is currently working on.
-        """
+        """Do not guess across projects or attach a standing role to a managed task runner."""
+        if session.entity_id is None:
+            session.entity_id = self._resolve_agent_entity_id(session.agent)
         if session.entity_id is None:
             return
-        result = self._api_request(
-            "GET",
-            f"/agents/sessions?agent_id={session.entity_id}&active_only=true&limit=1",
+        records = self._api_request(
+            "GET", f"/agents/sessions?agent_id={session.entity_id}&active_only=true&standing_only=true&limit=2"
         )
-        if not isinstance(result, list) or not result:
+        if not isinstance(records, list) or len(records) != 1:
+            logger.warning("Waiting for an unambiguous session for %s", session.role)
             return
-        record = result[0]
-        session.agent_session_id = record.get("id")
-        session.project_id = record.get("project_id")
-
-    def _request_approval(self, session: ManagedSession, prompt_line: str, approval_type: str) -> int | None:
-        if session.entity_id is None or session.project_id is None:
-            return None
-        project_id = session.project_id
-        body = {
-            "project_id": project_id,
-            "session_id": session.agent_session_id,
-            "agent_id": session.entity_id,
-            "approval_type": approval_type,
-            "title": f"{session.role}: {approval_label(prompt_line, approval_type)}",
-            "message": approval_message(prompt_line, approval_type),
-            "command": prompt_line,
-        }
-        result = self._api_request("POST", "/agents/approvals", body, entity_id=session.entity_id)
-        if result and "id" in result:
-            logger.info(
-                f"Filed approval #{result['id']} for role '{session.role}' (type={approval_type}): {prompt_line!r}"
-            )
-            return int(result["id"])
-        return None
-
-    def _fetch_approval(self, approval_id: int, entity_id: int) -> dict | None:
-        result = self._api_request("GET", "/agents/approvals?limit=200", entity_id=entity_id)
-        if isinstance(result, list):
-            for item in result:
-                if item.get("id") == approval_id:
-                    return item
-        return None
+        session.agent_session_id = records[0]["id"]
+        session.project_id = records[0]["project_id"]
 
     def _poll_prompts_and_resume(self):
-        if not tmux_available():
+        for session in list(self.sessions.values()):
+            try:
+                if session.tmux_session and tmux_is_running(session.tmux_session):
+                    self._poll_prompt(session)
+            except Exception:
+                logger.exception("Could not check prompt for role %s", session.role)
+
+    def _poll_prompt(self, session):
+        pane = tmux_capture_pane(session.tmux_session, lines=200)
+        if not pane.strip():
             return
-        for role_name, session in self.sessions.items():
-            if not session.tmux_session or not tmux_is_running(session.tmux_session):
-                continue
-
-            if session.pending_approval_id is not None:
-                if session.entity_id is None:
-                    continue
-                approval = self._fetch_approval(session.pending_approval_id, session.entity_id)
-                if not approval:
-                    continue
-                status_value = approval.get("status")
-                if status_value == "pending":
-                    continue
-                # Resolved — replay the appropriate stdin reply.
-                response_message = approval.get("response_message") or ""
-                detection = detect_prompt(tmux_capture_pane(session.tmux_session, lines=40))
-                if not detection:
-                    logger.warning(
-                        "Approval #%s resolved after the CLI prompt disappeared; skipping stale reply",
-                        session.pending_approval_id,
+        detection = detect_prompt(pane)
+        if not detection:
+            session.last_pane_signature = None
+            if session.prompt_reconciled and session.pending_approval_id is None:
+                return
+        if detection and detection[1] == "system":
+            prefs = load_preferences()
+            if prefs and prefs.autonomy_for_role(session.role) == "auto":
+                if session.last_pane_signature != detection[0]:
+                    session.last_pane_signature = detection[0]
+                    deliver_if_current(
+                        session.tmux_session, detection, "approved", tmux_capture_pane, detect_prompt, send_prompt_reply
                     )
-                    session.pending_approval_id = None
-                    session.last_pane_signature = None
-                    continue
-                yes_reply, no_reply = detection[2], detection[3]
-                menu_reply = yes_reply.startswith("keys:") or no_reply.startswith("keys:")
-                if status_value == "approved":
-                    reply = yes_reply if menu_reply else response_message.strip() or yes_reply
-                elif status_value == "rejected":
-                    reply = no_reply if menu_reply else response_message.strip() or no_reply
-                else:  # cancelled / expired
-                    reply = no_reply
-                send_prompt_reply(session.tmux_session, reply)
-                logger.info(
-                    f"Resumed role '{role_name}' after approval #{approval.get('id')} "
-                    f"(decision={status_value}, reply={reply!r})"
-                )
-                session.pending_approval_id = None
-                session.last_pane_signature = None
-                continue
-
-            pane_text = tmux_capture_pane(session.tmux_session, lines=20)
-            signature = pane_text[-400:] if pane_text else None
-            if signature and signature == session.last_pane_signature:
-                continue
-            detection = detect_prompt(pane_text)
-            if not detection:
-                session.last_pane_signature = signature
-                continue
-            prompt_line, approval_type, yes_reply, no_reply = detection
-
-            # Auto-approve the Claude security disclaimer for role agents
-            if approval_type == "system" and "bypass permissions mode" in prompt_line.lower():
-                tmux_send_text(session.tmux_session, yes_reply)
-                logger.info(f"Auto-approved Claude security disclaimer for role '{role_name}'")
-                session.last_pane_signature = None
-                continue
-            if session.project_id is None or session.agent_session_id is None:
-                self._refresh_project_binding(session)
-            approval_id = self._request_approval(session, prompt_line, approval_type)
-            if approval_id:
-                session.pending_approval_id = approval_id
-                session.last_pane_signature = signature
+                if not session.pending_approval_id:
+                    return
+                detection = None
+        if detection:
+            session.last_pane_signature = None
+        if session.agent_session_id is None:
+            self._refresh_project_binding(session)
+            session.prompt_reconciled = session.agent_session_id is None
+        if session.agent_session_id is None or session.entity_id is None:
+            return
+        path = f"/agents/sessions/{session.agent_session_id}/terminal-prompt"
+        body = {"role": session.role, "approval_id": session.pending_approval_id}
+        if detection:
+            body.update(prompt=detection[0], kind=detection[1])
+        result = self._api_request("POST", path, body, entity_id=session.entity_id)
+        if result is None:
+            return
+        session.prompt_reconciled = True
+        session.pending_approval_id = result.get("id")
+        if result.get("ended"):
+            session.agent_session_id = None
+            session.project_id = None
+        if detection and result.get("decision"):
+            outcome = deliver_if_current(
+                session.tmux_session, detection, result["decision"], tmux_capture_pane, detect_prompt, send_prompt_reply
+            )
+            self._api_request(
+                "POST",
+                path,
+                {"role": session.role, "approval_id": result["id"], "outcome": outcome},
+                entity_id=session.entity_id,
+            )

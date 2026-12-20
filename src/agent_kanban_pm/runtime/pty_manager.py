@@ -48,22 +48,33 @@ class PtySession:
         with self.lock:
             return "".join(self.buffer)
 
-    def write_input(self, text: str):
+    def _write(self, data):
         if self.is_pty:
             with self.lock:
-                fd = self.master_fd
-            if fd is not None:
-                try:
-                    os.write(fd, text.encode("utf-8"))
-                except Exception as e:
-                    logger.warning(f"Failed writing to PTY {self.session_name}: {e}")
-        else:
+                if self.master_fd is None:
+                    raise OSError("Session input unavailable")
+                fd = os.dup(self.master_fd)
             try:
-                if self.process.stdin:
-                    self.process.stdin.write(text.encode("utf-8"))
-                    self.process.stdin.flush()
-            except Exception as e:
-                logger.warning(f"Failed writing to subprocess stdin {self.session_name}: {e}")
+                return os.write(fd, data)
+            finally:
+                os.close(fd)
+        if not self.is_pty and self.process.stdin:
+            written = self.process.stdin.write(data)
+            self.process.stdin.flush()
+            return written
+        raise OSError("Session input unavailable")
+
+    def write_input(self, text: str, *, strict: bool = False):
+        data = text.encode("utf-8")
+        try:
+            written = self._write(data)
+        except (OSError, ValueError):
+            if strict:
+                raise
+            logger.warning("Failed writing to session %s", self.session_name)
+            return
+        if strict and written != len(data):
+            raise OSError("Incomplete session input")
 
     def close_master_fd(self) -> None:
         with self.lock:
@@ -229,16 +240,18 @@ class PtySessionManager:
             return cleaned
         return "\n".join(text_lines[-lines:])
 
-    def send_text(self, session_name: str, text: str, press_enter: bool = True) -> None:
+    def send_text(self, session_name: str, text: str, press_enter: bool = True, *, strict: bool = False) -> None:
         session = None
         with self.lock:
             session = self.sessions.get(session_name)
         if not session:
+            if strict:
+                raise OSError("Missing PTY session")
             logger.warning(f"Cannot send text: session '{session_name}' not found")
             return
 
         to_send = text + "\n" if press_enter else text
-        session.write_input(to_send)
+        session.write_input(to_send, strict=strict)
 
     def _kill_session_by_name(self, session_name: str) -> bool:
         session = self.sessions.pop(session_name, None)

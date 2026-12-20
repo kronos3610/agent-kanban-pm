@@ -311,7 +311,15 @@ def capture_pane(session_name: str, lines: int = 50) -> str:
 def send_prompt_reply(session_name: str, reply: str) -> None:
     """Send a literal reply or a whitelisted sequence of menu keys."""
     if not reply.startswith("keys:"):
-        send_text(session_name, reply)
+        if tmux_available():
+            subprocess.run(
+                ["tmux", "send-keys", "-t", session_name, "-l", reply, ";", "send-keys", "-t", session_name, "Enter"],
+                capture_output=True,
+                timeout=3,
+                check=True,
+            )
+        else:
+            pty_manager.send_text(session_name, reply, strict=True)
         return
     keys = reply.removeprefix("keys:").split(",")
     if not keys or any(key not in {"Up", "Down", "Enter", "Escape"} for key in keys):
@@ -325,7 +333,7 @@ def send_prompt_reply(session_name: str, reply: str) -> None:
         )
     else:
         sequences = {"Up": "\x1b[A", "Down": "\x1b[B", "Enter": "\r", "Escape": "\x1b"}
-        pty_manager.send_text(session_name, "".join(sequences[key] for key in keys), press_enter=False)
+        pty_manager.send_text(session_name, "".join(sequences[key] for key in keys), press_enter=False, strict=True)
 
 
 def send_text(session_name: str, text: str, press_enter: bool = True) -> None:

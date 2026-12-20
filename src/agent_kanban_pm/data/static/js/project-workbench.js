@@ -318,7 +318,7 @@ async function loadApprovals(){
   const requestSerial=++wbApprovalsRequestSerial;
   try{
     const [pending,recent]=await Promise.all([
-      workbenchFetch('/agents/approvals?project_id='+PROJECT_ID+'&status_filter=pending&limit=50'),
+      workbenchFetch('/agents/approvals?project_id='+PROJECT_ID+'&all_pending=true'),
       workbenchFetch('/agents/approvals?project_id='+PROJECT_ID+'&limit=20')
     ]);
     if(requestSerial!==wbApprovalsRequestSerial)return;
@@ -360,6 +360,7 @@ function approvalCard(a,withControls){
       </div>
     </div>
     <div class="approval-meta">Agent #${a.agent_id}${a.task_id?' · Task #'+a.task_id:''}${a.session_id?' · Session #'+a.session_id:''}</div>
+    ${!withControls&&a.delivery_state?'<div class="approval-meta">Terminal reply · '+window.escapeHtml(a.delivery_state)+'</div>':''}
     <div class="approval-msg">${window.escapeHtml(a.message)}</div>
     ${a.command?`<pre class="approval-command">${window.escapeHtml(a.command)}</pre>`:''}
     ${diffHtml}
@@ -518,7 +519,7 @@ function connectWbWs(){
   wbWsClosed=false;
   const proto=location.protocol==='https:'?'wss:':'ws:';
   wbWs=new WebSocket(proto+'//'+location.host+'/ws/projects/'+PROJECT_ID);
-  wbWs.onopen=function(){ wbWsBackoff=1000; };
+  wbWs.onopen=function(){ wbWsBackoff=1000; loadApprovals(); };
   wbWs.onmessage=function(ev){
     try{
       const msg=JSON.parse(ev.data);
@@ -556,5 +557,6 @@ document.addEventListener('DOMContentLoaded',function(){
     const live=wbWs&&wbWs.readyState===WebSocket.OPEN;
     if(Date.now()-wbLastPoll>=(live?20000:5000)){wbLastPoll=Date.now();loadLive();}
   },5000);
-  // Approvals refresh via WebSocket events only (no polling)
+  // Terminal acknowledgements and expired requests can change without a socket event.
+  setInterval(()=>{if(!document.hidden)loadApprovals();},15000);
 });

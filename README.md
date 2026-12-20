@@ -119,6 +119,18 @@ Live output keeps your scroll position while you read. An edit draft stays
 intact during a live refresh; if someone else changes the task, saving reports
 the conflict.
 
+The bell lists all pending approvals in request order. New requests wait
+while you review the current one. Resolving it opens the next request.
+Closing a dialog keeps its note in this tab until you reload or the request
+is resolved. Reconnecting refreshes the queue from the server.
+
+For interactive terminals, the supervisor checks the prompt again before
+sending a decision. Notes stay in the approval record. Acknowledgement means
+the prompt cleared after a reply, which cannot prove the command succeeded.
+If a write is uncertain or the same prompt remains after 20 seconds, check
+the terminal before responding to the new request. A standing role waits
+for a single matching active session to avoid guessing across projects.
+
 Search by task title, ID, or #ID. Filters for **Needs me**, **Blocked**,
 **Running**, **Unassigned**, agent, and priority use pending approvals and the
 latest durable agent session where relevant. Matching counts and **Clear

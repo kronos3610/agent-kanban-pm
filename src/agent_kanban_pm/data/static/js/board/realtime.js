@@ -80,6 +80,7 @@
         boardSocket = socket;
         socket.onopen = function() {
             boardWsBackoff = 1000;
+            fetchAgentApprovals();
             // The server-rendered board is current on first load. Only a
             // reconnect needs a fetch to recover events missed while offline.
             if (!boardWsNeedsRefresh) {
@@ -172,33 +173,13 @@
                     fetchTaskReviews(activeTaskId);
                 }
             }
-            if (msg.event_type === 'agent_approval_requested') {
-                // Durable events may predate this page. Existing approvals
-                // belong in the bell queue, without taking focus on page load.
-                if (!msg.timestamp || Date.parse(msg.timestamp) >= boardLoadedAt) {
-                    openApprovalPopupFromEvent(msg.data);
-                }
-                showToast('Approval needed: ' + (msg.data.title || msg.data.approval_type), 'warning');
+            if (msg.event_type === 'agent_approval_requested' || msg.event_type === 'agent_approval_resolved') {
+                clearTimeout(socket.boardChangeTimer);
+                socket.boardChangeTimer = setTimeout(refreshBoardFromServer, 300);
+                // An event is a hint. Only the current database queue can open a decision.
                 fetchAgentApprovals();
-                setTimeout(refreshBoardFromServer, 300);
-                sendOSNotification('Approval Requested', msg.data.title || msg.data.approval_type, msg.data.task_id);
-                // Toast should scroll to the card
-                var toastEl = document.getElementById('toast');
-                if (toastEl) {
-                    var linkBtn = document.createElement('button');
-                    linkBtn.textContent = 'Review';
-                    linkBtn.className = 'btn btn-sm';
-                    linkBtn.style.marginLeft = '0.5rem';
-                    linkBtn.onclick = function() { openApprovalPopupFromEvent(msg.data); };
-                    toastEl.appendChild(linkBtn);
-                }
-            } else if (msg.event_type === 'agent_approval_resolved') {
-                showToast('Approval ' + msg.data.status + ' (#' + msg.data.approval_id + ')', 'info');
-                fetchAgentApprovals();
-                setTimeout(refreshBoardFromServer, 300);
-                if (msg.data.task_id) fetchTaskApprovals(msg.data.task_id);
-                if (activeTaskId === Number(msg.data.task_id)) fetchTaskOverview(activeTaskId);
-                if (currentApprovalId && String(currentApprovalId) === String(msg.data.approval_id)) closeApprovalPopup();
+                if (msgData.task_id) fetchTaskApprovals(msgData.task_id);
+                if (activeTaskId === Number(msgData.task_id)) fetchTaskOverview(activeTaskId);
             }
         };
         socket.onclose = function() {

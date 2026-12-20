@@ -161,18 +161,19 @@ def test_drag_and_keyboard_card_movement(page: Page, live_server: str, api: http
 
     card = page.locator(f"#task-card-{task_id}")
     expect(card).to_be_visible()
-    assert card.evaluate("el => getComputedStyle(el, '::before').backgroundColor") == "rgb(100, 116, 139)"
+    expect(card.locator(".task-id")).to_have_text(f"#{task_id}")
+    expect(card.locator(".task-priority")).to_have_text("Normal")
     expect(card).to_have_attribute("data-version", "0")
     card.press("Enter")
     expect(page.locator("#task-detail-panel")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.locator("#task-detail-panel")).to_be_hidden()
     todo_zone = page.locator('.kanban-column-revamp[data-stage-name="To Do"] .kanban-drop-zone-revamp')
-    card.drag_to(todo_zone)
+    # Drag by the title: the card's centre can fall on its Start button.
+    card.locator(".task-title-revamp").drag_to(todo_zone)
     _complete_workflow_override(page, "Queue this card for browser movement coverage.")
     expect(todo_zone.locator(f"#task-card-{task_id}")).to_be_visible()
     expect(page.locator("#toast")).to_contain_text("Task moved to To Do")
-    assert card.evaluate("el => getComputedStyle(el, '::before').backgroundColor") == "rgb(59, 130, 246)"
 
     expect(card).to_have_attribute("data-version", "1")
     card.focus()
@@ -1017,7 +1018,7 @@ def test_white_night_choices_keep_sidebar_readable(page: Page, live_server: str,
         sidebar = page.locator("#app-sidebar")
         expect(sidebar).to_have_css("width", "236px")
         expect(page.locator(".content-area")).to_have_css("margin-left", "236px")
-        expect(page.locator(".board-header-section")).to_have_css("border-radius", "14px")
+        expect(page.locator(".kanban-column-revamp").first).to_have_css("border-radius", "8px")
         nav_link = page.locator(".sidebar-nav .nav-link:not(.active)").first
         expect(nav_link).to_have_css("color", expected_color)
         background = sidebar.evaluate(
@@ -1680,3 +1681,53 @@ def test_live_remote_creation_and_deletion(page, live_server, api):
     expect(card).to_be_visible()
     api.delete(f"/tasks/{task_id}", headers=board["headers"]).raise_for_status()
     expect(card).to_have_count(0)
+
+
+def test_live_approval_fifo_preserves_draft_and_advances(page: Page, live_server: str, api: httpx.Client):
+    board = _prepare_board(api)
+    agent = api.post(
+        "/entities/register/agent",
+        headers=board["headers"],
+        json={"name": f"fifo-{uuid.uuid4().hex}", "entity_type": "agent"},
+    )
+    agent.raise_for_status()
+    agent_id = agent.json()["id"]
+
+    def request(title):
+        response = api.post(
+            "/agents/approvals",
+            headers={"X-Entity-ID": str(agent_id)},
+            json={
+                "project_id": board["project_id"],
+                "task_id": board["task"]["id"],
+                "agent_id": agent_id,
+                "approval_type": "shell_command",
+                "title": title,
+                "message": "Run command?",
+            },
+        )
+        response.raise_for_status()
+        return response.json()["id"]
+
+    page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
+    expect(page.locator("#board-connection-status")).to_have_text("Live")
+    page.wait_for_function("window.approvalQueueReady === true", timeout=5000)
+    request("First command")
+    first = page.get_by_role("dialog", name="First command")
+    expect(first).to_be_visible()
+    note = page.locator("#approval-popup-note")
+    note.fill("First only")
+    page.evaluate("boardSocket.close()")
+    second = request("Second command")
+    expect(page.locator("#header-bell-count")).to_have_text("2", timeout=10000)
+    page.evaluate("fetchAgentApprovals()")
+    expect(first).to_be_visible()
+    expect(note).to_have_value("First only")
+    first.get_by_role("button", name="Approve", exact=True).click()
+    next_dialog = page.get_by_role("dialog", name="Second command")
+    expect(next_dialog).to_be_visible()
+    expect(note).to_have_value("")
+    api.patch(
+        f"/agents/approvals/{second}/resolve", headers=board["headers"], json={"decision": "rejected"}
+    ).raise_for_status()
+    expect(next_dialog).to_be_hidden()

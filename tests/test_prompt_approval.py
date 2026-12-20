@@ -163,6 +163,9 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(tmp_path, mo
 
     pane_text[0] = "● Running tests\n❯\n  auto mode on"
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
+    async with async_session_maker() as db:
+        assert (await db.get(AgentApproval, approval.id)).delivery_state == "acknowledged"
+        assert (await db.get(AgentSession, session_id)).status == AgentSessionStatus.ACTIVE
     pane_text[0] = CHROME_PANE
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
     async with async_session_maker() as db:
@@ -200,3 +203,137 @@ def test_idle_claude_input_box_is_not_a_menu():
         "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents\n"
     )
     assert detect_prompt(idle) is None
+
+
+def test_changed_menu_and_cancel_never_send_keys():
+    from agent_kanban_pm.runtime.prompt_patterns import deliver_if_current
+
+    sent = []
+    prompt = "Choose one\n  ❯ Wait here\n    Continue"
+    changed = "Choose one\n    Wait here\n  ❯ Continue"
+    for pane, decision in [(changed, "approved"), (prompt, "cancelled"), ("", "rejected")]:
+        result = deliver_if_current(
+            "role",
+            detect_prompt(prompt),
+            decision,
+            lambda *args, pane=pane, **kwargs: pane,
+            detect_prompt,
+            lambda *args: sent.append(args),
+        )
+        assert result == "uncertain"
+    assert not sent
+    assert detect_prompt(CHROME_PANE + "● Running tests") is None
+
+
+def test_standing_session_recovery_and_uncertain_delivery(monkeypatch, tmp_path):
+    from fastapi.testclient import TestClient
+
+    import tests_helper
+    from agent_kanban_pm.app import app
+
+    with TestClient(app) as client:
+        _, owner = tests_helper.local_owner_headers(client)
+        pid = client.post("/projects", json={"name": "Standing prompt", "path": str(tmp_path)}, headers=owner).json()[
+            "id"
+        ]
+        aid = client.post(
+            "/entities/register/agent", json={"name": "standing-agent", "entity_type": "agent"}, headers=owner
+        ).json()["id"]
+        headers = {"X-Entity-ID": str(aid)}
+        created = client.post(f"/agents/{aid}/sessions", json={"project_id": pid}, headers=headers)
+        assert created.status_code == 201, created.text
+        sid = created.json()["id"]
+        path = f"/agents/sessions/{sid}/terminal-prompt"
+        assert client.post(path, json={"role": "worker"}, headers=owner).status_code == 404
+
+        def api(method, url, body=None, entity_id=None):
+            response = client.request(method, url, json=body, headers=headers)
+            response.raise_for_status()
+            return response.json()
+
+        supervisor = role_supervisor.RoleSupervisor("http://testserver")
+        monkeypatch.setattr(supervisor, "_api_request", api)
+        pane = [CHROME_PANE]
+        sent = []
+
+        def fail_send(name, keys):
+            sent.append(keys)
+            raise OSError("uncertain write")
+
+        monkeypatch.setattr(role_supervisor, "send_prompt_reply", fail_send)
+        monkeypatch.setattr(role_supervisor, "tmux_capture_pane", lambda *args, **kwargs: pane[0])
+
+        def start():
+            session = role_supervisor.ManagedSession("worker", "standing-agent", "test", entity_id=aid)
+            supervisor._poll_prompt(session)
+            return session
+
+        first = start().pending_approval_id
+        assert first
+        session = start()
+        assert session.pending_approval_id == first
+        client.patch(
+            f"/agents/approvals/{first}/resolve", json={"decision": "approved"}, headers=owner
+        ).raise_for_status()
+        for _ in range(3):
+            supervisor._poll_prompt(session)
+        assert sent == ["keys:Up,Enter"]
+        assert session.pending_approval_id != first
+        queue = api("GET", f"/agents/approvals?project_id={pid}&all_pending=true&limit=0")
+        assert [item["id"] for item in queue] == [session.pending_approval_id]
+        assert "could not be confirmed" in queue[0]["message"]
+        pane[0] = "Running..."
+        assert start().pending_approval_id is None  # Recover a cleared prompt after restart.
+        history = api("GET", f"/agents/approvals?project_id={pid}")
+        assert [item["status"] for item in history] == ["expired", "approved"]
+        assert history[1]["delivery_state"] == "uncertain"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_observers_share_one_claim_and_timeout_requires_consent(tmp_path):
+    import asyncio
+    from datetime import UTC, datetime, timedelta
+
+    from agent_kanban_pm.services.prompt_delivery import ACK_TIMEOUT, observe_prompt
+
+    await init_db()
+    async with async_session_maker() as db:
+        agent = Entity(name="concurrent-agent", entity_type=EntityType.AGENT, role=Role.WORKER)
+        db.add(agent)
+        await db.flush()
+        project = Project(name="Concurrent prompts", creator_id=agent.id, path=str(tmp_path))
+        db.add(project)
+        await db.flush()
+        session = AgentSession(
+            agent_id=agent.id, project_id=project.id, workspace_path=str(tmp_path), status=AgentSessionStatus.ACTIVE
+        )
+        db.add(session)
+        await db.flush()
+        sid, aid = session.id, agent.id
+        await db.commit()
+
+    async def observe(previous=None):
+        async with async_session_maker() as db:
+            result = await observe_prompt(
+                db, sid, aid, f"role:{sid}:worker", "Run test? [y/N]", "shell_command", previous
+            )
+            await db.commit()
+            return result
+
+    left, right = await asyncio.gather(observe(), observe())
+    assert left == right
+    first = left["id"]
+    async with async_session_maker() as db:
+        row = await db.get(AgentApproval, first)
+        row.status = AgentApprovalStatus.APPROVED
+        await db.commit()
+    results = await asyncio.gather(observe(first), observe(first))
+    assert [r["decision"] for r in results if "decision" in r] == ["approved"]
+    async with async_session_maker() as db:
+        row = await db.get(AgentApproval, first)
+        row.delivery_at = datetime.now(UTC) - ACK_TIMEOUT - timedelta(seconds=1)
+        await db.commit()
+    retry = await observe(first)
+    assert "decision" not in retry
+    assert retry["id"] != first
+    assert await observe() == retry

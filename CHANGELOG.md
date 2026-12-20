@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Restyle the app shell and the board: flatter surfaces, no gradients or
+  glow, JetBrains Mono for paths and IDs, a plain project title row in place
+  of the header card, an unlabelled one-line filter row, and neutral columns
+  marked by a status dot. Task cards now lead with the task ID and a named
+  priority (Low, Normal, High, Urgent) and no longer use emoji.
 - Git/PR sessions can finish with an open pull request. While the card is
   in Review, the server checks for merges with a minute between polling passes.
   The card advances when policy permits automatic completion and all gates

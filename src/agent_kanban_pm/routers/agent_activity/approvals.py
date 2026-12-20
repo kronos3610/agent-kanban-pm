@@ -2,7 +2,7 @@ import logging
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import desc, select
+from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_kanban_pm.auth import get_current_entity, independent_supervisor
@@ -20,10 +20,35 @@ from agent_kanban_pm.schemas import (
     AgentApprovalCreate,
     AgentApprovalResolve,
     AgentApprovalResponse,
+    TerminalObservation,
 )
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+@router.post("/sessions/{session_id}/terminal-prompt")
+async def terminal_prompt(
+    session_id: int,
+    payload: TerminalObservation,
+    db: AsyncSession = Depends(get_db),
+    current_entity: Entity = Depends(get_current_entity),
+):
+    """Let a standing supervisor observe, claim or report a reply for its own session."""
+    from agent_kanban_pm.services.prompt_delivery import observe_prompt, record_delivery
+
+    session = await db.get(AgentSession, session_id)
+    if not session or session.agent_id != current_entity.id or session.launch_spec_json:
+        raise HTTPException(status_code=404, detail="No matching standing session")
+    slot = f"role:{session_id}:{payload.role}"
+    if payload.outcome:
+        result = {"recorded": await record_delivery(db, slot, payload.approval_id, payload.outcome)}
+    else:
+        result = await observe_prompt(
+            db, session_id, current_entity.id, slot, payload.prompt, payload.kind, payload.approval_id
+        )
+    await db.commit()
+    return result
 
 
 @router.post("/approvals", response_model=AgentApprovalResponse, status_code=status.HTTP_201_CREATED)
@@ -98,6 +123,7 @@ async def list_agent_approvals(  # noqa: PLR0913, PLR0917
     status_filter: str | None = None,
     limit: int = 100,
     offset: int = 0,
+    all_pending: bool = False,
     db: AsyncSession = Depends(get_db),
     current_entity: Entity = Depends(get_current_entity),
 ):
@@ -105,7 +131,11 @@ async def list_agent_approvals(  # noqa: PLR0913, PLR0917
 
     Use status_filter=pending for the workbench tab.
     """
-    query = select(AgentApproval).order_by(desc(AgentApproval.requested_at))
+    if all_pending:
+        status_filter = "pending"
+    # IDs reflect transaction order and break timestamp ties across agents.
+    order = AgentApproval.id if status_filter == "pending" else desc(AgentApproval.id)
+    query = select(AgentApproval).order_by(order)
     if project_id is not None:
         query = query.filter(AgentApproval.project_id == project_id)
     if agent_id is not None:
@@ -120,7 +150,7 @@ async def list_agent_approvals(  # noqa: PLR0913, PLR0917
         except ValueError:
             raise HTTPException(status_code=422, detail=f"Invalid status: {status_filter}")
 
-    result = await db.execute(query.offset(offset).limit(limit))
+    result = await db.execute(query.offset(offset).limit(None if all_pending else limit))
     return result.scalars().all()
 
 
@@ -176,12 +206,12 @@ async def resolve_agent_approval(
             status_code=409, detail="Approval was resolved by another request (concurrent modification)"
         )
 
-    if approval.session_id:
+    if approval.session_id and not approval.prompt_slot:
         other_pending = await db.scalar(
             select(AgentApproval.id)
             .where(
                 AgentApproval.session_id == approval.session_id,
-                AgentApproval.status == AgentApprovalStatus.PENDING,
+                or_(AgentApproval.status == AgentApprovalStatus.PENDING, AgentApproval.prompt_slot.is_not(None)),
                 AgentApproval.id != approval_id,
             )
             .limit(1)

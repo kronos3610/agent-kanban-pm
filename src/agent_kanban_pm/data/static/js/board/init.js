@@ -6,4 +6,9 @@
     initBoardFilters();
     initNotificationSettings();
     fetchAgentApprovals();
-    // Approvals refresh via WebSocket events only (no polling)
+    document.getElementById('approval-popup-overlay').dataset.cancelHandler = 'closeApprovalPopup';
+    // Recover missed notifications even when a socket remains half-open.
+    setInterval(function() { if (!document.hidden) fetchAgentApprovals(); }, 15000);
+    document.addEventListener('visibilitychange', function() {
+        if (!document.hidden) fetchAgentApprovals();
+    });

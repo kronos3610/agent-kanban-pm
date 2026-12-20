@@ -47,7 +47,7 @@ MIGRATED_COLUMNS = {
         "file_path",
         "command",
     ],
-    "agent_approvals": ["update_version"],
+    "agent_approvals": ["update_version", "prompt_slot", "delivery_state", "delivery_at"],
     "diff_reviews": ["work_revision", "base_revision", "diff_sha256"],
     "launch_requests": ["actor_id", "claimed_at", "claim_token", "archived_at", "override_reason"],
     "pending_events": ["consumed_at", "outbox_event_id"],

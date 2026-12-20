@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -411,6 +411,14 @@ class AgentTerminalResponse(BaseModel):
     activities: list[AgentActivityResponse]
 
 
+class TerminalObservation(BaseModel):
+    role: str = Field(min_length=1, max_length=100)
+    prompt: str | None = None
+    kind: str = "other"
+    approval_id: int | None = None
+    outcome: Literal["sent", "uncertain"] | None = None
+
+
 class AgentApprovalCreate(BaseModel):
     project_id: int
     task_id: int | None = None
@@ -430,6 +438,8 @@ class AgentApprovalResolve(BaseModel):
 
 
 class AgentApprovalResponse(BaseModel):
+    delivery_state: str | None = None
+    delivery_at: datetime | None = None
     id: int
     project_id: int
     task_id: int | None = None

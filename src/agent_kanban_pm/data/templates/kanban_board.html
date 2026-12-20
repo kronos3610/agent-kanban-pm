@@ -4,7 +4,7 @@
 
 {% block extra_css %}
 <link rel="stylesheet" href="/static/css/kanban_premium.css?v=7">
-<link rel="stylesheet" href="/static/css/board.css?v=10">
+<link rel="stylesheet" href="/static/css/board.css?v=11">
 {% endblock %}
 
 {% block content %}
@@ -22,7 +22,6 @@
   <section class="board-header-section board-simple-header">
     <div class="board-title-row">
       <div class="board-title-block">
-        <p class="board-kicker">Project workspace</p>
         <div class="d-flex align-items-center gap-2">
           <h2 id="project-title" class="m-0">{{ project.name }}</h2>
           <button class="btn-icon btn-sm" onclick="editProject()" title="Edit project" aria-label="Edit project"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 20 4.2-1 10.6-10.6a2.1 2.1 0 0 0-3-3L5.2 16z"/><path d="m14.5 6.5 3 3"/></svg></button>
@@ -224,7 +223,7 @@
 
   <section class="board-filter-bar" aria-label="Find board tasks">
     <label for="board-search">Search tasks
-      <input id="board-search" class="form-input" type="search" placeholder="Title or task ID" oninput="applyBoardFilters()">
+      <input id="board-search" class="form-input" type="search" placeholder="Search by title or task ID" oninput="applyBoardFilters()">
     </label>
     <label for="board-filter">Show
       <select id="board-filter" class="form-input" onchange="applyBoardFilters()">
@@ -282,6 +281,13 @@
             id="task-card-{{ task.id }}">
             <div class="task-compact-face" role="button" aria-haspopup="dialog" aria-controls="task-detail-panel" aria-expanded="false" onclick="toggleCardExpansion({{ task.id }})">
               <div class="task-state-indicators" id="task-indicators-{{ task.id }}"></div>
+              <div class="task-topline">
+                <span class="task-id">#{{ task.id }}</span>
+                {% if task.priority > 0 %}
+                {% set priority_name = 'low' if task.priority <= 3 else 'normal' if task.priority <= 6 else 'high' if task.priority <= 8 else 'urgent' %}
+                <span class="task-priority task-priority-{{ priority_name }}" title="Priority {{ task.priority }} of 10">{{ priority_name | capitalize }}</span>
+                {% endif %}
+              </div>
               <div class="task-header-revamp">
                 <strong class="task-title-revamp">{{ task.title }}</strong>
                 <div class="task-actions-revamp">
@@ -299,13 +305,8 @@
               </div>
               <div class="task-meta-revamp">
                 <span class="badge badge-{{ task.status.value }}" id="status-task-{{ task.id }}">
-                  {% if task.status.value == 'completed' %}&#9989;{% elif task.status.value == 'in_progress' %}&#9889;{% elif task.status.value == 'in_review' %}&#128269;{% elif task.status.value == 'blocked' %}&#128683;{% else %}&#9203;{% endif %} {{ task.status.value | status_label }}
+                  {{ task.status.value | status_label }}
                 </span>
-                {% if task.priority > 5 %}
-                <span class="badge badge-warning">&#128293; P{{ task.priority }}</span>
-                {% elif task.priority > 0 %}
-                <span class="badge">&#128204; P{{ task.priority }}</span>
-                {% endif %}
                 <span class="task-approval-badge" id="task-approval-badge-{{ task.id }}" style="display:none;cursor:pointer;" onclick="event.stopPropagation();openTaskApprovalPopup({{ task.id }})"></span>
                 <span class="task-session-chip" id="task-session-chip-{{ task.id }}" style="display:none;"></span>
               </div>
@@ -326,7 +327,7 @@
                 {% for assignee in task.assignees %}
                 <span class="badge badge-assignee badge-{{ assignee.entity_type.value }}"
                   data-entity-id="{{ assignee.id }}" title="{{ assignee.name }} ({{ assignee.entity_type.value }})">
-                  {% if assignee.entity_type.value == 'agent' %}&#129302;{% else %}&#128100;{% endif %} {{ assignee.name|truncate(15) }}
+                  {{ assignee.name|truncate(15) }}
                   <button class="btn-remove-assignee"
                     onclick="event.stopPropagation();unassignEntity({{ task.id }}, {{ assignee.id }}, this.closest('.badge'))"
                     title="Unassign">&times;</button>
@@ -344,7 +345,7 @@
                   type="button" onclick="event.stopPropagation();startTask({{ task.id }}, this, '{{ start_state.state }}')"
                   aria-label="{{ start_state.label }} for task {{ task.title }}"
                   title="{% if start_state.state == 'eligible' %}Move to To Do and queue {{ start_state.agent_name }}{% elif start_state.state == 'choose_agent' %}Choose one agent before starting{% else %}Assign an agent before starting{% endif %}">
-                  {% if start_state.state == 'eligible' %}&#9654;{% else %}&#128100;{% endif %} {{ start_state.label }}
+                  {{ start_state.label }}
                 </button>
                 {% else %}
                 <span class="task-start-state task-start-state-{{ start_state.state }}">{{ start_state.label }}</span>
@@ -354,7 +355,7 @@
               {% set launch_problem = launch_problem_by_task.get(task.id) %}
               {% if launch_problem and stage.key != 'done' %}
               <div class="task-launch-problem" role="status" onclick="event.stopPropagation()">
-                <span class="task-launch-problem-text" title="{{ launch_problem.error }}">&#9888; Agent not started: {{ launch_problem.error }}</span>
+                <span class="task-launch-problem-text" title="{{ launch_problem.error }}">Agent not started: {{ launch_problem.error }}</span>
                 <button class="btn btn-sm btn-secondary" type="button"
                   onclick="event.stopPropagation();retryLaunch({{ launch_problem.request_id }}, this)"
                   aria-label="Retry starting the agent for task {{ task.title }}">Retry</button>
@@ -363,17 +364,17 @@
               {% if git_pr_state %}
               <div class="task-git-pr-row">
                 {% if git_pr_state.state == 'request' %}
-                <button class="btn btn-sm btn-primary task-git-pr-button" type="button"
+                <button class="btn btn-sm btn-secondary task-git-pr-button" type="button"
                   onclick="event.stopPropagation();requestGitPr({{ task.id }}, this)"
                   aria-label="Request Git/PR handoff for task {{ task.title }}"
                   title="Queue the configured Git/PR agent for the current implementation revision">
-                  &#128279; {{ git_pr_state.label }}
+                  {{ git_pr_state.label }}
                 </button>
                 {% elif git_pr_state.state == 'configure' %}
                 <button class="btn btn-sm btn-secondary task-git-pr-button" type="button"
                   onclick="event.stopPropagation();openTeamModal()"
                   aria-label="Configure Git/PR agent for task {{ task.title }}">
-                  &#9881; {{ git_pr_state.label }}
+                  {{ git_pr_state.label }}
                 </button>
                 {% elif git_pr_state.state in ('queued', 'blocked', 'reserved', 'starting', 'started', 'active', 'completed', 'policy_queued') %}
                 <a class="task-git-pr-state task-git-pr-state-{{ git_pr_state.state }}"
@@ -449,15 +450,14 @@
             </div>
 
             <div class="task-footer-revamp" onclick="event.stopPropagation()">
-              <button class="btn-link" onclick="openAssignModal({{ task.id }})">&#128100; Assign</button>
+              <button class="btn-link" onclick="openAssignModal({{ task.id }})">Assign</button>
             </div>
           </div>
           {% endfor %}
 
           {% if not stage.tasks %}
           <div class="kanban-empty-placeholder text-center text-secondary">
-            <small>&#10024; Ready for new tasks</small>
-            <small style="font-size: 0.7rem; margin-top: 0.5rem; opacity: 0.7;">Drop here</small>
+            <small>No tasks</small>
           </div>
           {% endif %}
         </div>

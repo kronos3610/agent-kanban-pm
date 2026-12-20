@@ -3,7 +3,7 @@
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from agent_kanban_pm.auth import independent_supervisor
 from agent_kanban_pm.db import async_session_maker
@@ -92,7 +92,7 @@ class ApprovalHandlers:
             query = (
                 select(AgentApproval)
                 .filter(AgentApproval.status == AgentApprovalStatus.PENDING)
-                .order_by(AgentApproval.requested_at.desc())
+                .order_by(AgentApproval.id)
             )
             for field, column in (
                 ("project_id", AgentApproval.project_id),
@@ -170,12 +170,14 @@ class ApprovalHandlers:
             if cas_result.rowcount == 0:
                 return {"error": "Approval was resolved by another request (concurrent modification)"}
 
-            if approval.session_id:
+            if approval.session_id and not approval.prompt_slot:
                 other_pending = await db.scalar(
                     select(AgentApproval.id)
                     .where(
                         AgentApproval.session_id == approval.session_id,
-                        AgentApproval.status == AgentApprovalStatus.PENDING,
+                        or_(
+                            AgentApproval.status == AgentApprovalStatus.PENDING, AgentApproval.prompt_slot.is_not(None)
+                        ),
                         AgentApproval.id != approval_id,
                     )
                     .limit(1)
