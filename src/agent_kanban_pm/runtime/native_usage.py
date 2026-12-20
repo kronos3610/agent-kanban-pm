@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
+from agent_kanban_pm.runtime.model_selection import model_id
 from agent_kanban_pm.runtime.pricing import estimate
 
 
@@ -117,7 +118,8 @@ def antigravity(workspace, start, end):
                     yield (
                         cid,
                         {
-                            "model": models.pop() if len(models) == 1 else None,
+                            "model": next(iter(models)) if len(models) == 1 else None,
+                            "observed_models": sorted(m for m in models if m),
                             "cost_usd": price,
                             "cost_source": "priced" if price is not None else None,
                             "input_tokens": totals[0],
@@ -128,6 +130,28 @@ def antigravity(workspace, start, end):
                     )
         except (sqlite3.Error, OSError, TypeError, ValueError, KeyError):
             continue
+
+
+def _opencode_models(db, cid, session_model):
+    # The session default may be null or overridden mid-run. Use assistant events first.
+    try:
+        rows = db.execute(
+            """SELECT DISTINCT json_extract(data,'$.modelID') FROM message
+            WHERE session_id=? AND json_valid(data) AND json_extract(data,'$.role')='assistant'""",
+            (cid,),
+        )
+        names = {name for row in rows if (name := model_id(row[0]))}
+        if names:
+            return sorted(names)
+    except sqlite3.Error:
+        pass
+    if isinstance(session_model, str) and session_model.startswith("{"):
+        try:
+            session_model = json.loads(session_model).get("modelID")
+        except ValueError:
+            return []
+    name = model_id(session_model)
+    return [name] if name else []
 
 
 def opencode(workspace, start, end):
@@ -143,11 +167,12 @@ def opencode(workspace, start, end):
                 inp + out + reason + read + write
             ):
                 continue
-            model_name = json.loads(model).get("modelID") if model and model.startswith("{") else model
+            names = _opencode_models(db, cid, model)
             yield (
                 cid,
                 {
-                    "model": model_name,
+                    "model": names[0] if len(names) == 1 else None,
+                    "observed_models": names,
                     "input_tokens": inp + read + write,
                     "output_tokens": out + reason,
                     "reasoning_tokens": reason,
@@ -251,6 +276,7 @@ def copilot(workspace, start, end):
                 cid,
                 {
                     "model": next(iter(summary)) if len(summary) == 1 else None,
+                    "observed_models": sorted(summary),
                     "input_tokens": values[0],
                     "output_tokens": values[1],
                     "cache_read_tokens": values[2],
@@ -280,5 +306,5 @@ def pane_usage(cli, lines):
         out = usage.get("output_tokens", usage.get("outputTokens"))
         if not all(type(v) is int and 0 <= v < 2**60 for v in (inp, out)):
             continue
-        return {"input_tokens": inp, "output_tokens": out}
+        return {"input_tokens": inp, "output_tokens": out, "model": model_id(obj.get("model") or usage.get("model"))}
     return None

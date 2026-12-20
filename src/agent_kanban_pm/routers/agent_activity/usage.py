@@ -1,15 +1,19 @@
+import asyncio
+import json
 import logging
+from collections import Counter, defaultdict
+from contextlib import aclosing
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from pydantic import BaseModel, Field
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import desc, func, select
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_kanban_pm.auth import get_current_entity
-from agent_kanban_pm.db import get_db
+from agent_kanban_pm.db import async_session_maker, get_db
 from agent_kanban_pm.models import (
     AgentSession,
     Entity,
@@ -18,24 +22,47 @@ from agent_kanban_pm.models import (
     UsageRecord,
 )
 from agent_kanban_pm.runtime.adapter_loader import RETIRED_CLIS
+from agent_kanban_pm.runtime.model_selection import configured_defaults, model_id
+from agent_kanban_pm.services import telemetry
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 class UsageReport(BaseModel):
-    model: str | None = None
-    provider: str | None = None
-    input_tokens: int | None = Field(default=None, ge=0)
-    output_tokens: int | None = Field(default=None, ge=0)
-    cache_read_tokens: int | None = Field(default=None, ge=0)
-    cache_write_tokens: int | None = Field(default=None, ge=0)
-    reasoning_tokens: int | None = Field(default=None, ge=0)
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    mode: Literal["cumulative", "delta"] = "cumulative"
+    event_id: str | None = Field(default=None, min_length=1, max_length=240, pattern=r"^[a-zA-Z0-9._:-]+$")
+    model: str | None = Field(default=None, max_length=200)
+    provider: str | None = Field(default=None, max_length=100)
+    input_tokens: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    output_tokens: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    cache_read_tokens: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    cache_write_tokens: int | None = Field(default=None, ge=0, le=2**63 - 1)
+    reasoning_tokens: int | None = Field(default=None, ge=0, le=2**63 - 1)
     cost_usd: float | None = Field(default=None, ge=0)
     cost_source: Literal["reported", "priced"] | None = None
     source: Literal["reported", "transcript", "db", "pane"] = "reported"
     external_session_id: str = Field(default="session", min_length=1, max_length=255)
     attribution: Literal["exact", "approximate"] = "exact"
+
+    @model_validator(mode="after")
+    def validate_event(self):
+        if self.mode == "delta":
+            if not self.event_id or self.source != "reported" or self.external_session_id != "session":
+                raise ValueError("Delta reports require event_id and use the default source and session")
+            if all(getattr(self, k) is None for k in (*telemetry.COUNTERS, "cost_usd")):
+                raise ValueError("Delta must include a count or cost")
+        elif self.event_id is not None:
+            raise ValueError("event_id is only valid for delta reports")
+        if (
+            self.input_tokens is not None
+            and (self.cache_read_tokens or 0) + (self.cache_write_tokens or 0) > self.input_tokens
+        ):
+            raise ValueError("Cache counts must be included in input_tokens")
+        if self.output_tokens is not None and (self.reasoning_tokens or 0) > self.output_tokens:
+            raise ValueError("Reasoning must be included in output_tokens")
+        return self
 
 
 class QuotaReport(BaseModel):
@@ -112,62 +139,30 @@ async def report_session_usage(
     db: AsyncSession = Depends(get_db),
     current_entity: Entity = Depends(get_current_entity),
 ):
-    """Upsert cumulative counters so re-reporting never double-counts."""
+    """Upsert cumulative counters or report one immutable delta per event ID."""
     current_entity = _require_authenticated(current_entity)
     agent_session = await db.get(AgentSession, session_id)
     if not agent_session:
         raise HTTPException(status_code=404, detail="Session not found")
     if current_entity.entity_type == EntityType.AGENT and current_entity.id != agent_session.agent_id:
         raise HTTPException(status_code=403, detail="Agents can only report their own usage")
-    entity = await db.get(Entity, agent_session.agent_id)
-    record = await db.scalar(
-        select(UsageRecord).where(
-            UsageRecord.session_id == session_id,
-            UsageRecord.source == report.source,
-            UsageRecord.external_session_id == report.external_session_id,
-        )
-    )
-    values = report.model_dump(exclude_unset=True)
-    values.update(source=report.source, external_session_id=report.external_session_id)
+    entity = await _agent(db, agent_session.agent_id)
+    delta = report.mode == "delta"
+    values = report.model_dump(exclude={"mode", "event_id", "source", "external_session_id"}, exclude_unset=not delta)
     if report.cost_usd is not None:
         values["cost_source"] = report.cost_source or "reported"
-    if record is None:
-        record = UsageRecord(
-            session_id=session_id,
-            task_id=agent_session.task_id,
-            project_id=agent_session.project_id,
-            agent_id=agent_session.agent_id,
-            role=agent_session.assigned_role,
-            cli=entity.name if entity else f"agent-{agent_session.agent_id}",
-            **values,
+    try:
+        record, changed = await telemetry.write_usage(
+            db,
+            session_id,
+            entity.name,
+            "delta" if delta else report.source,
+            "event:" + report.event_id if delta else report.external_session_id,
+            values,
         )
-        db.add(record)
-        try:
-            await db.flush()
-        except IntegrityError:
-            await db.rollback()
-            agent_session = await db.get(AgentSession, session_id)
-            record = await db.scalar(
-                select(UsageRecord).where(
-                    UsageRecord.session_id == session_id,
-                    UsageRecord.source == report.source,
-                    UsageRecord.external_session_id == report.external_session_id,
-                )
-            )
-            if record is None:
-                raise
-            for key, value in values.items():
-                setattr(record, key, value)
-            record.captured_at = datetime.now(UTC)
-    else:
-        for key, value in values.items():
-            setattr(record, key, value)
-        record.captured_at = datetime.now(UTC)
-    if report.model and agent_session is not None:
-        agent_session.resolved_model = report.model
-    await db.commit()
-    await db.refresh(record)
-    return {"id": record.id, "session_id": session_id, "captured_at": _dt(record.captured_at)}
+    except telemetry.UsageConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"id": record.id, "session_id": session_id, "captured_at": _dt(record.captured_at), "changed": changed}
 
 
 @router.post("/quota", status_code=status.HTTP_201_CREATED)
@@ -177,6 +172,8 @@ async def report_agent_quota(
     current_entity: Entity = Depends(get_current_entity),
 ):
     current_entity = _require_authenticated(current_entity)
+    if report.cli.lower() in RETIRED_CLIS:
+        raise HTTPException(status_code=404, detail="Agent not found")
     if current_entity.entity_type == EntityType.AGENT and current_entity.name != report.cli:
         raise HTTPException(status_code=403, detail="Agents can only report their own quota")
     agent = await db.scalar(
@@ -193,6 +190,7 @@ async def report_agent_quota(
     db.add(snapshot)
     await db.commit()
     await db.refresh(snapshot)
+    await telemetry.notify()
     return _quota_payload(snapshot)
 
 
@@ -207,10 +205,16 @@ async def get_agent_quota(
 
 def _preferred(rows):
     """Use one source per session. A session total supersedes that source's components."""
+    deltas = [r for r in rows if r.source == "delta"]
+    if deltas:
+        return deltas
     with_tokens = [r for r in rows if r.input_tokens is not None or r.output_tokens is not None]
     candidates = with_tokens or rows
     priority = {"reported": 4, "db": 3, "transcript": 2, "pane": 1}
-    best = max(candidates, key=lambda r: (r.attribution == "exact", priority.get(r.source, 0), r.id))
+    best = max(
+        candidates,
+        key=lambda r: (r.source == "reported", r.attribution == "exact", priority.get(r.source, 0), r.id),
+    )
     selected = [r for r in candidates if r.source == best.source]
     return [r for r in selected if r.external_session_id == "session"] or selected
 
@@ -219,34 +223,50 @@ def _preferred(rows):
 async def get_agent_usage(
     project_id: int | None = None,
     task_id: int | None = None,
+    agent_id: int | None = None,
     db: AsyncSession = Depends(get_db),
     current_entity: Entity = Depends(get_current_entity),
 ):
     """Return authenticated, dashboard-ready per-agent token totals."""
     _require_authenticated(current_entity)
     filters = []
+    if agent_id is not None:
+        filters.append(UsageRecord.agent_id == agent_id)
     if project_id is not None:
         filters.append(UsageRecord.project_id == project_id)
     if task_id is not None:
         filters.append(UsageRecord.task_id == task_id)
 
     records = (await db.scalars(select(UsageRecord).where(*filters).order_by(UsageRecord.id))).all()
-    session_query = select(Entity.name, func.count(AgentSession.id)).join(
-        AgentSession, AgentSession.agent_id == Entity.id
-    )
+    session_query = select(
+        Entity.name, AgentSession.model, AgentSession.resolved_model, AgentSession.observed_models
+    ).join(AgentSession, AgentSession.agent_id == Entity.id)
+    if agent_id is not None:
+        session_query = session_query.where(AgentSession.agent_id == agent_id)
     if project_id is not None:
         session_query = session_query.where(AgentSession.project_id == project_id)
     if task_id is not None:
         session_query = session_query.where(AgentSession.task_id == task_id)
-    counts = dict((await db.execute(session_query.group_by(Entity.name))).all())
+    counts = Counter()
+    observed = defaultdict(set)
+    requested = defaultdict(set)
+    for cli, model, resolved, history in await db.execute(session_query):
+        counts[cli] += 1
+        observed[cli].update(m for value in [resolved, *(history or [])] if (m := model_id(value)))
+        if not resolved and not history and model != cli + "-default" and (name := model_id(model)):
+            requested[cli].add(name)
     from agent_kanban_pm.runtime.preferences import load_preferences
     from agent_kanban_pm.runtime.pricing import AS_OF, estimate
 
     configured: dict[str, set[str]] = {}
+    role_models = defaultdict(set)
     routing: dict[str, list[dict]] = {}
     prefs = load_preferences()
     if prefs:
         for role, assignment in prefs.get_role_assignments().items():
+            for choice in [assignment, *assignment.fallbacks]:
+                if choice.model != choice.agent + "-default" and (name := model_id(choice.model)):
+                    role_models[choice.agent].add(name)
             configured.setdefault(assignment.agent, set()).add(role)
             candidates = [assignment.agent] + [item.agent for item in assignment.fallbacks]
             if assignment.fallbacks:
@@ -266,9 +286,18 @@ async def get_agent_usage(
     for record in records:
         configured.setdefault(record.cli, set())
 
+    identities = dict(
+        (await db.execute(select(Entity.name, Entity.id).where(Entity.entity_type == EntityType.AGENT))).all()
+    )
+    if agent_id is not None:
+        agent = await _agent(db, agent_id)
+        configured.setdefault(agent.name, set())
+    defaults = await asyncio.to_thread(configured_defaults, tuple(configured))
+
     def empty(cli, roles=()):
         return {
             "cli": cli,
+            "agent_id": identities.get(cli),
             "roles": set(roles),
             "sessions": 0,
             "input_tokens": 0,
@@ -289,7 +318,10 @@ async def get_agent_usage(
             "sources": set(),
             "known": set(),
             "tracked": False,
-            "models": set(),
+            "models": observed[cli],
+            "requested_models": sorted(requested[cli]),
+            "configured_models": sorted(role_models[cli]),
+            "default_model": defaults.get(cli),
             "routing": routing.get(cli, []),
         }
 
@@ -308,8 +340,8 @@ async def get_agent_usage(
         for row in selected:
             if row.role:
                 item["roles"].add(row.role)
-            if row.model:
-                item["models"].add(row.model)
+            if name := model_id(row.model):
+                item["models"].add(name)
             item["sources"].add(row.source)
             inputs = row.input_tokens
             if row.cli == "claude" and row.source == "transcript" and inputs is not None:
@@ -332,13 +364,17 @@ async def get_agent_usage(
                     row.cache_read_tokens,
                     row.cache_write_tokens,
                     observed=row.captured_at,
+                    request_input=inputs if row.source == "delta" else None,
                 )
             costs.append((cost, row.cost_usd is not None and row.cost_source != "priced"))
         # A separately reported session charge takes precedence over estimates.
         charges = [
             r
             for r in rows
-            if r.external_session_id == "session" and r.cost_usd is not None and r.cost_source != "priced"
+            if r.source == "reported"
+            and r.external_session_id == "session"
+            and r.cost_usd is not None
+            and r.cost_source != "priced"
         ]
         if charges:
             costs = [(charges[-1].cost_usd, True)]
@@ -358,7 +394,7 @@ async def get_agent_usage(
     }
     result = []
     for cli in sorted(totals):
-        if cli.lower() in RETIRED_CLIS:
+        if cli.lower() in RETIRED_CLIS or (agent_id is not None and cli != agent.name):
             continue
         item = totals[cli]
         item["roles"] = sorted(item["roles"])
@@ -382,3 +418,118 @@ async def get_agent_usage(
         item["quota"] = quotas.get(cli)
         result.append(item)
     return result
+
+
+async def _agent(db, agent_id):
+    agent = await db.get(Entity, agent_id)
+    if not agent or agent.entity_type != EntityType.AGENT or agent.name.lower() in RETIRED_CLIS:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return agent
+
+
+async def _adapter(name):
+    from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
+
+    return next((adapter for adapter in await asyncio.to_thread(load_all_adapters) if adapter.name == name), None)
+
+
+@router.get("/{agent_id}/models")
+async def agent_models(
+    agent_id: int,
+    project_id: int | None = None,
+    task_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_entity: Entity = Depends(get_current_entity),
+):
+    """Distinguish model IDs observed in the selected scope from current local preferences."""
+    rows = await get_agent_usage(project_id, task_id, agent_id, db, current_entity)
+    row = rows[0]
+    adapter = await _adapter(row["cli"])
+    declared = (
+        sorted({m.id for m in adapter.models if model_id(m.id) and m.id != adapter.name + "-default"})
+        if adapter
+        else []
+    )
+    return {
+        k: row[k] for k in ("agent_id", "cli", "models", "requested_models", "configured_models", "default_model")
+    } | {"adapter_models": declared}
+
+
+@router.get("/{agent_id}/capabilities")
+async def agent_capabilities(
+    agent_id: int, db: AsyncSession = Depends(get_db), current_entity: Entity = Depends(get_current_entity)
+):
+    """Describe the installed adapter without exposing command arguments or credentials."""
+    from agent_kanban_pm.runtime.usage_collectors import collector_type
+
+    _require_authenticated(current_entity)
+    agent = await _agent(db, agent_id)
+    adapter = await _adapter(agent.name)
+    return {
+        "agent_id": agent_id,
+        "cli": agent.name,
+        "active": agent.is_active,
+        "capabilities": adapter.capabilities if adapter else [],
+        "roles": adapter.roles if adapter else [],
+        "modes": adapter.modes if adapter else [],
+        "model_selection": bool(adapter and adapter.invoke.model_flag),
+        "telemetry": {
+            "report_modes": ["cumulative", "delta"],
+            "local_collector": collector_type(agent.name),
+            "native_quota": agent.name in ("codex", "antigravity", "agy"),
+        },
+    }
+
+
+@router.get("/usage/stream")
+async def stream_usage(
+    project_id: int | None = None,
+    task_id: int | None = None,
+    agent_id: int | None = None,
+    db: AsyncSession = Depends(get_db),
+    current_entity: Entity = Depends(get_current_entity),
+):
+    """Server-sent full snapshots. Reconnect to resume from the latest ledger state."""
+    _require_authenticated(current_entity)
+    if agent_id is not None:
+        await _agent(db, agent_id)
+    await db.close()
+
+    async def snapshots():
+        async with aclosing(telemetry.changes(project_id)) as updates:
+            async for changed in updates:
+                if not changed:
+                    yield ": keepalive\n\n"
+                    continue
+                async with async_session_maker() as reader:
+                    rows = await get_agent_usage(project_id, task_id, agent_id, reader, current_entity)
+                yield f"event: usage\ndata: {json.dumps(rows)}\n\n"
+
+    return StreamingResponse(
+        snapshots(), media_type="text/event-stream", headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    )
+
+
+pricing_router = APIRouter(tags=["pricing"])
+
+
+@pricing_router.get("/pricing")
+async def pricing(current_entity: Entity = Depends(get_current_entity)):
+    """Versioned USD rates used to estimate text API cost."""
+    from agent_kanban_pm.runtime.pricing import AS_OF, RATES, rate_for
+
+    _require_authenticated(current_entity)
+    now = datetime.now(UTC)
+    rates = {}
+    for name in sorted(RATES):
+        rate = rate_for(name, observed=now)
+        entry = rate._asdict()
+        for limit in (100000, 200000, 272000):
+            long = rate_for(name, observed=now, request_input=limit + 1)
+            if long != rate:
+                entry.update(long_context_above=limit, long_context=long._asdict())
+                break
+        if rate.write is not None:
+            entry["write_1h"] = rate.input * 2
+        rates[name] = entry
+    return {"as_of": AS_OF, "currency": "USD", "unit": "per_million_tokens", "rates": rates}

@@ -18,13 +18,14 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select
 
 from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.models import AgentSession, Entity, QuotaSnapshot, UsageRecord
 from agent_kanban_pm.runtime import native_usage
 from agent_kanban_pm.runtime.adapter_loader import RETIRED_CLIS
 from agent_kanban_pm.runtime.pricing import estimate
+from agent_kanban_pm.services import telemetry
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,7 @@ class CollectedUsage:
     source: str
     external_session_id: str
     model: str | None = None
+    observed_models: list[str] = field(default_factory=list)
     cost_usd: float | None = None
     cost_source: str | None = None
     attribution: str = "approximate"
@@ -208,6 +210,7 @@ def _collect_codex(
                 source="transcript",
                 external_session_id=external_id,
                 model=next(iter(models)) if len(models) == 1 else None,
+                observed_models=sorted(models),
                 input_tokens=_number(totals.get("input_tokens")),
                 output_tokens=_number(totals.get("output_tokens")),
                 cache_read_tokens=_number(totals.get("cached_input_tokens")),
@@ -299,6 +302,7 @@ def _collect_claude(
                 source="transcript",
                 external_session_id=external_id,
                 model=next(iter(models)) if len(models) == 1 else None,
+                observed_models=sorted(models),
                 cost_usd=price,
                 cost_source="priced" if price is not None else None,
                 input_tokens=totals["input"],
@@ -317,6 +321,12 @@ _READERS = {
     "goose": native_usage.goose,
     "crush": native_usage.crush,
 }
+
+
+def collector_type(cli):
+    if cli in ("codex", "claude", "copilot"):
+        return "transcript"
+    return "db" if cli in _READERS else "pane"
 
 
 def _collect(cli, workspace, started_at, ended_at, *, excluded_ids=None, binding=None):
@@ -354,7 +364,7 @@ async def _snapshot(db, session, cli, end):
     from agent_kanban_pm.models import AgentActivity
 
     binding = _binding(cli, session.launch_spec_json)
-    if cli not in (*_READERS, "codex", "claude"):
+    if collector_type(cli) == "pane":
         chunks = await db.scalars(
             select(AgentActivity.message)
             .where(AgentActivity.session_id == session.id, AgentActivity.source == "tmux_pane")
@@ -385,75 +395,19 @@ async def _snapshot(db, session, cli, end):
 
 
 async def _persist(db, sid, cli, snapshot):
-    # Serialize claims before checking whether another task already owns the CLI session.
-    await db.execute(update(AgentSession).where(AgentSession.id == sid).values(last_seen_at=AgentSession.last_seen_at))
-    session = await db.get(AgentSession, sid)
-    if not session:
-        return
-    rows = (
-        await db.scalars(
-            select(UsageRecord).where(
-                UsageRecord.cli == cli,
-                UsageRecord.source == snapshot.source,
-                or_(UsageRecord.session_id == sid, UsageRecord.external_session_id == snapshot.external_session_id),
-            )
-        )
-    ).all()
-    if any(row.session_id != sid or row.external_session_id != snapshot.external_session_id for row in rows):
-        return
-    record = (
-        rows[0]
-        if rows
-        else UsageRecord(
-            session_id=sid,
-            task_id=session.task_id,
-            project_id=session.project_id,
-            agent_id=session.agent_id,
-            role=session.assigned_role,
-            cli=cli,
-            source=snapshot.source,
-            external_session_id=snapshot.external_session_id,
-        )
+    values = {key: getattr(snapshot, key) for key in (*telemetry.COUNTERS, "model", "cost_usd", "attribution")}
+    values["cost_source"] = (snapshot.cost_source or "reported") if snapshot.cost_usd is not None else None
+    await telemetry.write_usage(
+        db,
+        sid,
+        cli,
+        snapshot.source,
+        snapshot.external_session_id,
+        values,
+        models=snapshot.observed_models,
+        quotas=snapshot.quotas,
+        local=True,
     )
-    if rows and any(
-        (getattr(record, key) or 0) > (getattr(snapshot, key) or 0) for key in ("input_tokens", "output_tokens")
-    ):
-        return
-    if (
-        rows
-        and record.cost_source == "reported"
-        and record.cost_usd is not None
-        and (snapshot.cost_source == "priced" or snapshot.cost_usd is None)
-    ):
-        snapshot.cost_usd = record.cost_usd
-        snapshot.cost_source = "reported"
-    for key in (
-        "model",
-        "input_tokens",
-        "output_tokens",
-        "cache_read_tokens",
-        "cache_write_tokens",
-        "reasoning_tokens",
-        "attribution",
-        "cost_usd",
-    ):
-        setattr(record, key, getattr(snapshot, key))
-    record.cost_source = (snapshot.cost_source or "reported") if record.cost_usd is not None else None
-    record.captured_at = datetime.now(UTC)
-    db.add(record)
-    if snapshot.model:
-        session.resolved_model = snapshot.model
-    for quota in snapshot.quotas:
-        latest = await db.scalar(
-            select(QuotaSnapshot)
-            .where(QuotaSnapshot.cli == cli, QuotaSnapshot.window == quota["window"])
-            .order_by(QuotaSnapshot.observed_at.desc())
-            .limit(1)
-        )
-        if latest and latest.observed_at >= quota["observed_at"]:
-            continue
-        db.add(QuotaSnapshot(agent_id=session.agent_id, cli=cli, source=snapshot.source, **quota))
-    await db.commit()
 
 
 async def collect_session_usage(session_id: int):
@@ -523,6 +477,8 @@ async def _refresh_agy(cli, aid):
         for quota in quotas:
             db.add(QuotaSnapshot(agent_id=aid, cli=cli, source="reported", observed_at=datetime.now(UTC), **quota))
         await db.commit()
+    if quotas:
+        await telemetry.notify()
 
 
 async def recover_usage():
@@ -535,7 +491,17 @@ async def recover_usage():
                 .where(
                     AgentSession.ended_at.is_not(None),
                     Entity.name.in_([*_READERS, "codex", "claude"]),
-                    ~select(UsageRecord.id).where(UsageRecord.session_id == AgentSession.id).exists(),
+                    or_(
+                        ~select(UsageRecord.id).where(UsageRecord.session_id == AgentSession.id).exists(),
+                        select(UsageRecord.id)
+                        .where(
+                            UsageRecord.session_id == AgentSession.id,
+                            UsageRecord.source.in_(("db", "transcript")),
+                            UsageRecord.model.is_(None),
+                            AgentSession.observed_models.is_(None),
+                        )
+                        .exists(),
+                    ),
                 )
                 .order_by(AgentSession.ended_at.desc())
                 .limit(30)

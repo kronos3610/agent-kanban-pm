@@ -19,7 +19,7 @@ def _run(connection) -> None:
         connection=connection,
         target_metadata=target_metadata,
         # SQLite cannot ALTER most things in place; batch mode rebuilds tables.
-        render_as_batch=True,
+        render_as_batch=connection.dialect.name == "sqlite",
         compare_type=True,
     )
     with context.begin_transaction():
@@ -34,12 +34,12 @@ def run_migrations_online() -> None:
 
     from agent_kanban_pm.db import DATABASE_URL
 
-    engine = create_engine(DATABASE_URL.replace("+aiosqlite", ""), poolclass=pool.NullPool)
+    engine = create_engine(DATABASE_URL, poolclass=pool.NullPool)
     with engine.connect() as conn:
         _run(conn)
     engine.dispose()
 
 
 if context.is_offline_mode():
-    raise RuntimeError("Offline (--sql) migrations are not supported for SQLite batch mode.")
+    raise RuntimeError("Offline (--sql) migrations are not supported.")
 run_migrations_online()

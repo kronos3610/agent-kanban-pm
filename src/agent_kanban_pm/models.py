@@ -2,6 +2,7 @@ import enum
 from datetime import UTC, datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     Column,
     DateTime,
@@ -71,7 +72,7 @@ class Entity(Base):
     skills = Column(Text, nullable=True)  # Comma-separated skills
     role = Column(SQLEnum(Role), default=Role.WORKER, nullable=False)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     # Relationships
     assigned_tasks = relationship("Task", secondary=task_assignments, back_populates="assignees")
@@ -101,8 +102,8 @@ class AgentConnection(Base):
     subscribed_events = Column(Text)  # JSON array: ["task_moved", "task_assigned"]
     subscribed_projects = Column(Text)  # JSON array of project IDs, null = all
     status = Column(SQLEnum(ConnectionStatus), default=ConnectionStatus.OFFLINE)
-    last_seen = Column(DateTime)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    last_seen = Column(DateTime(timezone=True))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     entity = relationship("Entity", back_populates="connections")
 
@@ -117,9 +118,9 @@ class Project(Base):
     creator_id = Column(Integer, ForeignKey("entities.id"))
     # Legacy column: projects are no longer approved or rejected.
     approval_status = Column(SQLEnum(ApprovalStatus), default=ApprovalStatus.APPROVED)
-    is_demo = Column(Boolean, default=False, nullable=False, server_default=text("0"))
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
+    is_demo = Column(Boolean, default=False, nullable=False, server_default=text("false"))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
     # Relationships
     creator = relationship("Entity", back_populates="created_projects")
@@ -136,7 +137,7 @@ class Stage(Base):
     description = Column(Text, nullable=True)
     order = Column(Integer, nullable=False)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"))
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     # Relationships
     project = relationship("Project", back_populates="stages")
@@ -166,9 +167,9 @@ class Task(Base):
         "version_id_col": version,
         "version_id_generator": lambda value: 0 if value is None else value + 1,
     }
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
-    completed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
+    completed_at = Column(DateTime(timezone=True), nullable=True)
 
     # Relationships
     project = relationship("Project", back_populates="tasks")
@@ -187,7 +188,7 @@ class TaskLog(Base):
     task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"))
     message = Column(Text, nullable=False)
     log_type = Column(String(50), default="info")  # info, error, thought, action
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     # Relationships
     task = relationship("Task", back_populates="logs")
@@ -257,7 +258,7 @@ class AgentHeartbeat(Base):
     task_id = Column(Integer, ForeignKey("tasks.id", ondelete="SET NULL"), nullable=True)
     status_type = Column(SQLEnum(AgentStatusType), default=AgentStatusType.IDLE, nullable=False)
     message = Column(Text, nullable=True)
-    updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
     agent = relationship("Entity")
     task = relationship("Task")
@@ -295,16 +296,17 @@ class AgentSession(Base):
     handoff_artifacts_json = Column(Text, nullable=True)
     handoff_state = Column(String(32), nullable=True)
     handoff_summary = Column(Text, nullable=True)
-    handoff_received_at = Column(DateTime, nullable=True)
+    handoff_received_at = Column(DateTime(timezone=True), nullable=True)
     status = Column(SQLEnum(AgentSessionStatus), default=AgentSessionStatus.ACTIVE, nullable=False)
     command = Column(Text, nullable=True)
     model = Column(String(255), nullable=True)
     resolved_model = Column(String(255), nullable=True)
+    observed_models = Column(JSON, nullable=True)
     mode = Column(String(50), nullable=True)
-    started_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    ended_at = Column(DateTime, nullable=True)
+    started_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    ended_at = Column(DateTime(timezone=True), nullable=True)
     exit_code = Column(Integer, nullable=True)
-    last_seen_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    last_seen_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     agent = relationship("Entity")
     project = relationship("Project")
@@ -347,7 +349,7 @@ class UsageRecord(Base):
     source = Column(String(32), nullable=False, default="reported")
     external_session_id = Column(String(255), nullable=False, default="session")
     attribution = Column(String(32), nullable=False, default="exact")
-    captured_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
+    captured_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
 
     session = relationship("AgentSession")
     task = relationship("Task")
@@ -371,9 +373,9 @@ class QuotaSnapshot(Base):
     window = Column(String(50), nullable=False, default="primary")
     used_percent = Column(Float, nullable=False)
     window_minutes = Column(Integer, nullable=True)
-    resets_at = Column(DateTime, nullable=True)
+    resets_at = Column(DateTime(timezone=True), nullable=True)
     source = Column(String(32), nullable=False, default="reported")
-    observed_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
+    observed_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
 
     agent = relationship("Entity")
 
@@ -390,7 +392,7 @@ class ProjectWorkspace(Base):
     is_primary = Column(Boolean, default=False, nullable=False)
     allowed_patterns = Column(Text, nullable=True)
     blocked_patterns = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     project = relationship("Project")
 
@@ -408,7 +410,7 @@ class OrchestrationDecision(Base):
     rationale = Column(Text, nullable=False)
     affected_task_ids = Column(Text, nullable=True)
     affected_agent_ids = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     project = relationship("Project")
     manager_agent = relationship("Entity")
@@ -434,9 +436,9 @@ class TaskLease(Base):
     agent_id = Column(Integer, ForeignKey("entities.id", ondelete="CASCADE"), nullable=False, index=True)
     session_id = Column(Integer, ForeignKey("agent_sessions.id", ondelete="SET NULL"), nullable=True, index=True)
     status = Column(SQLEnum(LeaseStatus), default=LeaseStatus.ACTIVE, nullable=False)
-    expires_at = Column(DateTime, nullable=False)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    released_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    released_at = Column(DateTime(timezone=True), nullable=True)
 
     task = relationship("Task")
     agent = relationship("Entity")
@@ -455,7 +457,7 @@ class ActivitySummary(Base):
     summary = Column(Text, nullable=False)
     from_activity_id = Column(Integer, ForeignKey("agent_activities.id", ondelete="SET NULL"), nullable=True)
     to_activity_id = Column(Integer, ForeignKey("agent_activities.id", ondelete="SET NULL"), nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     project = relationship("Project")
     task = relationship("Task")
@@ -476,8 +478,8 @@ class AgentCheckpoint(Base):
     summary = Column(Text, nullable=False)
     terminal_tail = Column(Text, nullable=True)
     payload_json = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
     agent = relationship("Entity")
     project = relationship("Project")
@@ -502,7 +504,7 @@ class AgentActivity(Base):
     workspace_path = Column(Text, nullable=True)
     file_path = Column(Text, nullable=True)
     command = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     agent = relationship("Entity")
     session = relationship("AgentSession")
@@ -524,9 +526,9 @@ class UserContribution(Base):
     title = Column(Text, nullable=False)
     url = Column(Text, nullable=True)
     status = Column(String(50), nullable=True)
-    created_at_external = Column(DateTime, nullable=True)
-    updated_at_external = Column(DateTime, nullable=True)
-    recorded_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    created_at_external = Column(DateTime(timezone=True), nullable=True)
+    updated_at_external = Column(DateTime(timezone=True), nullable=True)
+    recorded_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     project = relationship("Project")
     entity = relationship("Entity")
@@ -553,8 +555,8 @@ class PendingEvent(Base):
     event_type = Column(String(100), nullable=False)
     payload = Column(Text, nullable=False)  # JSON
     project_id = Column(Integer, nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    consumed_at = Column(DateTime, nullable=True, default=None, index=True)  # Soft-delete: set on read
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    consumed_at = Column(DateTime(timezone=True), nullable=True, default=None, index=True)  # Soft-delete: set on read
 
 
 class DiffReviewStatus(str, enum.Enum):
@@ -595,7 +597,7 @@ class AgentApproval(Base):
     # Only the currently displayed terminal prompt occupies a slot.
     prompt_slot = Column(String(255), nullable=True)
     delivery_state = Column(String(32), nullable=True)
-    delivery_at = Column(DateTime, nullable=True)
+    delivery_at = Column(DateTime(timezone=True), nullable=True)
 
     id = Column(Integer, primary_key=True)
     project_id = Column(Integer, ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -610,8 +612,8 @@ class AgentApproval(Base):
     payload_json = Column(Text, nullable=True)
     status = Column(SQLEnum(AgentApprovalStatus), default=AgentApprovalStatus.PENDING, nullable=False, index=True)
     update_version = Column(Integer, default=0, nullable=False)
-    requested_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
-    resolved_at = Column(DateTime, nullable=True)
+    requested_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
     resolved_by_entity_id = Column(Integer, ForeignKey("entities.id", ondelete="SET NULL"), nullable=True)
     response_message = Column(Text, nullable=True)
 
@@ -641,8 +643,8 @@ class DiffReview(Base):
     status = Column(SQLEnum(DiffReviewStatus), default=DiffReviewStatus.PENDING, nullable=False)
     review_notes = Column(Text, nullable=True)
     is_critical = Column(Boolean, default=False, nullable=False)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    reviewed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
 
     project = relationship("Project")
     task = relationship("Task")
@@ -675,8 +677,8 @@ class StagePolicy(Base):
     review_mode = Column(SQLEnum(ReviewMode), default=ReviewMode.NONE, nullable=True)
     allow_parallel = Column(Boolean, default=False, nullable=False)
     requires_orchestrator_move = Column(Boolean, default=True, nullable=False)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
-    updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
 
     project = relationship("Project")
     stage = relationship("Stage")
@@ -689,7 +691,7 @@ class Comment(Base):
     content = Column(Text, nullable=False)
     task_id = Column(Integer, ForeignKey("tasks.id", ondelete="CASCADE"))
     author_id = Column(Integer, ForeignKey("entities.id"))
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     # Relationships
     task = relationship("Task", back_populates="comments")
@@ -702,12 +704,12 @@ class OutboxEvent(Base):
     __tablename__ = "outbox_events"
     id = Column(Integer, primary_key=True)
     payload = Column(Text, nullable=False)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
-    delivered_at = Column(DateTime, nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
+    delivered_at = Column(DateTime(timezone=True), nullable=True, index=True)
     attempts = Column(Integer, default=0, nullable=False)
-    retry_at = Column(DateTime, nullable=True)
+    retry_at = Column(DateTime(timezone=True), nullable=True)
     last_error = Column(Text, nullable=True)
-    claimed_at = Column(DateTime, nullable=True, index=True)
+    claimed_at = Column(DateTime(timezone=True), nullable=True, index=True)
     claim_token = Column(String(64), nullable=True)
 
 
@@ -719,7 +721,7 @@ class OutboxDelivery(Base):
     id = Column(Integer, primary_key=True)
     event_id = Column(Integer, ForeignKey("outbox_events.id", ondelete="CASCADE"), nullable=False, index=True)
     channel = Column(String(255), nullable=False)
-    delivered_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
+    delivered_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
 
 
 class LaunchRequest(Base):
@@ -737,10 +739,10 @@ class LaunchRequest(Base):
     override_reason = Column(Text, nullable=True)
     status = Column(String(32), default="queued", nullable=False, index=True)
     attempts = Column(Integer, default=0, nullable=False)
-    retry_at = Column(DateTime, nullable=True)
+    retry_at = Column(DateTime(timezone=True), nullable=True)
     last_error = Column(Text, nullable=True)
     session_id = Column(Integer, nullable=True, index=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
-    claimed_at = Column(DateTime, nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False)
+    claimed_at = Column(DateTime(timezone=True), nullable=True, index=True)
     claim_token = Column(String(64), nullable=True)
-    archived_at = Column(DateTime, nullable=True, index=True)
+    archived_at = Column(DateTime(timezone=True), nullable=True, index=True)

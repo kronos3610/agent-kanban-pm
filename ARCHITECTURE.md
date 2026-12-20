@@ -1,217 +1,272 @@
-# Architecture
+# Agent Kanban PM architecture
 
-Agent Kanban PM is a local-first coordination runtime for human and CLI-agent
-project work. The server records durable state, exposes REST/WebSocket/MCP
-interfaces, starts assigned local agents, streams their terminal output, and
-applies deterministic lifecycle rules such as session completion and standard
-stage handoff. The orchestrator agent owns planning, task splitting, assignment
-strategy, and escalation decisions.
+Agent Kanban PM runs on one trusted machine. A FastAPI process schedules
+local CLI agents, a PostgreSQL database records their work, and Git worktrees
+hold the changes under review. The browser can disconnect without stopping a
+task. The server can restart and recover durable requests, but a live terminal
+still depends on its runner.
 
-## Runtime
+Three questions have different answers throughout the system.
 
-```text
-┌──────────────────────────────────────────────────────────────────┐
-│ Local machine                                                     │
-│                                                                  │
-│  ┌───────────────┐        REST / WS          ┌─────────────────┐ │
-│  │ Browser UI    │◄────────────────────────►│ FastAPI server   │ │
-│  └───────────────┘                           │ + SQLite        │ │
-│                                              └───────┬─────────┘ │
-│  ┌───────────────┐          MCP / REST               │ events    │
-│  │ Orchestrator  │◄──────────────────────────────────┘ state     │
-│  │ CLI agent     │                                               │
-│  └───────┬───────┘                                               │
-│          │ creates cards, assigns roles, records decisions        │
-│          ▼                                                       │
-│  ┌─────────────────────────────────────────────────────────────┐ │
-│  │ Assignment launcher + session streamer                      │ │
-│  │ tmux when available, native PTY fallback otherwise           │ │
-│  └───────┬────────────┬───────────────┬──────────────┬────────┘ │
-│          ▼            ▼               ▼              ▼          │
-│       Worker          UI          Test/Review       Git/PR       │
-│       agent         agent            agents         agent        │
-│          │            │               │              │          │
-│          └──── per-task git worktrees + STATUS.md handoff ──────┘
-└──────────────────────────────────────────────────────────────────┘
+| Question | Evidence |
+| --- | --- |
+| Who should work on this task? | The assignment, role configuration and stage policy |
+| What is running now? | An open agent session, its lease and the runner's actual state |
+| Can the card advance? | A validated handoff and the evidence required for the current revision |
+
+For installation and operator commands, see the [README](README.md).
+For implementation details, follow the source links in each section.
+
+## Processes and ownership
+
+```mermaid
+flowchart TB
+    UI["Browser"] <-->|"HTTP, WebSocket, SSE"| API["FastAPI server"]
+    CLI["Orchestrator and specialist CLIs"] -->|"REST"| API
+    CLI -->|"Tool calls"| MCP["MCP server"]
+    API --> S["Shared application services"]
+    MCP --> S
+    S --> DB[("PostgreSQL")]
+    DB -->|"Committed events"| R["Server background workers"]
+    R -->|"Sessions, handoffs, usage"| DB
+    R -->|"Launch and observe"| T["tmux or native PTY"]
+    T --> CLI
+    CLI --> W["Task worktree"]
+    R -->|"Verify revision"| W
+    R -->|"Check pull request"| GH["GitHub"]
 ```
 
-## Data Flow
+The **human** sets project intent, configures roles, resolves sensitive
+prompts and makes required review decisions. The **orchestrator** splits and
+prioritizes work, assigns specialists and escalates exceptions. **Specialists**
+produce changes, tests, review findings or pull requests. The **server**
+enforces admission and transition rules even when the orchestrator is offline.
 
-```text
-Human request
-  │
-  ▼
-Board chat / task API
-  │
-  ▼
-Orchestrator agent plans work
-  │
-  ├─► creates or updates cards
-  ├─► assigns a role/agent
-  └─► records decisions
-        │
-        ▼
-TASK_ASSIGNED event
-        │
-        ▼
-Assignment launcher starts task session
-  │
-  ├─► creates/reuses per-task git worktree and branch
-  ├─► rebases from detected base ref when possible
-  ├─► starts CLI in tmux or PTY fallback
-  └─► writes run-scoped STATUS.md handoff file
-        │
-        ▼
-Session streamer watches terminal + verified STATUS.md / submitted handoffs
-  │
-  ├─► writes terminal output to AgentActivity
-  ├─► updates AgentHeartbeat / AgentCheckpoint
-  ├─► captures approval prompts into AgentApproval
-  └─► after durable handoff submission:
-        ├─ worker complete: move In Progress/To Do -> Review
-        ├─ assign Review-stage roles (test, diff_review) when configured
-        ├─ review complete: move Review -> Done
-        └─ assign Done-stage roles (git_pr) when configured
+[FastAPI](src/agent_kanban_pm/app.py) and the
+[MCP server](src/agent_kanban_pm/mcp/server.py) can both access the database.
+They share [application services](src/agent_kanban_pm/services), although some
+rules still live in individual handlers. Only the HTTP server runs the
+assignment scheduler. An MCP assignment can therefore be durable before
+any process starts.
+
+## From assignment to a running agent
+
+```mermaid
+sequenceDiagram
+    participant A as REST or MCP handler
+    participant D as PostgreSQL
+    participant E as Event dispatcher
+    participant S as Scheduler
+    participant L as Assignment launcher
+    A->>D: Commit assignment and TASK_ASSIGNED event
+    E->>D: Claim the committed event
+    E->>S: Request launch with event ID
+    S->>D: Persist LaunchRequest once per event
+    S->>D: Claim due requests
+    S->>L: Attempt admission
+    alt Capacity available and assignment valid
+        L->>D: Record session and lease
+        L->>L: Start the local CLI
+    else Capacity unavailable
+        S->>D: Schedule another attempt
+    end
 ```
 
-## State Model
+1. **Commit intent.** Domain handlers use
+   [event_bus.enqueue](src/agent_kanban_pm/events.py) inside the mutation's
+   transaction. A rollback discards both the change and its notification.
+   Standalone publication uses its own transaction.
+2. **Dispatch the event.** The dispatcher claims due `OutboxEvent` rows and
+   records successful channels in `OutboxDelivery`. A failed channel can retry.
+   A crash between a side effect and its receipt can repeat that effect, so
+   consumers must tolerate redelivery. `PendingEvent` holds notifications for
+   offline agents separately.
+3. **Admit work.** The [scheduler](src/agent_kanban_pm/runtime/scheduler.py)
+   deduplicates requests by event ID. The
+   [launcher](src/agent_kanban_pm/runtime/assignment_launcher.py) checks the
+   assignment and capacity, prepares the workspace and starts the selected
+   adapter. Capacity waits use backoff. Repeated launch errors have a retry limit.
+4. **Observe execution.** The [streamer](src/agent_kanban_pm/runtime/session_streamer.py)
+   captures activity and checks prompts and handoffs. Terminal output can be
+   sampled. A quiet pane or a process exit alone cannot complete the card.
 
-```text
-Project
-  ├─ Stage: Backlog, To Do, In Progress, Review, Done
-  ├─ Task: status, stage, assignees, optimistic version
-  ├─ StagePolicy: expected roles, outputs, review mode
-  └─ ProjectWorkspace: local repo/workspace roots
+Both queues claim rows with `FOR UPDATE SKIP LOCKED`. The row locks end
+at commit. Claim tokens and renewal timestamps track ownership while work
+runs outside the transaction. Before reserving a session the launcher takes
+transaction-scoped advisory locks for the project and agent, in that order,
+and rechecks capacity. Assigning a Backlog card records ownership without
+queuing a launch until Start moves it into a runnable stage.
 
-Agent session
-  ├─ AgentSession: durable process/session row
-  ├─ AgentHeartbeat: current agent state
-  ├─ AgentActivity: append-only terminal/tool/activity feed
-  ├─ AgentCheckpoint: restart context and terminal tail
-  ├─ AgentApproval: durable approval prompt queue
-  ├─ AgentSession handoff fields: durable, run-scoped completion record
-  └─ STATUS.md: optional worktree-local handoff input and readable notes
+The [database constraints](src/agent_kanban_pm/models.py) allow one open
+session and one active lease **per task and agent pair**. A launch request
+can be linked to at most one session. These constraints alone do not prevent
+different agents from working on the same task. Task versions guard against
+conflicting card edits.
+
+## From implementation to Done
+
+The standard board uses Backlog, To Do, In Progress, Review and Done.
+[Stage policies](src/agent_kanban_pm/runtime/stage_policy.py) determine which
+roles run, what they must submit and where human intervention is required.
+
+```mermaid
+flowchart LR
+    I["Implementation"] -->|"Validated handoff"| R["Review"]
+    R --> G{"All required gates pass?"}
+    G -->|Yes| D["Done"]
+    G -->|No| B["Stay in Review"]
+    B -->|"New evidence or decision"| G
 ```
 
-## Boundaries
+A worker submits a run-specific handoff. The streamer can also import a
+[validated STATUS.md](src/agent_kanban_pm/runtime/handoff_protocol.py) from
+the worktree when it matches the session. The durable record on `AgentSession`
+contains the state, summary, outputs, artifacts and receipt time.
 
-```text
-Server/runtime owns:
-  state, events, API/MCP surfaces, sessions, terminal streams, approval queue,
-  per-task worktree setup, launch/rebase bookkeeping, and deterministic stage
-  handoff after a session reports completion
+Review roles such as `test`, `diff_review` and `git_pr` run according to
+the project's policy. The [review gate](src/agent_kanban_pm/runtime/review_gate.py)
+matches completed reviews to both the current implementation session and its
+Git revision. A passing test for a previous revision cannot satisfy a new
+handoff. The gate also checks required roles, actor permissions, review
+decisions and integration evidence. Reopening work follows a separate path.
 
-Orchestrator owns:
-  routing strategy, task splitting, role/agent assignment, prioritization,
-  escalation, and non-standard card movement decisions
+**A finished Git/PR session can leave a card in Review.** The server
+[verifies the submitted PR](src/agent_kanban_pm/runtime/integration_evidence.py)
+against GitHub and the reviewed revision. When a merge is required, the
+[PR watcher](src/agent_kanban_pm/runtime/pull_request_watch.py) rechecks open
+requests every 60 seconds by default.
 
-Specialist agents own:
-  bounded implementation, UI work, testing, review, Git/PR actions, and accurate
-  STATUS.md handoff updates
+| GitHub result | Server action |
+| --- | --- |
+| Still open or temporarily unreadable | Keep the card in Review and check again later |
+| Rejected evidence | Record the reason so the operator can request a replacement PR |
+| Verified merge | Recheck the task version, stage and implementation identity, then evaluate advancement again |
 
-Human owns:
-  project intent, role configuration, sensitive approvals, final review, and
-  release decisions
-```
+## Approvals and terminal delivery
 
-## Trust and Security Model
+A **terminal approval** authorizes a particular prompt. A **review decision**
+controls whether work can advance. Approving a command does not pass a review gate.
 
-The statements in this section and the following consistency/recovery sections
-are required architectural invariants. Some hardening work is still planned,
-as summarized in the README roadmap; these are not claims that every item is
-already implemented.
+Agents can request approval explicitly through `POST /agents/approvals`.
+For supervised terminal sessions, the runtime also
+[recognizes prompts](src/agent_kanban_pm/runtime/prompt_patterns.py) from
+captured text. Detection depends on the CLI's output format. An unfamiliar
+prompt can remain visible in the terminal without appearing in the queue.
 
-The supported topology is a single-user process on one trusted local machine.
-The HTTP server should bind to loopback by default. The browser, server, and
-locally launched agent processes are separate trust boundaries even when they
-share an OS account:
+1. [Prompt reconciliation](src/agent_kanban_pm/services/prompt_delivery.py)
+   associates one current prompt with a terminal slot, blocks the session
+   and queues an approval event. Repeated observations reuse the pending row.
+2. The [approval API](src/agent_kanban_pm/routers/agent_activity/approvals.py)
+   lists requests and records a decision through
+   `PATCH /agents/approvals/{approval_id}/resolve`. A version check prevents
+   two operators from resolving the same pending request concurrently.
+3. For approval or rejection, the observer claims delivery and checks the
+   live prompt again before sending keys. A changed prompt retires the old
+   request. An ambiguous write must not be replayed automatically.
+4. If the same prompt persists beyond the 20-second acknowledgement window,
+   the observer can request a fresh decision with a warning. Inspect the
+   terminal first. A cleared prompt confirms only that the display changed.
 
-- REST, UI mutation, and WebSocket access require the per-instance token.
-- Human identity headers select an application identity; they are not a
-  substitute for transport authentication.
-- MCP agent identity comes from launcher-controlled environment variables and
-  must be revalidated against active database state on every privileged call.
-- Worktrees isolate Git branches, not the host filesystem, credentials,
-  network, or arbitrary shell commands. Supervised agent permissions are the
-  safe default; automatic approval must be an explicit user choice.
-- The browser token cookie is `HttpOnly` + `SameSite=strict`;
-  cookie-authenticated mutations require the per-page `X-CSRF-Token` header,
-  and requests with a non-loopback Host header are rejected before routing —
-  together these harden the UI against hostile webpages and DNS rebinding.
+## Models, usage and cost
 
-Remote multi-user hosting, untrusted OS users, and multiple server replicas are
-not supported by the current SQLite/local-process architecture.
+The [telemetry API](src/agent_kanban_pm/routers/agent_activity/usage.py)
+separates what an adapter supports, what a user selected and what a session
+actually used. The dashboard and project workbench read the same aggregates.
 
-## Consistency and Event Semantics
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /agents/{agent_id}/capabilities` | Inspect adapter roles, modes, model selection and available collectors |
+| `GET /agents/{agent_id}/models` | Compare observed, requested, configured, default and adapter-declared models |
+| `POST /agents/sessions/{session_id}/usage` | Submit cumulative counters or individual usage events |
+| `GET /agents/usage` | Read per-agent totals and coverage, optionally scoped by project, task or agent |
+| `GET /agents/usage/stream` | Receive an initial snapshot and refreshed snapshots over server-sent events |
+| `GET /agents/quota` and `POST /agents/quota` | Read recent quota snapshots or report available capacity |
+| `GET /pricing` | Inspect the versioned USD rates used for estimates |
 
-SQLite is the durable source of truth. In-process events are notifications of
-committed state, not an independent source of truth. Event handlers must be
-idempotent because delivery can be repeated during retries or recovery.
+### How a model becomes visible
 
-- State changes and their audit records should commit in one transaction.
-- Events should be published only after the corresponding commit succeeds.
-- Assignment admission must atomically enforce active lease/session invariants;
-  check-then-create logic alone is insufficient under concurrent events.
-- Task optimistic versions protect conflicting card edits. Session and lease
-  uniqueness constraints protect duplicate launches.
-- Terminal activity is append-only and may be sampled; task, session, lease,
-  checkpoint, and handoff state determine lifecycle decisions.
+[Model selection](src/agent_kanban_pm/runtime/model_selection.py) reads local
+CLI preferences and builds launch arguments when the adapter supports a
+model flag. A default selection leaves the choice to the CLI. Reading local
+preferences does not query a provider's entire catalog.
 
-The current runtime is designed for one server process. Supporting multiple
-processes or hosts would require a durable event/outbox mechanism, distributed
-locking, and a process runner that is not held only in local memory.
+For example, a role may request model A while a CLI reports models A and B
+during one run. The session retains both in `observed_models` and clears
+`resolved_model`, which represents a single observed identity. The models
+endpoint returns observed IDs in `models`. A configured default alone cannot
+establish which model handled a request.
 
-## Failure and Recovery
+### How totals are calculated
 
-On startup and periodically while running, the supervisor reconciles durable
-session state with tmux/native PTY processes and worktree handoff files.
-Recovery must be safe to repeat:
+- **Collect.** [Local collectors](src/agent_kanban_pm/runtime/usage_collectors.py)
+  read sources such as Codex and Claude transcripts, Antigravity's local
+  database and supported terminal counters. Agents can also report directly.
+- **Reconcile.** The [shared writer](src/agent_kanban_pm/services/telemetry.py)
+  serializes updates per session. Cumulative counters cannot decrease.
+  Delta events use unique event IDs. An identical retry is harmless, while
+  conflicting reuse or mixing reporting modes returns HTTP 409.
+- **Aggregate.** Deltas take precedence. Otherwise the API prefers rows with
+  token data, then explicit reports, exact attribution and source priority.
+  A session total supersedes components from the selected source. Input and
+  output stay separate. Claude transcript cache reads and writes count toward
+  input, and reasoning tokens are a breakdown of output.
+- **Price.** A reported session charge takes precedence over estimates.
+  [Pricing rules](src/agent_kanban_pm/runtime/pricing.py) use known models,
+  token counts and applicable rates. Reported and estimated USD amounts stay
+  separate. Check `partial_cost`, `partial_tokens` and session coverage before
+  treating a total as complete. An unknown price is not evidence of free use.
+- **Refresh.** After commit, WebSocket notifications signal changes and SSE
+  subscribers receive fresh snapshots. Updates can coalesce. Reconnecting
+  reads the latest stored totals without replaying individual events.
 
-- A missing process with an active session becomes stopped or failed; it must
-  not be silently treated as completed.
-- A stale heartbeat or lease is released only after confirming that its runner
-  is gone or its expiry policy has been met.
-- `STATUS.md` advances a task only when it is valid, belongs to the expected
-  task/session, and explicitly reports a handoff-ready terminal state.
-- Git fetch/rebase conflicts are recorded as activity and leave the task in a
-  recoverable blocked state; destructive conflict resolution is never implied.
-- Launch retries reuse or reconcile the existing task worktree and session
-  identity rather than creating parallel duplicates.
-- Database engines, streamers, and PTY/tmux watchers are closed during
-  application shutdown before the event loop exits.
+## Deployment and trust boundaries
 
-If reconciliation cannot determine whether work completed, the task remains in
-its current stage and is surfaced for human/orchestrator review.
+Run one HTTP server and one local runner host. Git worktrees separate
+branches while sharing the host's filesystem permissions, network and
+credentials. Use supervised permissions unless automatic approval has been
+explicitly chosen. The supported execution environment is Unix-like with
+Git, preferably tmux, with native PTY fallback. Use WSL on Windows.
 
-## Operational Constraints
+- [HTTP middleware](src/agent_kanban_pm/app.py) checks the Host header and
+  authenticates JSON requests. API clients send the instance token through
+  `X-Kanban-Token` or bearer authorization. Selected HTML page loads bootstrap
+  an HttpOnly, SameSite-strict cookie. Cookie-authenticated mutations require
+  `X-CSRF-Token`. Static assets and `/health` are public.
+- [WebSocket routes](src/agent_kanban_pm/routers/websockets.py) check credentials
+  before subscription. An identity header alone cannot authenticate a client.
+- MCP uses launcher-provided identity and checks the active agent in the
+  database. Protect the local account and instance files. This topology
+  assumes trusted local users and does not support remote multi-tenant hosting.
 
-- Deployment: one FastAPI server, one SQLite database, one local process-runner
-  host, and any number of bounded agent sessions within configured limits.
-- Supported runtime: Unix-like systems with Git; tmux is preferred and native
-  PTY is the fallback. Windows requires WSL until a native runner exists.
-- Git and tmux/PTY operations must not block the asyncio event loop or execute
-  while a long-lived database transaction is open.
-- SQLite WAL and a busy timeout reduce contention but do not replace explicit
-  transaction boundaries and uniqueness constraints.
-- The database and instance configuration belong in a user data directory in
-  installed mode. Source-checkout-relative state is a development behavior.
+## Recovery and troubleshooting
 
-## Architectural Evolution
+[Startup](src/agent_kanban_pm/app.py) initializes the
+[database](src/agent_kanban_pm/db.py), applies
+[migrations](src/agent_kanban_pm/db_migrations), initializes the local owner
+and adapters, expires orphaned approvals and recovers legacy assignments.
+Background workers dispatch events, schedule launches, observe sessions,
+collect usage, check PRs and clean up stale records. Shutdown cancels these
+workers, stops the event bus and closes webhook and database resources.
 
-The next structural step is a single `agent_kanban_pm` package with shared
-service modules for tasks, projects, sessions, approvals, and transitions.
-REST and MCP adapters should call these services rather than maintaining
-parallel business rules. Database schema evolution should use Alembic, while
-subprocess execution should use async subprocesses or worker threads outside
-database transactions.
+| Symptom | Inspect first | Regression coverage |
+| --- | --- | --- |
+| Assigned card has no terminal | Follow the event ID from `OutboxEvent` to `LaunchRequest`, then check admission, lease and runner state | [Reliability boundaries](tests/test_reliability_boundaries.py) |
+| Session vanished after restart | Check the runner, heartbeat and checkpoint. The orphan sweeper can mark stale missing sessions as errors | [Run recovery](tests/test_run_recovery.py) |
+| Agent appears blocked | Compare the live pane with the prompt slot, decision and delivery state before retrying | [Prompt approvals](tests/test_prompt_approval.py) |
+| Worker finished but card did not move | Check the durable handoff, work revision and transition blocker in the task log | [Session completion](tests/test_session_streamer_completion.py) |
+| PR merged but card remains in Review | Check the verified artifact, current revision, task version and remaining gates | [PR watcher](tests/test_pull_request_watch.py) |
+| Model or charge missing | Compare observed IDs, selected source, attribution and price coverage | [Usage and routing](tests/test_usage_routing.py) |
 
-## Package Layout
+The application uses PostgreSQL through SQLAlchemy and psycopg. Startup
+serializes schema creation and Alembic upgrades with a transaction-scoped
+advisory lock. Each instance needs its own database. The
+[one-time importer](src/agent_kanban_pm/db_migrations/import_sqlite.py)
+upgrades a private copy of an old SQLite database before populating an empty
+PostgreSQL schema. Some agents still store their own usage in local SQLite
+files. [Native readers](src/agent_kanban_pm/runtime/native_usage.py) open
+these files read-only.
 
-```text
-src/agent_kanban_pm/cli/     CLI entrypoint and local commands
-src/agent_kanban_pm/runtime/ launcher, streamer, supervisor, adapters, handoff helpers
-src/agent_kanban_pm/data/    packaged templates, static files, adapters, MCP configs
-src/agent_kanban_pm/routers/ REST/UI/WebSocket route modules
-src/agent_kanban_pm/models.py / schemas.py database and API contracts
-src/agent_kanban_pm/mcp/server.py MCP tool surface for local agents
-```
+Keep transactions short,
+especially around Git, CLI and network calls. Adding server replicas would
+require coordinating runner ownership and live subscriptions across processes.
+The durable outbox alone cannot provide that coordination.

@@ -60,9 +60,8 @@ RATES = {
 }
 
 
-def estimate(model, inputs, outputs, reads=0, writes=0, *, observed=None, request_input=None, hour_writes=0):
-    """Inclusive input/output counters. Cache reads and writes are subsets of input."""
-    if not isinstance(model, str) or not model or inputs is None or outputs is None:
+def rate_for(model, *, observed=None, request_input=None):
+    if not isinstance(model, str) or not model:
         return None
     key = re.sub(r"^(openai|anthropic|google|models)/", "", model.lower())
     key = re.sub(r"-20\d\d-?\d\d-?\d\d$", "", key)
@@ -77,6 +76,14 @@ def estimate(model, inputs, outputs, reads=0, writes=0, *, observed=None, reques
             rate = Rate(2 * rate.input, 1.5 * rate.output, 2 * rate.read)
         if key == "gemini-3.1-pro-preview" and request_input > 200000:
             rate = Rate(4, 18, 0.4)
+    return rate
+
+
+def estimate(model, inputs, outputs, reads=0, writes=0, *, observed=None, request_input=None, hour_writes=0):
+    """Inclusive input/output counters. Cache reads and writes are subsets of input."""
+    if inputs is None or outputs is None:
+        return None
+    rate = rate_for(model, observed=observed, request_input=request_input)
     reads, writes = reads or 0, writes or 0
     if not rate or reads + writes > inputs or (writes and rate.write is None):
         return None

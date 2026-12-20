@@ -4,12 +4,12 @@ When running multiple copies of the Kanban server from different git
 worktrees, each instance needs its own:
 
   - HTTP port (uvicorn)
-  - SQLite database path
+  - PostgreSQL database URL
   - tmux session name prefix
   - MCP config directory
 
-This module derives all of those from the project root (git worktree
-path) so that two worktrees running side-by-side never collide.
+Use a separate DATABASE_URL for each instance. The remaining defaults
+are derived from the project root.
 
 Port selection probes for availability. The algorithm:
 
@@ -238,27 +238,15 @@ def get_tmux_prefix() -> str:
 
 
 def get_database_url() -> str:
-    """Return the database URL for this instance.
+    """Use a dedicated PostgreSQL database. Never silently open a local SQLite file."""
+    from dotenv import load_dotenv
+    from sqlalchemy.engine import make_url
 
-    Priority:
-      1. DATABASE_URL env var
-      2. CWD-relative path in explicit development mode or for a legacy database
-      3. Per-project instance path beneath the user data home
-    """
-    env_url = os.getenv("DATABASE_URL")
-    if env_url:
-        return env_url
-
-    legacy_db = Path.cwd() / "kanban.db"
-    development = os.getenv("KANBAN_DEV", "").lower() in {"1", "true", "yes", "on"}
-    if development or legacy_db.exists():
-        return "sqlite+aiosqlite:///./kanban.db"
-
-    instance_id = _derive_instance_id(_project_root())
-    db_dir = get_data_home() / "instances" / instance_id
-    db_dir.mkdir(parents=True, exist_ok=True)
-    db_path = db_dir / "kanban.db"
-    return f"sqlite+aiosqlite:///{db_path}"
+    load_dotenv(Path.cwd() / ".env")
+    url = make_url(os.getenv("DATABASE_URL") or "postgresql:///kanban")
+    if url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"} or not url.database:
+        raise ValueError("Set DATABASE_URL to a PostgreSQL database. Use kanban-import-sqlite for legacy data.")
+    return url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
 
 
 def get_mcp_config_dir() -> Path:

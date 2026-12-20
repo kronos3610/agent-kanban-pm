@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking changes
+
+- PostgreSQL is now required for application storage. Before starting the
+  server, [import the existing SQLite database](README.md#upgrade-an-existing-sqlite-installation)
+  into an empty PostgreSQL database. Local agent telemetry readers continue
+  to support agents' own SQLite files.
+
 ### Changed
 
 - Restyle the app shell and the board: flatter surfaces, no gradients or

@@ -277,6 +277,7 @@ class AgentSessionResponse(BaseModel):
     command: str | None = None
     model: str | None = None
     resolved_model: str | None = None
+    observed_models: list[str] | None = None
     mode: str | None = None
     started_at: datetime
     ended_at: datetime | None = None

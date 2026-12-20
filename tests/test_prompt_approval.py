@@ -144,8 +144,9 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(tmp_path, mo
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
 
+    by_session = select(AgentApproval).where(AgentApproval.session_id == session_id).order_by(AgentApproval.id)
     async with async_session_maker() as db:
-        rows = (await db.execute(select(AgentApproval).where(AgentApproval.session_id == session_id))).scalars().all()
+        rows = (await db.scalars(by_session)).all()
         assert len(rows) == 1
         approval = rows[0]
         assert approval.approval_type == ApprovalType.EXTERNAL_ACCESS
@@ -169,9 +170,7 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(tmp_path, mo
     pane_text[0] = CHROME_PANE
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
     async with async_session_maker() as db:
-        approvals = (
-            (await db.execute(select(AgentApproval).where(AgentApproval.session_id == session_id))).scalars().all()
-        )
+        approvals = (await db.scalars(by_session)).all()
         assert len(approvals) == 2
         assert approvals[-1].status == AgentApprovalStatus.PENDING
         approvals[-1].status = AgentApprovalStatus.APPROVED
@@ -182,9 +181,7 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(tmp_path, mo
     session_streamer.reset_streamer()
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
     async with async_session_maker() as db:
-        approvals = (
-            (await db.execute(select(AgentApproval).where(AgentApproval.session_id == session_id))).scalars().all()
-        )
+        approvals = (await db.scalars(by_session)).all()
         assert len(approvals) == 3
         assert approvals[-1].status == AgentApprovalStatus.PENDING
     assert len(sent) == 1

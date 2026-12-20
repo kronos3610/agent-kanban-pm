@@ -67,21 +67,27 @@ function renderUsage(rows){
     const quotaClass=remaining===null?'unknown':remaining<10?'critical':remaining<25?'warning':'healthy';
     const quotaLabel=remaining===null?'Quota unavailable':remaining.toFixed(1)+'% quota remaining';
     const reset=quota&&quota.resets_at?' · resets '+timeUntil(quota.resets_at):'';
-    const model=row.models&&row.models.length?row.models.join(', '):'model unavailable';
     const routes=(row.routing||[]).map(r=>r.role+' '+(r.primary?'primary':'fallback')+' · '+r.strategy).join('; ');
     return `<article class="usage-card">
       <div class="usage-card-head"><div><strong>${window.escapeHtml(row.cli)}</strong><div class="usage-role">${window.escapeHtml((row.roles||[]).join(', ')||'unassigned')}</div></div><span class="usage-source">${window.escapeHtml(window.usageCoverage(row))}</span></div>
       ${routes?`<div class="usage-routing">Auto-routing: ${window.escapeHtml(routes)}</div>`:''}
+      ${window.usageModels(row).outerHTML}
       ${window.usageTokenBreakdown(row).outerHTML}
       <div class="quota-row"><div class="quota-track"><i class="${quotaClass}" style="width:${remaining===null?0:remaining}%"></i></div><span>${window.escapeHtml(quotaLabel+reset)}</span></div>
-      <div class="usage-foot"><span>${window.escapeHtml(model)}</span><span>${window.escapeHtml(window.usageCostLabel(row))}</span></div>
+      <div class="usage-foot"><span>${window.escapeHtml(window.usageCostLabel(row))}</span></div>
     </article>`;
   }).join('');
 }
+let usageSerial=0;
+let usageRefreshTimer;
 async function loadUsage(){
+  const serial=++usageSerial;
   const el=document.getElementById('wb-usage-grid');
-  try{renderUsage(await workbenchFetch('/agents/usage?project_id='+PROJECT_ID));}
-  catch(e){el.innerHTML='<div class="usage-empty">Failed to load usage: '+window.escapeHtml(e.message)+'</div>';}
+  try{
+    const rows=await workbenchFetch('/agents/usage?project_id='+PROJECT_ID);
+    if(serial===usageSerial)renderUsage(rows);
+  }
+  catch(e){if(serial===usageSerial)el.innerHTML='<div class="usage-empty">Failed to load usage: '+window.escapeHtml(e.message)+'</div>';}
 }
 
 /* ── LIVE ── */
@@ -129,12 +135,19 @@ function renderAgentGrid(heartbeats){
     </div>`).join('');
 }
 
+function sessionModelLabel(s) {
+  const models = s.observed_models?.length ? s.observed_models : (s.resolved_model ? [s.resolved_model] : []);
+  if (models.length) return 'Used · ' + models.join(', ');
+  if (s.model && s.model !== 'default' && !s.model.endsWith('-default')) return 'Requested · ' + s.model;
+  return 'Model unreported';
+}
+
 function renderSessionsTable(sessions){
   const tb=document.getElementById('wb-sessions-body');
   if(!sessions||!sessions.length){tb.innerHTML='<tr><td colspan="6" style="text-align:center;color:var(--text-muted);font-size:0.8rem;padding:1.5rem;">No sessions recorded.</td></tr>';return;}
   tb.innerHTML=sessions.slice(0,30).map(s=>`
     <tr onclick="openSessionFromTable(${s.id})" title="Open session details">
-      <td style="font-weight:600;">${window.escapeHtml(s.agent_name||'Agent '+s.agent_id)}</td>
+      <td style="font-weight:600;">${window.escapeHtml(s.agent_name||'Agent '+s.agent_id)}<div class="usage-role">${window.escapeHtml(sessionModelLabel(s))}</div></td>
       <td>${s.task_id?`<span style="color:var(--accent-primary);">Task #${s.task_id}</span>`:'-'}</td>
       <td>${sBadge(s.status)}</td>
       <td><code>${window.escapeHtml((s.workspace_path||'').split('/').slice(-3).join('/'))}</code></td>
@@ -153,6 +166,7 @@ function renderTerminalSessionList(){
   list.innerHTML=sessions.map(s=>`
     <div class="terminal-session-item${wbSelectedSessionId===s.id?' selected':''}" onclick="loadWbTerminal(${s.id})">
       <div class="si-agent">${window.escapeHtml(s.agent_name||'Agent '+s.agent_id)} ${sBadge(s.status)}</div>
+      <div class="si-task">${window.escapeHtml(sessionModelLabel(s))}</div>
       ${s.task_id?`<div class="si-task">Task #${s.task_id}</div>`:''}
       <div class="si-time">${ta(s.last_seen_at)}</div>
     </div>`).join('');
@@ -201,7 +215,7 @@ async function loadWbTerminal(sessionId){
     if(requestSerial!==wbTerminalRequestSerial||wbSelectedSessionId!==sessionId)return;
     wbTerminalData=data;
     const s=data.session;
-    info.textContent='Agent '+(s.agent_name||s.agent_id)+' · Task #'+(s.task_id||'–')+' · '+s.status+' · '+(s.mode||'');
+    info.textContent='Agent '+(s.agent_name||s.agent_id)+' · Task #'+(s.task_id||'–')+' · '+s.status+' · '+(s.mode||'')+' · '+sessionModelLabel(s);
     renderWbTerminal(changing);
   }catch(e){
     if(requestSerial===wbTerminalRequestSerial)pre.textContent='Failed to load output: '+e.message;
@@ -498,6 +512,7 @@ let wbWsReconnectTimer = null;
 let wbWsClosed = false;
 function cleanupWbWs(){
   wbWsClosed = true;
+  clearTimeout(usageRefreshTimer);usageRefreshTimer=null;
   if(wbWsReconnectTimer){clearTimeout(wbWsReconnectTimer);wbWsReconnectTimer=null;}
   if(wbTerminalRefreshTimer){clearTimeout(wbTerminalRefreshTimer);wbTerminalRefreshTimer=null;}
   if(wbWs){
@@ -514,11 +529,18 @@ function connectWbWs(){
   wbWsClosed=false;
   const proto=location.protocol==='https:'?'wss:':'ws:';
   wbWs=new WebSocket(proto+'//'+location.host+'/ws/projects/'+PROJECT_ID);
-  wbWs.onopen=function(){ wbWsBackoff=1000; loadApprovals(); };
+  wbWs.onopen=function(){ wbWsBackoff=1000; loadApprovals(); loadUsage(); };
   wbWs.onmessage=function(ev){
     try{
       const msg=JSON.parse(ev.data);
       const et=msg.event_type||msg.type||'';
+      if(et==='agent_usage_updated'){
+        if(!usageRefreshTimer)usageRefreshTimer=setTimeout(()=>{
+          usageRefreshTimer=null;
+          loadUsage();
+          scheduleLiveRefresh();
+        },150);
+      }
       if(et==='agent_status_updated'){scheduleLiveRefresh();loadLaunchQueue();}
       if(et==='task_assigned'){scheduleLiveRefresh();loadLaunchQueue();}
       if(et==='task_moved'||et==='task_updated'||et==='task_completed')scheduleLiveRefresh();

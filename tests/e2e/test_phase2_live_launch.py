@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 import shutil
 import socket
-import sqlite3
 import subprocess
 import sys
 import time
@@ -13,6 +12,7 @@ import uuid
 from pathlib import Path
 
 import httpx
+import psycopg
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -54,11 +54,13 @@ def test_first_task_launches_from_setup_checklist(tmp_path: Path):
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
     base_url = f"http://127.0.0.1:{port}"
-    db_path = tmp_path / "smoke.db"
+    import pg_support
+
+    test_url = pg_support.isolated_url()
     env = os.environ.copy()
     env.update(
         {
-            "DATABASE_URL": f"sqlite+aiosqlite:///{db_path}",
+            "DATABASE_URL": test_url,
             "HOME": str(home),
             "PATH": str(bin_dir) + os.pathsep + env.get("PATH", ""),
             "PHASE2_MARKER": str(marker),
@@ -185,7 +187,7 @@ def test_first_task_launches_from_setup_checklist(tmp_path: Path):
                     while time.monotonic() < deadline and not marker.exists():
                         time.sleep(0.1)
                     assert marker.read_text(encoding="utf-8").strip() == "claude"
-                    with sqlite3.connect(db_path) as db:
+                    with psycopg.connect(pg_support.dsn(test_url)) as db:
                         session = db.execute(
                             "SELECT status, task_id, workspace_path FROM agent_sessions ORDER BY id DESC LIMIT 1"
                         ).fetchone()

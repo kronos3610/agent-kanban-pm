@@ -391,3 +391,28 @@ window.usageTokenBreakdown = function(row) {
     counts.appendChild(total);
     return counts;
 };
+
+window.usageModels = function(row) {
+    const panel = document.createElement('div');
+    panel.className = 'usage-models';
+    function add(label, names) {
+        if (!names?.length) return;
+        const line = document.createElement('div');
+        const caption = document.createElement('span');
+        caption.textContent = label;
+        line.appendChild(caption);
+        for (const name of names) {
+            const id = document.createElement('code');
+            id.textContent = name;
+            line.appendChild(id);
+        }
+        panel.appendChild(line);
+    }
+    add('Observed', row.models);
+    if (row.default_model) add('CLI default', [row.default_model]);
+    add('Configured', row.configured_models);
+    const known = new Set([...(row.models || []), ...(row.configured_models || []), row.default_model]);
+    add('Requested', (row.requested_models || []).filter(name => !known.has(name)));
+    if (!panel.childElementCount) panel.textContent = 'Model unreported';
+    return panel;
+};
