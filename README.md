@@ -294,6 +294,39 @@ and account quota to `POST /agents/quota`; repeat reports update the same
 ledger row instead of double-counting it. Usage and quota endpoints never
 store prompts or response content.
 
+Collectors check running sessions about every 30 seconds, retry shortly after
+exit and scan up to 30 missed sessions on startup. The dashboard shows coverage.
+New managed Codex jobs carry a public correlation ID in the prompt. Claude jobs
+use a session UUID. Workspace and time matches are approximate. Ambiguous matches
+stay unavailable. A repeated external ID is updated in place. When multiple
+sources describe a session, exact attribution takes priority, followed by reports,
+local databases, transcripts and terminal summaries. Reports should use cumulative
+input including cache and output including reasoning. Use one stable external ID
+per component or the default `session` for an overall total.
+
+| CLI | Local telemetry |
+|---|---|
+| Codex, Claude | JSONL usage events. Codex also reports quota windows. |
+| Antigravity (agy) | Read-only conversation metadata and `agy usage --json`. The tightest reported bucket represents CLI-wide quota. |
+| OpenCode | Local session counters and reported cost |
+| Copilot | Shutdown events with model metrics |
+| Goose | Accumulated counters where available |
+| Crush, Aider | Cumulative session cost where available |
+| Cursor, Continue, other CLIs | Structured terminal result with usage or explicit session report |
+
+The app keeps reported USD separate from estimates. The bundled
+[price table](src/agent_kanban_pm/runtime/pricing.py) uses standard short-context
+text rates checked on 2026-12-20 against [OpenAI](https://developers.openai.com/api/docs/pricing/),
+[Anthropic](https://platform.claude.com/docs/en/about-claude/pricing),
+[Gemini](https://ai.google.dev/gemini-api/docs/pricing) and
+[Google Cloud](https://cloud.google.com/model-garden/pricing). The table is
+local and updates with the code. Individual request telemetry can account for
+supported long-context rates and one-hour Claude cache writes. Session totals
+alone use short-context rates and five-minute cache writes. Estimates exclude
+subscriptions, discounts, premium tiers, media, tools and taxes. A session with
+an unsupported model and no reported charge stays unpriced.
+A missing report never implies free usage.
+
 Fallback routing is opt-in per role in `~/.kanban/preferences.yaml`:
 
 ```yaml

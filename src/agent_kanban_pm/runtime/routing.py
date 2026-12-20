@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import desc, select
 
@@ -113,7 +113,9 @@ async def latest_quota_by_cli(db, cli_names: Sequence[str]) -> dict[str, float |
         reset = row.resets_at
         if reset is not None and reset.tzinfo is not None:
             reset = reset.astimezone(UTC).replace(tzinfo=None)
-        if reset is not None and reset <= now:
+        if (reset is not None and reset <= now) or (
+            reset is None and row.observed_at.replace(tzinfo=None) < now - timedelta(minutes=15)
+        ):
             latest[row.cli] = None
         else:
             latest[row.cli] = max(0.0, min(100.0, float(row.used_percent)))

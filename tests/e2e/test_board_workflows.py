@@ -1731,3 +1731,52 @@ def test_live_approval_fifo_preserves_draft_and_advances(page: Page, live_server
         f"/agents/approvals/{second}/resolve", headers=board["headers"], json={"decision": "rejected"}
     ).raise_for_status()
     expect(next_dialog).to_be_hidden()
+
+
+def test_usage_panel_separates_cost_and_coverage(page: Page, live_server: str, api: httpx.Client):
+    board = _prepare_board(api)
+    row = {
+        "cli": "codex",
+        "token_sessions": 1,
+        "total_sessions": 2,
+        "tracked": True,
+        "partial_cost": True,
+        "partial_tokens": True,
+        "approximate_sessions": 1,
+        "total_tokens": 145,
+        "input_tokens": 120,
+        "output_tokens": 25,
+        "reasoning_tokens": 5,
+        "estimated_cost_usd": 0.005,
+        "pricing_as_of": "2026-12-20",
+        "models": ["gpt-5.4"],
+    }
+    page.route("**/agents/usage*", lambda route: route.fulfill(json=[row]))
+    page.goto(f"{live_server}/ui/projects/{board['project_id']}/workbench")
+    page.locator('.wb-tab[data-tab="usage"]').click()
+    grid = page.locator("#wb-usage-grid")
+
+    def check_tokens(container):
+        counts = container.locator(".usage-tokens")
+        expect(counts.locator("dt")).to_have_text(["Input tokens", "Output tokens", "Total tokens (partial)"])
+        expect(counts.locator("dd")).to_have_text(["120", "25", "145"])
+        expect(counts).to_contain_text("Reasoning 5")
+
+    check_tokens(grid)
+    expect(grid).to_contain_text("1/2 sessions with tokens")
+    expect(grid).to_contain_text("$0.005 estimated API cost")
+    row.update(reported_cost_usd=0.12, estimated_cost_usd=None)
+    page.locator("#wb-pane-usage").get_by_role("button", name="Refresh").click()
+    expect(grid).to_contain_text("$0.12 reported")
+    row.update(cli="claude", models=["claude-fable-5-2"], cache_read_tokens=50, cache_write_tokens=10)
+    page.goto(f"{live_server}/")
+    dashboard = page.locator("#dashboard-usage-grid")
+    check_tokens(dashboard)
+    expect(dashboard).to_contain_text("Cache reads 50")
+    expect(dashboard).to_contain_text("Cache writes 10")
+    expect(dashboard).to_contain_text("$0.12 reported")
+    labels = page.evaluate("""() => [
+        {total_sessions:0}, {total_sessions:1,tracked:false},
+        {cost_usd:0.31,cost_source:"reported"}, {cost_usd:0,cost_source:"reported"}
+    ].map(window.usageCostLabel)""")
+    assert labels == ["No usage to price", "No token or cost report", "$0.31 reported", "$0.00 reported"]

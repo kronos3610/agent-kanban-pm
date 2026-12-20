@@ -1,5 +1,5 @@
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -17,6 +17,7 @@ from agent_kanban_pm.models import (
     QuotaSnapshot,
     UsageRecord,
 )
+from agent_kanban_pm.runtime.adapter_loader import RETIRED_CLIS
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -56,7 +57,7 @@ def _quota_payload(row: QuotaSnapshot) -> dict:
     reset = row.resets_at
     if reset is not None and reset.tzinfo is not None:
         reset = reset.astimezone(UTC).replace(tzinfo=None)
-    stale = reset is not None and reset <= now
+    stale = reset <= now if reset else row.observed_at.replace(tzinfo=None) < now - timedelta(minutes=15)
     return {
         "id": row.id,
         "agent_id": row.agent_id,
@@ -101,7 +102,7 @@ async def _latest_quota_payloads(db: AsyncSession) -> list[dict]:
         .scalars()
         .all()
     )
-    return [_quota_payload(row) for row in rows]
+    return [_quota_payload(row) for row in rows if row.cli.lower() not in RETIRED_CLIS]
 
 
 @router.post("/sessions/{session_id}/usage")
@@ -116,6 +117,8 @@ async def report_session_usage(
     agent_session = await db.get(AgentSession, session_id)
     if not agent_session:
         raise HTTPException(status_code=404, detail="Session not found")
+    if current_entity.entity_type == EntityType.AGENT and current_entity.id != agent_session.agent_id:
+        raise HTTPException(status_code=403, detail="Agents can only report their own usage")
     entity = await db.get(Entity, agent_session.agent_id)
     record = await db.scalar(
         select(UsageRecord).where(
@@ -124,7 +127,10 @@ async def report_session_usage(
             UsageRecord.external_session_id == report.external_session_id,
         )
     )
-    values = report.model_dump()
+    values = report.model_dump(exclude_unset=True)
+    values.update(source=report.source, external_session_id=report.external_session_id)
+    if report.cost_usd is not None:
+        values["cost_source"] = report.cost_source or "reported"
     if record is None:
         record = UsageRecord(
             session_id=session_id,
@@ -199,6 +205,16 @@ async def get_agent_quota(
     return await _latest_quota_payloads(db)
 
 
+def _preferred(rows):
+    """Use one source per session. A session total supersedes that source's components."""
+    with_tokens = [r for r in rows if r.input_tokens is not None or r.output_tokens is not None]
+    candidates = with_tokens or rows
+    priority = {"reported": 4, "db": 3, "transcript": 2, "pane": 1}
+    best = max(candidates, key=lambda r: (r.attribution == "exact", priority.get(r.source, 0), r.id))
+    selected = [r for r in candidates if r.source == best.source]
+    return [r for r in selected if r.external_session_id == "session"] or selected
+
+
 @router.get("/usage")
 async def get_agent_usage(
     project_id: int | None = None,
@@ -214,33 +230,17 @@ async def get_agent_usage(
     if task_id is not None:
         filters.append(UsageRecord.task_id == task_id)
 
-    agg_rows = (
-        await db.execute(
-            select(
-                UsageRecord.cli,
-                func.count(func.distinct(UsageRecord.session_id)).label("sessions"),
-                func.sum(func.coalesce(UsageRecord.input_tokens, 0)).label("input_tokens"),
-                func.sum(func.coalesce(UsageRecord.output_tokens, 0)).label("output_tokens"),
-                func.sum(func.coalesce(UsageRecord.cache_read_tokens, 0)).label("cache_read_tokens"),
-                func.sum(func.coalesce(UsageRecord.cache_write_tokens, 0)).label("cache_write_tokens"),
-                func.sum(func.coalesce(UsageRecord.reasoning_tokens, 0)).label("reasoning_tokens"),
-                func.count(UsageRecord.input_tokens).label("c_in"),
-                func.count(UsageRecord.output_tokens).label("c_out"),
-                func.count(UsageRecord.cache_read_tokens).label("c_cr"),
-                func.count(UsageRecord.cache_write_tokens).label("c_cw"),
-                func.count(UsageRecord.reasoning_tokens).label("c_rs"),
-                func.sum(func.coalesce(UsageRecord.cost_usd, 0.0)).label("cost_usd"),
-                func.count(UsageRecord.cost_usd).label("has_cost"),
-            )
-            .where(*filters)
-            .group_by(UsageRecord.cli)
-        )
-    ).all()
-    meta_rows = (
-        await db.execute(select(UsageRecord.cli, UsageRecord.role, UsageRecord.model).where(*filters).distinct())
-    ).all()
-
+    records = (await db.scalars(select(UsageRecord).where(*filters).order_by(UsageRecord.id))).all()
+    session_query = select(Entity.name, func.count(AgentSession.id)).join(
+        AgentSession, AgentSession.agent_id == Entity.id
+    )
+    if project_id is not None:
+        session_query = session_query.where(AgentSession.project_id == project_id)
+    if task_id is not None:
+        session_query = session_query.where(AgentSession.task_id == task_id)
+    counts = dict((await db.execute(session_query.group_by(Entity.name))).all())
     from agent_kanban_pm.runtime.preferences import load_preferences
+    from agent_kanban_pm.runtime.pricing import AS_OF, estimate
 
     configured: dict[str, set[str]] = {}
     routing: dict[str, list[dict]] = {}
@@ -261,8 +261,10 @@ async def get_agent_usage(
                     )
             for fallback in assignment.fallbacks:
                 configured.setdefault(fallback.agent, set()).add(role)
-    for row in agg_rows:
-        configured.setdefault(row.cli, set())
+    for cli in counts:
+        configured.setdefault(cli, set())
+    for record in records:
+        configured.setdefault(record.cli, set())
 
     def empty(cli, roles=()):
         return {
@@ -275,41 +277,108 @@ async def get_agent_usage(
             "cache_write_tokens": 0,
             "reasoning_tokens": 0,
             "cost_usd": 0.0,
-            "has_cost": False,
+            "reported_cost_usd": None,
+            "estimated_cost_usd": None,
+            "pricing_as_of": AS_OF,
+            "total_sessions": counts.get(cli, 0),
+            "approximate_sessions": 0,
+            "priced_sessions": 0,
+            "token_sessions": 0,
+            "partial_cost": False,
+            "partial_tokens": False,
+            "sources": set(),
+            "known": set(),
             "tracked": False,
             "models": set(),
             "routing": routing.get(cli, []),
         }
 
     totals = {cli: empty(cli, roles) for cli, roles in configured.items()}
-    for row in agg_rows:
-        item = totals.setdefault(row.cli, empty(row.cli))
-        item["sessions"] = int(row.sessions or 0)
-        item["input_tokens"] = int(row.input_tokens or 0)
-        item["output_tokens"] = int(row.output_tokens or 0)
-        item["cache_read_tokens"] = int(row.cache_read_tokens or 0)
-        item["cache_write_tokens"] = int(row.cache_write_tokens or 0)
-        item["reasoning_tokens"] = int(row.reasoning_tokens or 0)
-        item["tracked"] = any((row.c_in, row.c_out, row.c_cr, row.c_cw, row.c_rs))
-        item["cost_usd"] = float(row.cost_usd or 0.0)
-        item["has_cost"] = bool(row.has_cost)
-    for cli, role, model in meta_rows:
-        item = totals.setdefault(cli, empty(cli))
-        if role:
-            item["roles"].add(role)
-        if model:
-            item["models"].add(model)
+    grouped = {}
+    for record in records:
+        grouped.setdefault(record.session_id, []).append(record)
+    for rows in grouped.values():
+        item = totals[rows[0].cli]
+        item["sessions"] += 1
+        selected = _preferred(rows)
+        if any(row.attribution != "exact" for row in selected):
+            item["approximate_sessions"] += 1
+        token_seen = False
+        costs = []
+        for row in selected:
+            if row.role:
+                item["roles"].add(row.role)
+            if row.model:
+                item["models"].add(row.model)
+            item["sources"].add(row.source)
+            inputs = row.input_tokens
+            if row.cli == "claude" and row.source == "transcript" and inputs is not None:
+                inputs += (row.cache_read_tokens or 0) + (row.cache_write_tokens or 0)
+            if inputs is not None:
+                item["known"].add("input_tokens")
+            item["input_tokens"] += inputs or 0
+            for field in ("output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_write_tokens"):
+                if getattr(row, field) is not None:
+                    item["known"].add(field)
+                item[field] += getattr(row, field) or 0
+            token_seen |= inputs is not None or row.output_tokens is not None
+            item["partial_tokens"] |= inputs is None or row.output_tokens is None
+            cost = row.cost_usd
+            if cost is None:
+                cost = estimate(
+                    row.model,
+                    inputs,
+                    row.output_tokens,
+                    row.cache_read_tokens,
+                    row.cache_write_tokens,
+                    observed=row.captured_at,
+                )
+            costs.append((cost, row.cost_usd is not None and row.cost_source != "priced"))
+        # A separately reported session charge takes precedence over estimates.
+        charges = [
+            r
+            for r in rows
+            if r.external_session_id == "session" and r.cost_usd is not None and r.cost_source != "priced"
+        ]
+        if charges:
+            costs = [(charges[-1].cost_usd, True)]
+        item["token_sessions"] += int(token_seen)
+        item["tracked"] |= token_seen
+        item["priced_sessions"] += int(any(c is not None for c, _ in costs))
+        for cost, reported in costs:
+            if cost is None:
+                item["partial_cost"] = True
+                continue
+            key = "reported_cost_usd" if reported else "estimated_cost_usd"
+            item[key] = (item[key] or 0) + cost
+            item["cost_usd"] += cost
 
     quotas = {
         row["cli"]: row for row in await _latest_quota_payloads(db) if row["window"] == "primary" and not row["stale"]
     }
     result = []
     for cli in sorted(totals):
+        if cli.lower() in RETIRED_CLIS:
+            continue
         item = totals[cli]
         item["roles"] = sorted(item["roles"])
         item["models"] = sorted(item["models"])
-        item["total_tokens"] = item["input_tokens"] + item["output_tokens"] + item["reasoning_tokens"]
-        item["cost_usd"] = round(item["cost_usd"], 6) if item.pop("has_cost") else None
+        item["total_tokens"] = item["input_tokens"] + item["output_tokens"]
+        known = item.pop("known")
+        for field in ("input_tokens", "output_tokens", "reasoning_tokens", "cache_read_tokens", "cache_write_tokens"):
+            if field not in known:
+                item[field] = None
+        if not item["tracked"]:
+            item["total_tokens"] = None
+        item["sources"] = sorted(item["sources"])
+        item["partial_cost"] |= item["priced_sessions"] < item["total_sessions"]
+        item["partial_tokens"] |= item["token_sessions"] < item["total_sessions"]
+        item["cost_usd"] = round(item["cost_usd"], 9) if item["priced_sessions"] else None
+        item["cost_source"] = (
+            ("mixed" if item["estimated_cost_usd"] is not None else "reported")
+            if item["reported_cost_usd"] is not None
+            else ("priced" if item["estimated_cost_usd"] is not None else None)
+        )
         item["quota"] = quotas.get(cli)
         result.append(item)
     return result

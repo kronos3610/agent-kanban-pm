@@ -1030,7 +1030,12 @@ class AssignmentLauncher:
                     f"Review revision {source.work_revision or 'non-Git workspace'} without changing it. "
                     "Record named test/review outcomes in STATUS.md outputs.\n\n" + prompt
                 )
+            # A public correlation ID, independent of the private runner token.
+            if adapter.name == "codex":
+                prompt += f"\nKanban usage ID: {uuid.uuid4()}\n"
             args = await asyncio.to_thread(_build_agent_command, adapter, workspace_path, prompt, autonomy, model)
+            if adapter.name == "claude" and "--session-id" not in args:
+                args.extend(["--session-id", str(uuid.uuid4())])
             command_text = shell_command(args)
 
             # A flag the CLI no longer accepts makes the session exit at once.

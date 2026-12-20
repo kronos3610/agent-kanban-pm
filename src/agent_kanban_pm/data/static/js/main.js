@@ -329,3 +329,65 @@ function formatDate(dateString) {
 
 // Export for use in other scripts
 window.formatDate = formatDate;
+
+// Shared accounting labels for the dashboard and project workbench.
+window.usageCostLabel = function(row) {
+    const dollars = value => Number(value).toLocaleString('en-US', {
+        style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 8
+    });
+    const parts = [];
+    if (row.reported_cost_usd != null) parts.push(dollars(row.reported_cost_usd) + ' reported');
+    if (row.estimated_cost_usd != null) parts.push(dollars(row.estimated_cost_usd) + ' estimated API cost (' + row.pricing_as_of + ')');
+    if (!parts.length && row.cost_usd != null) {
+        const source = {reported: 'reported', priced: 'estimated API cost', mixed: 'reported and estimated'};
+        parts.push(dollars(row.cost_usd) + ' ' + (source[row.cost_source] || 'recorded'));
+    }
+    if (!parts.length) {
+        if (row.total_sessions === 0) return 'No usage to price';
+        if (!row.tracked) return 'No token or cost report';
+        if (row.input_tokens == null || row.output_tokens == null) return 'Missing input or output count';
+        if (!row.models || !row.models.length) return 'No model ID for pricing';
+        return 'No matching rate for this usage';
+    }
+    return parts.join(' · ') + (row.partial_cost ? ' · partial' : '');
+};
+window.usageCoverage = function(row) {
+    if (!row.total_sessions) return 'No sessions';
+    let result = row.token_sessions + '/' + row.total_sessions + ' sessions with tokens';
+    if (row.approximate_sessions) result += ' · ' + row.approximate_sessions + ' approximate';
+    return result;
+};
+
+window.usageTokenBreakdown = function(row) {
+    const counts = document.createElement('dl');
+    counts.className = 'usage-tokens';
+    const format = value => value == null ? '—' : Number(value).toLocaleString();
+    function metric(label, value, details) {
+        const cell = document.createElement('div');
+        const name = document.createElement('dt');
+        name.textContent = label;
+        const count = document.createElement('dd');
+        count.textContent = format(value);
+        cell.append(name, count);
+        for (const [caption, amount] of details) {
+            if (amount == null) continue;
+            const subset = document.createElement('small');
+            subset.textContent = caption + ' ' + format(amount);
+            cell.appendChild(subset);
+        }
+        counts.appendChild(cell);
+    }
+    metric('Input tokens', row.input_tokens, [
+        ['Cache reads', row.cache_read_tokens], ['Cache writes', row.cache_write_tokens]
+    ]);
+    metric('Output tokens', row.output_tokens, [['Reasoning', row.reasoning_tokens]]);
+    const total = document.createElement('div');
+    total.className = 'usage-token-total';
+    const label = document.createElement('dt');
+    label.textContent = row.partial_tokens && row.tracked ? 'Total tokens (partial)' : 'Total tokens';
+    const value = document.createElement('dd');
+    value.textContent = format(row.total_tokens);
+    total.append(label, value);
+    counts.appendChild(total);
+    return counts;
+};

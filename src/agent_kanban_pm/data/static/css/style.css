@@ -1385,3 +1385,35 @@ a:hover {
     gap: 0.6rem;
     margin-top: 1.25rem;
 }
+
+/* Shared dashboard and workbench token counts. */
+.usage-tokens {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .7rem;
+    margin: 1rem 0 .75rem;
+    font-variant-numeric: tabular-nums;
+}
+.usage-tokens dt, .usage-tokens small {
+    display: block;
+    color: var(--text-secondary);
+    font-size: .75rem;
+    font-weight: 500;
+}
+.usage-tokens dd {
+    margin: .18rem 0;
+    font-weight: 750;
+    font-size: 1.2rem;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+.usage-token-total {
+    grid-column: 1 / -1;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: .4rem;
+    border-top: 1px solid var(--glass-border);
+    padding-top: .45rem;
+}
+.usage-token-total dd { font-size: .9rem; }

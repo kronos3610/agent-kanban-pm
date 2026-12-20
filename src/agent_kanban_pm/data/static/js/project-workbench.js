@@ -58,10 +58,6 @@ function switchWbTab(tab){
 }
 
 /* ── USAGE ── */
-function fmtTokens(value){
-  if(value===null||value===undefined)return'Unavailable';
-  return Number(value).toLocaleString();
-}
 function renderUsage(rows){
   const el=document.getElementById('wb-usage-grid');
   if(!rows||!rows.length){el.innerHTML='<div class="usage-empty">No configured agents or usage records.</div>';return;}
@@ -74,12 +70,11 @@ function renderUsage(rows){
     const model=row.models&&row.models.length?row.models.join(', '):'model unavailable';
     const routes=(row.routing||[]).map(r=>r.role+' '+(r.primary?'primary':'fallback')+' · '+r.strategy).join('; ');
     return `<article class="usage-card">
-      <div class="usage-card-head"><div><strong>${window.escapeHtml(row.cli)}</strong><div class="usage-role">${window.escapeHtml((row.roles||[]).join(', ')||'unassigned')}</div></div><span class="usage-source">${row.tracked?row.sessions+' session'+(row.sessions===1?'':'s'):'awaiting telemetry'}</span></div>
+      <div class="usage-card-head"><div><strong>${window.escapeHtml(row.cli)}</strong><div class="usage-role">${window.escapeHtml((row.roles||[]).join(', ')||'unassigned')}</div></div><span class="usage-source">${window.escapeHtml(window.usageCoverage(row))}</span></div>
       ${routes?`<div class="usage-routing">Auto-routing: ${window.escapeHtml(routes)}</div>`:''}
-      <div class="usage-total">${row.tracked?fmtTokens(row.total_tokens):'—'}<span> tokens</span></div>
-      <div class="usage-breakdown"><span>In ${fmtTokens(row.tracked?row.input_tokens:null)}</span><span>Out ${fmtTokens(row.tracked?row.output_tokens:null)}</span><span>Reasoning ${fmtTokens(row.tracked?row.reasoning_tokens:null)}</span></div>
+      ${window.usageTokenBreakdown(row).outerHTML}
       <div class="quota-row"><div class="quota-track"><i class="${quotaClass}" style="width:${remaining===null?0:remaining}%"></i></div><span>${window.escapeHtml(quotaLabel+reset)}</span></div>
-      <div class="usage-foot"><span>${window.escapeHtml(model)}</span><span>${row.cost_usd===null?'Cost unavailable':'$'+Number(row.cost_usd).toFixed(4)}</span></div>
+      <div class="usage-foot"><span>${window.escapeHtml(model)}</span><span>${window.escapeHtml(window.usageCostLabel(row))}</span></div>
     </article>`;
   }).join('');
 }
@@ -557,6 +552,7 @@ document.addEventListener('DOMContentLoaded',function(){
     const live=wbWs&&wbWs.readyState===WebSocket.OPEN;
     if(Date.now()-wbLastPoll>=(live?20000:5000)){wbLastPoll=Date.now();loadLive();}
   },5000);
+  setInterval(()=>{if(!document.hidden&&document.querySelector('#wb-pane-usage.active'))loadUsage();},30000);
   // Terminal acknowledgements and expired requests can change without a socket event.
   setInterval(()=>{if(!document.hidden)loadApprovals();},15000);
 });

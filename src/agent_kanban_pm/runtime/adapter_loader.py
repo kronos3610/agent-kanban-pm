@@ -28,6 +28,9 @@ BUNDLED_ADAPTERS_DIR = bundled_adapters_dir()
 USER_ADAPTERS_DIR = Path.home() / ".kanban" / "agents"
 
 
+# CLI identities only. Antigravity can still report Gemini model IDs.
+RETIRED_CLIS = frozenset({"gemini"})
+
 POPULAR_CLI_TOOLS = [
     ("claude", "Claude Code"),
     ("copilot", "GitHub Copilot CLI"),
@@ -270,7 +273,11 @@ def load_all_adapters() -> list[AdapterSpec]:
     adapters = []
     for path in paths:
         spec = load_adapter(path)
-        if spec:
+        if (
+            spec
+            and spec.name.lower() not in RETIRED_CLIS
+            and Path(spec.invoke.command).name.lower() not in RETIRED_CLIS
+        ):
             adapters.append(spec)
     _ADAPTERS_CACHE_KEY = cache_key
     _ADAPTERS_CACHE = adapters

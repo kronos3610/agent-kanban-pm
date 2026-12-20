@@ -423,6 +423,9 @@ async def lifespan(app: FastAPI):
     # Start heartbeat staleness sweeper
     sweeper_task = asyncio.create_task(_heartbeat_sweeper())
     # Stream tmux pane output of per-task agent sessions into AgentActivity
+    from agent_kanban_pm.runtime.usage_collectors import usage_sweeper
+
+    usage_task = asyncio.create_task(usage_sweeper())
     streamer_task = asyncio.create_task(session_streamer_loop())
     # Purge stale PendingEvent rows for offline MCP agents
     event_sweeper_task = asyncio.create_task(_pending_event_sweeper())
@@ -439,6 +442,7 @@ async def lifespan(app: FastAPI):
         scheduler_task,
         sweeper_task,
         streamer_task,
+        usage_task,
         event_sweeper_task,
         session_sweeper_task,
         outbox_sweeper_task,

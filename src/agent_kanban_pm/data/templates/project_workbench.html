@@ -2,7 +2,7 @@
 {% block title %}Activity – {{ project.name }}{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="/static/css/project-workbench.css?v=8">
+<link rel="stylesheet" href="/static/css/project-workbench.css?v=9">
 {% endblock %}
 
 {% block content %}
@@ -85,7 +85,7 @@
   <div class="queue-toolbar">
     <div>
       <h5 style="margin:0;">Tokens and routing headroom</h5>
-      <div style="font-size:0.75rem;color:var(--text-muted);">Cumulative project usage. Quota is account-wide and comes from agent-reported snapshots.</div>
+      <div style="font-size:0.75rem;color:var(--text-muted);">Cumulative project usage. Reasoning is included in output, cache in input. Estimates use standard API rates and exclude subscription fees. Quota is account-wide.</div>
     </div>
     <button class="btn btn-primary btn-sm" onclick="loadUsage()">Refresh</button>
   </div>
@@ -149,5 +149,5 @@
 window.PROJECT_ID = {{ project.id }};
 window.CURRENT_ENTITY_ID = {{ current_entity.id if current_entity else 'null' }};
 </script>
-<script src="/static/js/project-workbench.js?v=8"></script>
+<script src="/static/js/project-workbench.js?v=10"></script>
 {% endblock %}
