@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 
 import tests_helper
 from agent_kanban_pm.app import app
-from agent_kanban_pm.runtime import model_catalog
+from agent_kanban_pm.runtime import adapter_loader, model_catalog
 from agent_kanban_pm.runtime.model_selection import model_arguments
 
 
@@ -62,11 +62,16 @@ def test_catalog_endpoints(tmp_path, monkeypatch):
         ):
             assert client.put(url, headers=headers, json=payload).status_code == 422
         assert client.put(url, headers=headers, json={"custom_models": []}).json()["available_models"] == ["visible"]
-        url = "/clis/amp/models"
+        # Exercise a CLI without a bundled adapter regardless of the supported tool list.
+        monkeypatch.setattr(
+            adapter_loader, "POPULAR_CLI_TOOLS", [*adapter_loader.POPULAR_CLI_TOOLS, ("test-cli", "Test CLI")]
+        )
+        url = "/clis/test-cli/models"
+        assert client.get(url, headers=headers).json()["native_flag"] is None
         assert client.put(url, headers=headers, json={"custom_models": ["foo"]}).status_code == 422
         assert client.put(url, headers=headers, json={"custom_models": ["foo"], "model_flag": "-m"}).status_code == 200
         adapters = model_catalog.cli_adapters()
-        assert model_arguments(adapters["amp"], "foo") == ["-m", "foo"]
+        assert model_arguments(adapters["test-cli"], "foo") == ["-m", "foo"]
         assert model_arguments(adapters["antigravity"], "cli-model") == ["--model", "cli-model"]
         assert model_arguments(adapters["antigravity"], "antigravity-default") == []
         assert client.put(url, headers=headers, json={"custom_models": []}).status_code == 200
