@@ -8,6 +8,7 @@ Upserts Entity rows so adapters become visible to the manager.
 No Python changes are needed to add a new agent — just drop a YAML file.
 """
 
+import asyncio
 import logging
 import os
 import shutil
@@ -355,11 +356,11 @@ async def sync_adapters_to_entities():
     themselves; role assignment is what makes a CLI a Kanban agent entity.
     Set KANBAN_REGISTER_ALL_ADAPTERS=1 to restore the old eager behavior.
     """
-    adapters = load_all_adapters()
+    adapters = await asyncio.to_thread(load_all_adapters)
     if not adapters:
         logger.info("No adapters found to sync")
         return
-    configured_agents = _configured_agent_names()
+    configured_agents = await asyncio.to_thread(_configured_agent_names)
     register_all = os.getenv("KANBAN_REGISTER_ALL_ADAPTERS") == "1"
 
     async with async_session_maker() as session:
@@ -402,5 +403,5 @@ async def sync_adapters_to_entities():
 
 async def init_adapter_registry():
     """Full initialization: copy bundled adapters, then sync to DB."""
-    copy_bundled_adapters()
+    await asyncio.to_thread(copy_bundled_adapters)
     await sync_adapters_to_entities()

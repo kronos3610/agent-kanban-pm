@@ -414,5 +414,17 @@ window.usageModels = function(row) {
     const known = new Set([...(row.models || []), ...(row.configured_models || []), row.default_model]);
     add('Requested', (row.requested_models || []).filter(name => !known.has(name)));
     if (!panel.childElementCount) panel.textContent = 'Model unreported';
+    if (row.available_models?.length) {
+        const catalog = document.createElement('details');
+        const summary = document.createElement('summary');
+        summary.textContent = 'Available models (' + row.available_models.length + ')';
+        catalog.appendChild(summary);
+        for (const name of row.available_models) {
+            const id = document.createElement('code');
+            id.textContent = name;
+            catalog.append(document.createElement('br'), id);
+        }
+        panel.appendChild(catalog);
+    }
     return panel;
 };

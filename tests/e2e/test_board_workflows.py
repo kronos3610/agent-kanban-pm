@@ -1847,3 +1847,48 @@ def test_live_usage_endpoints_and_reconnect(page: Page, live_server: str, api: h
     expect(global_card.locator(".usage-token-total dd")).to_have_text("180")
     api.post(url, headers=headers, json={**event, "event_id": "turn-3"}).raise_for_status()
     expect(global_card.locator(".usage-token-total dd")).to_have_text("270")
+
+
+def test_cli_catalog_edits_update_role_choices(page: Page, live_server: str, api: httpx.Client):
+    page.goto(live_server + "/ui/users")
+    page.get_by_role("button", name="Configure roles", exact=True).click()
+    page.locator("#role-agent-worker").select_option("claude", timeout=18000)
+    page.locator("#role-autonomy-worker").select_option("auto")
+    page.locator("#model-catalog > summary").click()
+    page.locator("#catalog-cli").select_option("claude", timeout=18000)
+    page.locator("#catalog-custom").fill("future-custom-model")
+    page.get_by_role("button", name="Save models", exact=True).click()
+    expect(page.locator("#catalog-feedback")).to_contain_text("Saved")
+    page.locator("#role-model-worker").select_option("future-custom-model")
+    expect(page.locator("#role-autonomy-worker")).to_have_value("auto")
+    assert api.get("/clis/claude/models").json()["custom_models"] == ["future-custom-model"]
+    page.reload()
+    page.locator("#model-catalog > summary").click()
+    page.locator("#catalog-cli").select_option("claude")
+    expect(page.locator("#catalog-custom")).to_have_value("future-custom-model")
+    page.locator("#catalog-custom").fill("")
+    page.get_by_role("button", name="Save models", exact=True).click()
+    expect(page.locator("#catalog-feedback")).to_contain_text("Saved")
+
+
+def test_log_stream_filters_export_and_mobile(page: Page, live_server: str, api: httpx.Client):
+    page.goto(f"{live_server}/ui/logs")
+    status = page.locator("#log-status")
+    expect(status).to_contain_text("Live ·", timeout=10000)
+    marker = "check-" + uuid.uuid4().hex
+    page.locator('#log-filters [name="source"]').select_option("server")
+    page.locator('#log-filters [name="q"]').fill(marker)
+    page.locator("#log-filters [type=submit]").click()
+    feed = page.locator("#log-feed")
+    expect(feed).to_contain_text("No events")
+    assert api.get("/" + marker).status_code == 404
+    expect(feed).to_contain_text(marker, timeout=10000)
+    page.locator("#log-live").click()
+    expect(status).to_have_text("Paused")
+    with page.expect_download(timeout=5000) as event:
+        page.locator("#log-export").click()
+    record = json.loads(event.value.path().read_text())
+    assert record["severity"] == "warning" and marker in record["message"]
+    page.set_viewport_size({"width": 390, "height": 844})
+    feed.locator("summary").first.click()
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")

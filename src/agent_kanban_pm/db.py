@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import NullPool
 
 from agent_kanban_pm.models import Base
+from agent_kanban_pm.runtime import wakeups  # noqa: F401  # register transaction hooks
 from agent_kanban_pm.runtime.instance import get_database_url
 
 logger = logging.getLogger(__name__)

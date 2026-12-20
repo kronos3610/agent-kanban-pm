@@ -156,6 +156,14 @@ class PtySessionManager:
 
             self.sessions[session_name] = session
 
+        from agent_kanban_pm.runtime.transcripts import BufferedTranscript, archive_path
+
+        archive = BufferedTranscript(archive_path(env))
+
+        def receive(data):
+            session.append_output(data.decode("utf-8", errors="replace"))
+            archive.write(data)
+
         def read_loop():
             if session.is_pty:
                 with session.lock:
@@ -170,7 +178,7 @@ class PtySessionManager:
                             data = os.read(m_fd, 8192)
                             if not data:
                                 break
-                            session.append_output(data.decode("utf-8", errors="replace"))
+                            receive(data)
                     except Exception:
                         break
                 try:
@@ -181,7 +189,7 @@ class PtySessionManager:
                         data = os.read(m_fd, 8192)
                         if not data:
                             break
-                        session.append_output(data.decode("utf-8", errors="replace"))
+                        receive(data)
                 except Exception:
                     pass
                 session.close_master_fd()
@@ -195,13 +203,13 @@ class PtySessionManager:
                                 data = proc.stdout.read(4096)
                                 if not data:
                                     break
-                                session.append_output(data.decode("utf-8", errors="replace"))
+                                receive(data)
                         except Exception:
                             break
                     try:
                         data = proc.stdout.read()
                         if data:
-                            session.append_output(data.decode("utf-8", errors="replace"))
+                            receive(data)
                     except Exception:
                         pass
                 for pipe in (proc.stdin, proc.stdout):
@@ -209,7 +217,13 @@ class PtySessionManager:
                         with contextlib.suppress(Exception):
                             pipe.close()
 
-        session.thread = threading.Thread(target=read_loop, name=f"pty-reader-{session_name}", daemon=True)
+        def capture():
+            try:
+                read_loop()
+            finally:
+                archive.finish()
+
+        session.thread = threading.Thread(target=capture, name=f"pty-reader-{session_name}", daemon=True)
         session.thread.start()
         logger.info(f"Started PTY session '{session_name}' (pid={process.pid}, pty={session.is_pty})")
 

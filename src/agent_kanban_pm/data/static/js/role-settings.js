@@ -46,8 +46,9 @@
                 const models = candidate?.models || [];
                 model = field(modelSlot, 'Model', element(models.length ? 'select' : 'input'), 'role-model-' + name);
                 if (models.length) {
-                    const options = models.map(id => [id, id === 'default' || id === candidate.agent + '-default' ? 'CLI default' : id]);
-                    if (value && !models.includes(value)) options.unshift([value, value + ' (not in adapter list)']);
+                    const defaultLabel = candidate.default_model ? 'CLI default (' + candidate.default_model + ')' : 'CLI default';
+                    const options = models.map(id => [id, id === 'default' || id === candidate.agent + '-default' ? defaultLabel : id]);
+                    if (value && !models.includes(value)) options.unshift([value, value + ' (currently unavailable)']);
                     choices(model, options, value || models[0]);
                 } else {
                     model.placeholder = 'CLI default';
@@ -97,6 +98,12 @@
                     controls.forEach(control => { control.disabled = false; });
                     updateAvailability();
                 }
+            });
+            form.addEventListener('catalog-change', event => {
+                const changed = event.detail;
+                if (!changed.installed) return;
+                candidates.set(changed.agent, changed);
+                if (agent.value === changed.agent) updateModels(model.value);
             });
             updateModels(current?.model);
             updateAvailability();

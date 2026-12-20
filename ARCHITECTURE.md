@@ -103,6 +103,35 @@ can be linked to at most one session. These constraints alone do not prevent
 different agents from working on the same task. Task versions guard against
 conflicting card edits.
 
+## Concurrency and recovery
+
+One server consumes the durable queues. The scheduler renews the entire
+claimed batch while up to four independent launches run. Requests sharing
+an agent, project or canonical project directory wait for earlier requests
+in the batch. Direct admission and recovery still use the launcher lock.
+Each scheduled launch owns its result and skip reason. The database
+capacity check and reservation locks remain the final admission check.
+
+The monitor processes up to eight sessions concurrently, keeping sessions
+with a shared task or agent in ID order within each sweep. Usage collection
+runs up to four jobs at once. Slow operations can still extend a sweep.
+Blocking CLI probes, Git commands and configuration changes run in workers.
+The command-line supervisors run in separate processes.
+
+PostgreSQL commit notifications wake the outbox dispatcher, launch scheduler
+and log streams. The listener uses one dedicated connection and filters by
+schema. Payloads contain the schema name only. The application publishes
+hints when it flushes relevant ORM changes or writes a server log batch.
+Direct SQL, missed notifications and reconnects rely on reconciliation.
+The outbox checks every two seconds and the scheduler checks every second
+for retries. No approval or launch decision relies on receiving a hint.
+
+WebSocket broadcasts enqueue updates in order for each client. A blocked
+send has five seconds to complete. Clients that fall behind by more than
+64 queued messages disconnect with code 1013 and must refresh on reconnect.
+Durable outbox delivery to a WebSocket means local dispatch, without a
+remote acknowledgement.
+
 ## From implementation to Done
 
 The standard board uses Backlog, To Do, In Progress, Review and Done.
@@ -185,6 +214,24 @@ actually used. The dashboard and project workbench read the same aggregates.
 
 ### How a model becomes visible
 
+The [CLI catalog API](src/agent_kanban_pm/routers/cli_models.py) addresses
+tools by name before they have an agent entity or session. The
+[shared catalog](src/agent_kanban_pm/runtime/model_catalog.py) combines
+adapter declarations, local discoveries and human-supplied IDs for the
+role editor, validation, CLI and usage views.
+
+Codex and Claude read local caches. Antigravity and OpenCode use fixed
+model-list commands with a five-second timeout and 60-second cache.
+Background usage reads reuse command results without running model-list
+commands. A failed refresh retains the last successful command results.
+Antigravity checks whether the installed version supports `--model`.
+
+Human edits replace the per-tool file in `~/.kanban/model-catalog/` atomically.
+The [settings schema](src/agent_kanban_pm/runtime/model_settings.py) only
+accepts model IDs and an optional model flag. The role assignment remains
+separate. Clearing the catalog leaves previous selections visible and
+preserves historical usage evidence.
+
 [Model selection](src/agent_kanban_pm/runtime/model_selection.py) reads local
 CLI preferences and builds launch arguments when the adapter supports a
 model flag. A default selection leaves the choice to the CLI. Reading local
@@ -218,6 +265,30 @@ establish which model handled a request.
 - **Refresh.** After commit, WebSocket notifications signal changes and SSE
   subscribers receive fresh snapshots. Updates can coalesce. Reconnecting
   reads the latest stored totals without replaying individual events.
+
+## Logs and observability
+
+The human operator API joins existing domain history with PostgreSQL
+`server_logs` via a union. `GET /logs` pages through the timeline.
+`/logs/stream` sends changed snapshots of the newest 75 matches over SSE.
+It coalesces bursts over 250 ms and reconciles after 15 seconds of silence
+(three seconds without a listener). It releases the connection between reads.
+The operator endpoint `GET /logs/runtime` reports process-local queue and
+worker counts, cumulative processing time in milliseconds, event loop lag,
+notification activity and overload counters. Counters reset on restart and
+unused counters may be absent.
+`/logs/export` streams filtered NDJSON. Server diagnostics use a bounded
+queue and batch inserts. Overload or database outages can lose events.
+Access summaries omit query strings and skip log requests and health checks.
+
+The PTY reader hands off output to a dedicated writer, waiting when its
+64-chunk queue fills to avoid losing partial lines during masking.
+That writer and a separate tmux pipe process capture new session or role output
+as local gzip text. The tmux reader waits for a marker after the bootstrap
+command. Both strip ANSI sequences, buffer partial lines for masking and
+omit oversized unterminated lines over 1 MiB. This is a text record, not
+a terminal replay. `/logs/transcripts` lists archives on the serving host.
+Back up the data directory separately from PostgreSQL.
 
 ## Deployment and trust boundaries
 

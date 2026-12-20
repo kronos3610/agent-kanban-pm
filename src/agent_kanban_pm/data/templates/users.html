@@ -48,7 +48,7 @@
                     <td><strong>{{ r.role }}</strong></td>
                     <td>{{ r.display_name }}</td>
                     <td><code>{{ r.command }}</code></td>
-                    <td><span class="badge" style="background:var(--bg-primary);border:1px solid var(--border-color);font-size:0.75rem;">{{ r.model }}</span></td>
+                    <td><span class="badge" style="background:var(--bg-primary);border:1px solid var(--border-color);font-size:0.75rem;">{% if r.model in ['default', r.agent ~ '-default'] %}CLI default{% if r.default_model %} ({{ r.default_model }}){% endif %}{% else %}{{ r.model }}{% endif %}</span></td>
                     <td style="font-size:0.82rem;color:var(--text-secondary);">{{ r.mode }} ({{ r.autonomy }})</td>
                     <td>
                         {% if r.installed %}
@@ -93,6 +93,31 @@
         </div>
     </div>
 </div>
+
+<details class="card glass-card mb-4" id="model-catalog" style="padding:1.25rem">
+    <summary style="cursor:pointer;font-weight:700">Configure CLI models</summary>
+    <p class="text-secondary">Add model IDs here, then choose a model for each role in Configure roles.</p>
+    <form id="model-catalog-form" style="display:grid;gap:0.8rem;max-width:46rem">
+        <label class="role-field">CLI tool<select class="form-input" id="catalog-cli" required></select></label>
+        <label class="role-field">Model flag
+            <select class="form-input" id="catalog-flag">
+                <option value="">CLI default only</option>
+                <option value="--model">--model</option>
+                <option value="-m">-m</option>
+            </select>
+        </label>
+        <small id="catalog-help" class="text-secondary"></small>
+        <label class="role-field">Custom model IDs, one per line
+            <textarea id="catalog-custom" class="form-input" rows="4" spellcheck="false" aria-describedby="catalog-help"></textarea>
+        </label>
+        <details><summary id="catalog-summary" style="cursor:pointer">Available models</summary>
+            <ul id="catalog-options" style="overflow-wrap:anywhere;max-height:14rem;overflow:auto"></ul>
+        </details>
+        <div><button class="btn btn-primary btn-sm" type="submit">Save models</button>
+        <button class="btn btn-sm" id="catalog-refresh" type="button">Refresh list</button></div>
+        <div id="catalog-feedback" role="status"></div>
+    </form>
+</details>
 
 <!-- Section 2: Team Members & Entities -->
 <div class="card glass-card" style="padding: 1.5rem;">
@@ -151,9 +176,9 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/role-settings.js?v=7"></script>
+<script src="/static/js/role-settings.js?v=9"></script>
 <script>
 window.CURRENT_ENTITY_ID = {{ (current_entity.id if current_entity else 'null') }};
 </script>
-<script src="/static/js/users.js?v=7"></script>
+<script src="/static/js/users.js?v=8"></script>
 {% endblock %}

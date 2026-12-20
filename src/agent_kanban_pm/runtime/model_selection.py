@@ -3,23 +3,63 @@
 import json
 import os
 import re
+import shutil
+import subprocess
 import tomllib
+from functools import lru_cache
 from pathlib import Path
 
 import yaml
 
 
+@lru_cache(maxsize=4)
+def _agy_supports_model(executable, _mtime):
+    try:
+        result = subprocess.run(
+            [executable, "--help"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=3,
+            check=True,
+        )
+        return bool(re.search(r"^\s*--model(?:\s|=|$)", result.stdout, re.MULTILINE))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def native_flag(adapter):
+    if adapter.invoke.model_flag:
+        return adapter.invoke.model_flag
+    if adapter.name == "antigravity" and adapter.invoke.command == "agy" and (exe := shutil.which("agy")):
+        try:
+            if _agy_supports_model(exe, Path(exe).stat().st_mtime_ns):
+                return "--model"
+        except OSError:
+            pass
+    return None
+
+
+def selection_flag(adapter):
+    from agent_kanban_pm.runtime.model_settings import read_settings
+
+    return native_flag(adapter) or read_settings(adapter.name).model_flag
+
+
 def effective_model(adapter, requested):
     # Bundled and older user adapters use these labels for the CLI's default,
     # not as literal model identifiers. A CLI without a flag chooses its own.
-    if not adapter.invoke.model_flag or requested in (None, "", "default", adapter.name + "-default"):
+    if requested in (None, "", "default", adapter.name + "-default") or not selection_flag(adapter):
         return None
     return requested
 
 
 def model_arguments(adapter, requested):
-    model = effective_model(adapter, requested)
-    return [adapter.invoke.model_flag, model] if model else []
+    if requested in (None, "", "default", adapter.name + "-default"):
+        return []
+    flag = selection_flag(adapter)
+    return [flag, requested] if flag else []
 
 
 def model_id(value):

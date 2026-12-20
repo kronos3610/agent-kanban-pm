@@ -22,7 +22,8 @@ from agent_kanban_pm.models import (
     UsageRecord,
 )
 from agent_kanban_pm.runtime.adapter_loader import RETIRED_CLIS
-from agent_kanban_pm.runtime.model_selection import configured_defaults, model_id
+from agent_kanban_pm.runtime.model_catalog import catalog_snapshot, cli_catalog
+from agent_kanban_pm.runtime.model_selection import model_id
 from agent_kanban_pm.services import telemetry
 
 logger = logging.getLogger(__name__)
@@ -261,7 +262,7 @@ async def get_agent_usage(
     configured: dict[str, set[str]] = {}
     role_models = defaultdict(set)
     routing: dict[str, list[dict]] = {}
-    prefs = load_preferences()
+    prefs = await asyncio.to_thread(load_preferences)
     if prefs:
         for role, assignment in prefs.get_role_assignments().items():
             for choice in [assignment, *assignment.fallbacks]:
@@ -292,7 +293,7 @@ async def get_agent_usage(
     if agent_id is not None:
         agent = await _agent(db, agent_id)
         configured.setdefault(agent.name, set())
-    defaults = await asyncio.to_thread(configured_defaults, tuple(configured))
+    defaults, available = await asyncio.to_thread(catalog_snapshot, tuple(configured))
 
     def empty(cli, roles=()):
         return {
@@ -322,6 +323,7 @@ async def get_agent_usage(
             "requested_models": sorted(requested[cli]),
             "configured_models": sorted(role_models[cli]),
             "default_model": defaults.get(cli),
+            "available_models": available.get(cli, []),
             "routing": routing.get(cli, []),
         }
 
@@ -444,6 +446,9 @@ async def agent_models(
     """Distinguish model IDs observed in the selected scope from current local preferences."""
     rows = await get_agent_usage(project_id, task_id, agent_id, db, current_entity)
     row = rows[0]
+    catalog = await asyncio.to_thread(cli_catalog, row["cli"])
+    if catalog:
+        row["available_models"] = catalog[0]["available_models"]
     adapter = await _adapter(row["cli"])
     declared = (
         sorted({m.id for m in adapter.models if model_id(m.id) and m.id != adapter.name + "-default"})
@@ -451,7 +456,16 @@ async def agent_models(
         else []
     )
     return {
-        k: row[k] for k in ("agent_id", "cli", "models", "requested_models", "configured_models", "default_model")
+        k: row[k]
+        for k in (
+            "agent_id",
+            "cli",
+            "models",
+            "requested_models",
+            "configured_models",
+            "default_model",
+            "available_models",
+        )
     } | {"adapter_models": declared}
 
 
@@ -465,6 +479,7 @@ async def agent_capabilities(
     _require_authenticated(current_entity)
     agent = await _agent(db, agent_id)
     adapter = await _adapter(agent.name)
+    catalog = await asyncio.to_thread(cli_catalog, agent.name)
     return {
         "agent_id": agent_id,
         "cli": agent.name,
@@ -472,7 +487,7 @@ async def agent_capabilities(
         "capabilities": adapter.capabilities if adapter else [],
         "roles": adapter.roles if adapter else [],
         "modes": adapter.modes if adapter else [],
-        "model_selection": bool(adapter and adapter.invoke.model_flag),
+        "model_selection": bool(catalog and catalog[0]["model_selection"]),
         "telemetry": {
             "report_modes": ["cumulative", "delta"],
             "local_collector": collector_type(agent.name),

@@ -1,4 +1,5 @@
 import asyncio
+import threading
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -13,6 +14,7 @@ from agent_kanban_pm.models import (
     Project,
     ProjectWorkspace,
 )
+from agent_kanban_pm.runtime.model_catalog import cli_catalog
 
 from . import roles
 
@@ -20,7 +22,7 @@ router = APIRouter(include_in_schema=False)
 
 
 @router.get("/ui/api/settings")
-async def ui_get_settings():
+def ui_get_settings():
     """Get current app settings. Manager-owned PM: reads from preferences.yaml."""
     from agent_kanban_pm.runtime.preferences import (
         get_manager_agent_name,
@@ -56,7 +58,7 @@ async def ui_list_entities(
     if not all:
         from agent_kanban_pm.runtime.preferences import load_preferences
 
-        prefs = load_preferences()
+        prefs = await asyncio.to_thread(load_preferences)
         role_names = set()
         if prefs:
             role_names = {a.agent for a in prefs.get_role_assignments().values()}
@@ -70,7 +72,7 @@ async def ui_list_entities(
 @router.get("/ui/api/roles")
 async def ui_get_roles():
     """Role assignments and available CLI candidates for the board UI."""
-    return await roles._role_assignment_payload()
+    return await roles._role_assignment_payload(probe=True)
 
 
 @router.post("/ui/api/roles/assign")
@@ -82,6 +84,19 @@ async def ui_assign_cli_to_role(
     if current_entity.entity_type != EntityType.HUMAN:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agents cannot reconfigure role CLIs")
 
+    await asyncio.to_thread(_update_assignment, await request.json())
+    return await roles._role_assignment_payload(probe=True)
+
+
+_assignment_lock = threading.Lock()
+
+
+def _update_assignment(body):
+    with _assignment_lock:
+        _save_assignment(body)
+
+
+def _save_assignment(body):
     import shutil
 
     from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
@@ -96,7 +111,6 @@ async def ui_assign_cli_to_role(
         validate_role_name,
     )
 
-    body = await request.json()
     if not isinstance(body, dict):
         raise HTTPException(status_code=422, detail="Expected a settings object")
     role_name = body.get("role")
@@ -115,6 +129,8 @@ async def ui_assign_cli_to_role(
     adapters = {a.name: a for a in load_all_adapters()}
     adapter = adapters.get(agent)
     prefs = load_preferences()
+    if prefs:
+        prefs = prefs.model_copy(deep=True)
     previous = prefs.get_role_assignments().get(role_name) if prefs else None
     same_agent = previous is not None and previous.agent == agent
     if not adapter:
@@ -131,12 +147,14 @@ async def ui_assign_cli_to_role(
         models = [m.strip() for m in models.split(",") if m.strip()]
     if not isinstance(models, list) or any(not isinstance(model, str) for model in models):
         raise HTTPException(status_code=422, detail="models must be a list of strings")
-    adapter_models = [m.id for m in adapter.models] if adapter else []
+    catalog = cli_catalog(agent)
+    entry = next((item for item in catalog if item["agent"] == agent), None)
+    adapter_models = entry["models"] if entry else []
     model = body.get("model") or (models[0] if models else (adapter_models[0] if adapter_models else None))
     if same_agent and "model" not in body:
         model = previous.model
     if (
-        adapter
+        (adapter or (entry and entry["model_selection"]))
         and model
         and adapter_models
         and model not in adapter_models
@@ -167,7 +185,9 @@ async def ui_assign_cli_to_role(
             "agent": agent,
             "mode": body.get("mode") or (previous.mode if previous else "headless"),
             "model": model,
-            "models": models if "models" in body else (previous.models if same_agent else adapter_models),
+            "models": models
+            if "models" in body
+            else (previous.models if same_agent else [m.id for m in adapter.models] if adapter else []),
             "command": None if adapter else command,
             "display_name": body.get("display_name")
             or (previous.display_name if same_agent else (adapter.display_name if adapter else agent)),
@@ -182,7 +202,6 @@ async def ui_assign_cli_to_role(
     if role_name == "orchestrator":
         prefs.manager = ManagerConfig(agent=agent, model=model or "default", mode=assignment.mode)
     save_preferences(prefs)
-    return await roles._role_assignment_payload()
 
 
 _FORBIDDEN_BROWSE_PREFIXES = (
@@ -210,7 +229,7 @@ def _is_forbidden_browse_path(target: Path, home: Path) -> bool:
 
 
 @router.get("/ui/api/folders")
-async def ui_browse_folders(
+def ui_browse_folders(
     path: str | None = None,
     current_entity: Entity = Depends(get_current_entity),
 ):

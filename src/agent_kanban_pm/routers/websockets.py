@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from urllib.parse import urlparse
 
@@ -55,7 +56,7 @@ def verify_ws_token(websocket: WebSocket) -> bool:
 @router.websocket("/ws/projects/{project_id}")
 async def websocket_project_updates(websocket: WebSocket, project_id: int):
     """WebSocket endpoint for real-time project updates."""
-    if not verify_ws_token(websocket):
+    if not await asyncio.to_thread(verify_ws_token, websocket):
         await websocket.close(code=1008, reason="Unauthorized")
         return
     await manager.connect(websocket, project_id)
@@ -77,7 +78,7 @@ async def websocket_project_updates(websocket: WebSocket, project_id: int):
 @router.websocket("/ws")
 async def websocket_global_updates(websocket: WebSocket):
     """WebSocket endpoint for global updates."""
-    if not verify_ws_token(websocket):
+    if not await asyncio.to_thread(verify_ws_token, websocket):
         await websocket.close(code=1008, reason="Unauthorized")
         return
     await manager.connect(websocket)

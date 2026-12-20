@@ -300,10 +300,13 @@ class EventBus:
         return len(event_ids)
 
     async def _process_events(self):
+        from agent_kanban_pm.runtime import wakeups
+
         while True:
             try:
-                await self.dispatch_pending()
-                await asyncio.sleep(0.25)
+                ticket = wakeups.signal("kanban_events")
+                if await self.dispatch_pending() != 50:
+                    await wakeups.wait(ticket, 2)
             except asyncio.CancelledError:
                 raise
             except Exception:

@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections import Counter
 
@@ -677,7 +678,7 @@ async def ui_users(request: Request, db: AsyncSession = Depends(get_db)):
     role_payload = await roles._role_assignment_payload()
     from agent_kanban_pm.runtime.preferences import get_manager_agent_name
 
-    manager_agent = get_manager_agent_name()
+    manager_agent = await asyncio.to_thread(get_manager_agent_name)
 
     active_result = await db.execute(
         select(AgentSession)

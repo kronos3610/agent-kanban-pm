@@ -183,7 +183,7 @@ async def sync_github_contributions(
     if author is not None and not _GITHUB_LOGIN_RE.match(author):
         raise HTTPException(status_code=422, detail="Invalid GitHub author username")
 
-    if current_entity.entity_type != EntityType.HUMAN and not _is_git_pr_role(current_entity):
+    if current_entity.entity_type != EntityType.HUMAN and not await asyncio.to_thread(_is_git_pr_role, current_entity):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only humans or the assigned Git PR role may sync GitHub contribution visibility. "

@@ -162,8 +162,9 @@ def test_tmux_launch_execs_cli_after_enabling_remain_on_exit(monkeypatch):
 
     assert calls[0][:4] == ["tmux", "new-session", "-d", "-s"]
     assert calls[1] == ["tmux", "set-option", "-t", "task-pane", "remain-on-exit", "on"]
-    assert sent == [("task-pane", "KANBAN_SESSION_ID=42 exec agent-cli run", True)]
-    assert calls[2] == ["tmux", "send-keys", "-t", "task-pane", "Enter"]
+    assert sent == [("task-pane", r"printf '\036kanban-output\037'; KANBAN_SESSION_ID=42 exec agent-cli run", True)]
+    assert calls[2][:5] == ["tmux", "pipe-pane", "-O", "-t", "task-pane"]
+    assert calls[3] == ["tmux", "send-keys", "-t", "task-pane", "Enter"]
 
 
 def test_tmux_missing_socket_is_distinct_from_inaccessible_socket(monkeypatch):
