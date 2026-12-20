@@ -678,9 +678,8 @@ def test_card_overflow_menu_focus_visibility_and_start(page: Page, live_server: 
     more = card.locator(".task-menu-btn")
     assert actions.evaluate("el => parseFloat(getComputedStyle(el).opacity)") == 0
     more.focus()
-    # The reveal animates over 0.2s; wait for the transition to finish.
-    page.wait_for_timeout(300)
-    assert actions.evaluate("el => parseFloat(getComputedStyle(el).opacity)") == 1
+    # The reveal animates over 0.2s. Poll for it: a fixed wait fails on a busy machine.
+    expect(actions).to_have_css("opacity", "1")
 
     # Destructive action sits in an accessible overflow menu.
     more.press("Enter")

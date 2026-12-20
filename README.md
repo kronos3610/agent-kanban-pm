@@ -283,7 +283,6 @@ file there without touching Python.
 | `codex` | `codex` | Supported |
 | `opencode` | `opencode` | Supported |
 | `aider` | `aider` | Supported |
-| `goose`, `crush`, `continue` | — | Stubs; invocation not yet verified |
 
 ### Token dashboard and fallback routing
 

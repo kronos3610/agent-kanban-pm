@@ -1,17 +1,20 @@
 name: antigravity
 display_name: "Antigravity CLI (Google)"
-version: "1.4"
+version: "1.5"
 
 # Google's replacement for the retired Gemini CLI, which this project no
 # longer ships an adapter for. Flags below are taken from
-# `agy --help` (v1.0.1): the CLI has no --model or --mcp flag, so those stay
-# unset rather than being guessed.
+# `agy --help` (v1.6.1). MCP servers are registered with the `agy mcp`
+# subcommand, not a launch flag, so mcp_flag stays unset.
 invoke:
   command: agy
   info_flag: "--version"
+  model_flag: "--model"
 
 capabilities: [code, analysis, summarization, debugging, testing, planning]
 
+# `antigravity-default` passes no --model and uses the CLI's own default. Any
+# id printed by `agy models` can be set as the role's model in preferences.
 models:
   - id: antigravity-default
     context_window: 1000000

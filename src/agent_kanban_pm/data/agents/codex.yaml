@@ -1,6 +1,6 @@
 name: codex
 display_name: "Codex (OpenAI)"
-version: "1.2"
+version: "1.3"
 
 # `codex --mcp` is rejected: `mcp` is a subcommand, and MCP servers are
 # registered with `codex mcp` / ~/.codex/config.toml rather than a launch flag.
@@ -27,7 +27,10 @@ reporting:
   heartbeat_interval: 30
 
 chat_designer:
-  prompt_flag: "-p"
+  # `codex exec <prompt>` is the non-interactive form. `-p` is --profile in
+  # codex, so passing the prompt with it fails with "invalid --profile value".
+  prompt_flag: ""
+  extra_args: ["exec"]
   stdin: false
   output_format: "stdout"
   timeout_seconds: 180

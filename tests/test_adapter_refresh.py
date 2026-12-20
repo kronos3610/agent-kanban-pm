@@ -91,6 +91,49 @@ def test_an_unparseable_local_file_is_treated_as_oldest(dirs):
     assert yaml.safe_load((user / "demo.yaml").read_text(encoding="utf-8"))["version"] == "1.0"
 
 
+def test_an_untouched_retired_stub_is_set_aside_and_stops_loading(dirs):
+    _bundled, user = dirs
+    _write(user / "goose.yaml", "goose", "1.0", "goose")
+
+    adapter_loader.copy_bundled_adapters()
+
+    assert not (user / "goose.yaml").exists()
+    assert (user / "goose.yaml.bak-retired").exists()
+    assert [adapter.name for adapter in adapter_loader.load_all_adapters()] == []
+
+
+def test_a_retired_adapter_the_user_completed_is_kept(dirs):
+    _bundled, user = dirs
+    _write(user / "goose.yaml", "goose", "1.1", "goose")
+
+    adapter_loader.copy_bundled_adapters()
+
+    assert (user / "goose.yaml").exists()
+
+
+def test_bundled_adapters_are_the_supported_set_and_all_can_run_a_task():
+    bundled = sorted(adapter_loader.bundled_adapters_dir().glob("*.yaml"))
+    specs = [adapter_loader.load_adapter(path) for path in bundled]
+
+    assert [spec.name for spec in specs] == [
+        "aider",
+        "antigravity",
+        "claude",
+        "codex",
+        "copilot",
+        "cursor",
+        "opencode",
+    ]
+    assert all(spec.task_command is not None for spec in specs)
+
+
+def test_codex_plans_through_exec_because_dash_p_is_its_profile_flag():
+    codex = adapter_loader.load_adapter(adapter_loader.bundled_adapters_dir() / "codex.yaml")
+
+    assert codex.chat_designer.prompt_flag == ""
+    assert codex.chat_designer.extra_args == ["exec"]
+
+
 def test_doctor_reports_flags_the_cli_no_longer_lists(tmp_path, monkeypatch):
     from agent_kanban_pm.runtime import doctor
 

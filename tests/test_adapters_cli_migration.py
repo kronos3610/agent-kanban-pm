@@ -106,9 +106,9 @@ def test_every_bundled_adapter_defaults_to_not_deprecated():
 def test_antigravity_uses_the_flags_agy_actually_accepts():
     agy = _adapter("antigravity")
     assert agy.invoke.command == "agy"
-    # `agy --help` lists no --model and no --mcp flag; guessing them would
-    # produce an unparseable command line at launch.
-    assert agy.invoke.model_flag is None
+    # `agy --help` (1.6.1) lists --model. MCP servers are registered with the
+    # `agy mcp` subcommand, so there is still no launch flag for them.
+    assert agy.invoke.model_flag == "--model"
     assert agy.invoke.mcp_flag is None
 
     args = agy.task_command.args
