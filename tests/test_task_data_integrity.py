@@ -4,8 +4,8 @@ from datetime import datetime
 
 from fastapi.testclient import TestClient
 
-from agent_kanban_pm.app import app
 import tests_helper
+from agent_kanban_pm.app import app
 
 
 def _create_approved_project(client: TestClient, headers: dict, name: str) -> dict:
@@ -156,8 +156,8 @@ def test_board_editing_uses_canonical_values_and_escapes_comments():
         assert response.status_code == 200
         body = response.text
         assert "<body>" in body
-        assert str(datetime.now().year) in body
-        assert '/static/js/board/init.js' in body
+        assert str(datetime.now().year) in body  # noqa: DTZ005  (the footer uses local time)
+        assert "/static/js/board/init.js" in body
         script = tests_helper.board_js(client)
         assert "data.description || ''" in script
         assert "data.status || 'pending'" in script

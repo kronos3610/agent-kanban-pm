@@ -203,19 +203,19 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // View toggle
     const viewToggle = document.getElementById('view-toggle');
-    
+
     if (viewToggle) {
         viewToggle.hidden = !document.getElementById('board-main-revamp');
         viewToggle.setAttribute('aria-label', 'Switch board and list view');
         viewToggle.addEventListener('click', function() {
             const currentView = document.documentElement.getAttribute('data-view') || 'grid';
             const newView = currentView === 'grid' ? 'list' : 'grid';
-            
+
             document.documentElement.setAttribute('data-view', newView);
             localStorage.setItem('view', newView);
             viewToggle.textContent = newView === 'grid' ? 'Switch to list' : 'Switch to board';
             viewToggle.setAttribute('aria-pressed', String(newView === 'list'));
-            
+
             // Trigger view change event
             window.dispatchEvent(new CustomEvent('viewchange', { detail: { view: newView } }));
         });
@@ -228,11 +228,11 @@ document.addEventListener('DOMContentLoaded', function() {
 
     // Density selector
     const densitySelect = document.getElementById('density-select');
-    
+
     if (densitySelect) {
         const savedDensity = localStorage.getItem('density') || 'comfortable';
         densitySelect.value = savedDensity;
-        
+
         densitySelect.addEventListener('change', function() {
             const density = this.value;
             document.documentElement.setAttribute('data-density', density);
@@ -246,7 +246,7 @@ document.addEventListener('DOMContentLoaded', function() {
         sidebarToggle.addEventListener('click', function() {
             const currentSidebar = document.documentElement.getAttribute('data-sidebar') || 'expanded';
             const newSidebar = currentSidebar === 'expanded' ? 'collapsed' : 'expanded';
-            
+
             document.documentElement.setAttribute('data-sidebar', newSidebar);
             localStorage.setItem('sidebar', newSidebar);
         });
@@ -318,12 +318,12 @@ function formatDate(dateString) {
     const diffMins = Math.floor(diffMs / 60000);
     const diffHours = Math.floor(diffMs / 3600000);
     const diffDays = Math.floor(diffMs / 86400000);
-    
+
     if (diffMins < 1) return 'Just now';
     if (diffMins < 60) return `${diffMins} minute${diffMins > 1 ? 's' : ''} ago`;
     if (diffHours < 24) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
     if (diffDays < 7) return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`;
-    
+
     return date.toLocaleDateString();
 }
 

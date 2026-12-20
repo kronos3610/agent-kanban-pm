@@ -1,19 +1,26 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc
-from typing import List, Optional
-from datetime import UTC, datetime
 import logging
+from datetime import UTC, datetime
 
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from sqlalchemy import desc, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent_kanban_pm.auth import get_current_entity, is_supervisor
 from agent_kanban_pm.db import get_db
+from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
-    AgentSession, Entity, Project, AgentSessionStatus, AgentApproval, AgentApprovalStatus,
+    AgentApproval,
+    AgentApprovalStatus,
+    AgentSession,
+    AgentSessionStatus,
+    Entity,
+    Project,
 )
 from agent_kanban_pm.schemas import (
-    AgentApprovalCreate, AgentApprovalResolve, AgentApprovalResponse,
+    AgentApprovalCreate,
+    AgentApprovalResolve,
+    AgentApprovalResponse,
 )
-from agent_kanban_pm.auth import get_current_entity, is_supervisor
-from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
@@ -34,6 +41,7 @@ async def request_agent_approval(
     agent_id = payload.agent_id or current_entity.id
 
     from agent_kanban_pm.services.coordination import validate_approval_scope
+
     task_id = await validate_approval_scope(db, payload.project_id, payload.task_id, payload.session_id, agent_id)
     approval = AgentApproval(
         project_id=payload.project_id,
@@ -59,7 +67,8 @@ async def request_agent_approval(
             session_row.status = AgentSessionStatus.BLOCKED
             session_row.last_seen_at = datetime.now(UTC)
 
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.AGENT_APPROVAL_REQUESTED.value,
         {
             "approval_id": approval.id,
@@ -73,24 +82,24 @@ async def request_agent_approval(
             "command": approval.command,
         },
         project_id=approval.project_id,
-        entity_id=approval.agent_id
+        entity_id=approval.agent_id,
     )
     await db.commit()
     return approval
 
 
-@router.get("/approvals", response_model=List[AgentApprovalResponse])
-async def list_agent_approvals(
+@router.get("/approvals", response_model=list[AgentApprovalResponse])
+async def list_agent_approvals(  # noqa: PLR0913, PLR0917
     request: Request,
-    project_id: Optional[int] = None,
-    agent_id: Optional[int] = None,
-    task_id: Optional[int] = None,
-    session_id: Optional[int] = None,
-    status_filter: Optional[str] = None,
+    project_id: int | None = None,
+    agent_id: int | None = None,
+    task_id: int | None = None,
+    session_id: int | None = None,
+    status_filter: str | None = None,
     limit: int = 100,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """List approval queue entries with offset-based pagination.
 
@@ -148,6 +157,7 @@ async def resolve_agent_approval(
     # (REST, MCP, session streamer). This ensures only one succeeds.
     expected_version = approval.update_version
     from sqlalchemy import update as sa_update
+
     cas_result = await db.execute(
         sa_update(AgentApproval)
         .where(AgentApproval.id == approval_id, AgentApproval.update_version == expected_version)
@@ -160,7 +170,9 @@ async def resolve_agent_approval(
         )
     )
     if cas_result.rowcount == 0:
-        raise HTTPException(status_code=409, detail="Approval was resolved by another request (concurrent modification)")
+        raise HTTPException(
+            status_code=409, detail="Approval was resolved by another request (concurrent modification)"
+        )
 
     if approval.session_id:
         other_pending = await db.scalar(
@@ -179,7 +191,8 @@ async def resolve_agent_approval(
                 session_row.status = AgentSessionStatus.ACTIVE
                 session_row.last_seen_at = datetime.now(UTC)
 
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.AGENT_APPROVAL_RESOLVED.value,
         {
             "approval_id": approval.id,
@@ -193,7 +206,7 @@ async def resolve_agent_approval(
             "response_message": payload.response_message,
         },
         project_id=approval.project_id,
-        entity_id=approval.agent_id
+        entity_id=approval.agent_id,
     )
     await db.commit()
     await db.refresh(approval)

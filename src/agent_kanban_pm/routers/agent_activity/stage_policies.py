@@ -1,26 +1,30 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from typing import List, Optional
-from datetime import UTC, datetime
 import logging
+from datetime import UTC, datetime
 
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.db import get_db
+from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
-    Entity, Stage,
-    OrchestrationDecision, StagePolicy, DecisionType,
+    DecisionType,
+    Entity,
+    OrchestrationDecision,
+    Stage,
+    StagePolicy,
 )
 from agent_kanban_pm.schemas import (
-    StagePolicyUpdate, StagePolicyResponse,
+    StagePolicyResponse,
+    StagePolicyUpdate,
 )
-from agent_kanban_pm.auth import get_current_entity
-from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
-@router.get("/projects/{project_id}/stage-policies", response_model=List[StagePolicyResponse])
+@router.get("/projects/{project_id}/stage-policies", response_model=list[StagePolicyResponse])
 async def list_stage_policies(
     project_id: int,
     db: AsyncSession = Depends(get_db),
@@ -60,6 +64,7 @@ async def update_stage_policy(
         await db.flush()
 
     import json as _json
+
     if update.stage_key is not None:
         policy.stage_key = update.stage_key
     if update.on_enter_roles is not None:
@@ -74,29 +79,32 @@ async def update_stage_policy(
         policy.requires_orchestrator_move = update.requires_orchestrator_move
     policy.updated_at = datetime.now(UTC)
     await db.flush()
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.STAGE_POLICY_UPDATED.value,
         {"project_id": project_id, "stage_id": stage_id, "policy_id": policy.id},
         project_id=project_id,
         entity_id=current_entity.id if current_entity else None,
     )
 
-    db.add(OrchestrationDecision(
-        project_id=project_id,
-        manager_agent_id=current_entity.id if current_entity else None,
-        decision_type=DecisionType.STAGE_POLICY,
-        input_summary=f"Updated stage policy for stage_id={stage_id}",
-        rationale=_json.dumps(update.model_dump(exclude_unset=True)),
-        affected_task_ids=None,
-        affected_agent_ids=None,
-    ))
+    db.add(
+        OrchestrationDecision(
+            project_id=project_id,
+            manager_agent_id=current_entity.id if current_entity else None,
+            decision_type=DecisionType.STAGE_POLICY,
+            input_summary=f"Updated stage policy for stage_id={stage_id}",
+            rationale=_json.dumps(update.model_dump(exclude_unset=True)),
+            affected_task_ids=None,
+            affected_agent_ids=None,
+        )
+    )
     await db.commit()
     await db.refresh(policy)
 
     return StagePolicyResponse.from_model(policy)
 
 
-@router.post("/projects/{project_id}/stage-policies/defaults", response_model=List[StagePolicyResponse])
+@router.post("/projects/{project_id}/stage-policies/defaults", response_model=list[StagePolicyResponse])
 async def seed_default_policies(
     project_id: int,
     db: AsyncSession = Depends(get_db),
@@ -104,6 +112,7 @@ async def seed_default_policies(
 ):
 
     from agent_kanban_pm.runtime.stage_policy import seed_default_policies as _seed
+
     policies = await _seed(db, project_id)
     await db.commit()
     return [StagePolicyResponse.from_model(p) for p in policies]

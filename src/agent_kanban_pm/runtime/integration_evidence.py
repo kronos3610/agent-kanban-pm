@@ -1,10 +1,11 @@
 """Server-observed evidence for external integration outcomes."""
+
 from __future__ import annotations
 
-from datetime import UTC, datetime
 import json
-from pathlib import Path
 import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlparse
 
 
@@ -46,7 +47,10 @@ def _project_destination(workspace_path: str) -> tuple[str, str]:
     try:
         remote = subprocess.run(
             ["git", "-C", str(workspace), "remote", "get-url", "origin"],
-            check=True, text=True, capture_output=True, timeout=10,
+            check=True,
+            text=True,
+            capture_output=True,
+            timeout=10,
         ).stdout.strip()
     except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as exc:
         raise IntegrationEvidenceError("The project must have a readable GitHub origin remote") from exc
@@ -57,7 +61,10 @@ def _project_destination(workspace_path: str) -> tuple[str, str]:
     try:
         symbolic = subprocess.run(
             ["git", "-C", str(workspace), "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
-            check=False, text=True, capture_output=True, timeout=10,
+            check=False,
+            text=True,
+            capture_output=True,
+            timeout=10,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         raise IntegrationEvidenceError("Could not determine the project's integration branch") from exc
@@ -68,7 +75,10 @@ def _project_destination(workspace_path: str) -> tuple[str, str]:
         for candidate in ("main", "master"):
             result = subprocess.run(
                 ["git", "-C", str(workspace), "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{candidate}"],
-                check=False, text=True, capture_output=True, timeout=10,
+                check=False,
+                text=True,
+                capture_output=True,
+                timeout=10,
             )
             if result.returncode == 0:
                 base_branch = candidate
@@ -78,27 +88,25 @@ def _project_destination(workspace_path: str) -> tuple[str, str]:
     return repository, base_branch
 
 
-def verify_pull_request_handoff(
-    workspace_path: str, artifacts: list[dict], expected_revision: str
-) -> dict:
+def verify_pull_request_handoff(workspace_path: str, artifacts: list[dict], expected_revision: str) -> dict:
     """Verify a merged GitHub PR and bind it to the implementation revision."""
     candidates = [
-        item for item in artifacts
-        if isinstance(item, dict)
-        and item.get("kind") == "pull_request"
-        and item.get("provider", "github") == "github"
+        item
+        for item in artifacts
+        if isinstance(item, dict) and item.get("kind") == "pull_request" and item.get("provider", "github") == "github"
     ]
     if len(candidates) != 1:
-        raise IntegrationEvidenceError(
-            "The git_pr handoff must include exactly one GitHub pull_request artifact"
-        )
+        raise IntegrationEvidenceError("The git_pr handoff must include exactly one GitHub pull_request artifact")
     url = _github_pull_url(candidates[0].get("url"))
     expected_repository, expected_base_branch = _project_destination(workspace_path)
     try:
         result = subprocess.run(
-            ["gh", "pr", "view", url, "--json",
-             "url,number,state,mergedAt,headRefOid,baseRefName,baseRepository"],
-            cwd=Path(workspace_path), check=True, text=True, capture_output=True, timeout=30,
+            ["gh", "pr", "view", url, "--json", "url,number,state,mergedAt,headRefOid,baseRefName,baseRepository"],
+            cwd=Path(workspace_path),
+            check=True,
+            text=True,
+            capture_output=True,
+            timeout=30,
         )
         observed = json.loads(result.stdout)
     except FileNotFoundError as exc:
@@ -119,9 +127,7 @@ def verify_pull_request_handoff(
         )
     repository = (observed.get("baseRepository") or {}).get("nameWithOwner")
     if not isinstance(repository, str) or repository.lower() != expected_repository.lower():
-        raise IntegrationEvidenceError(
-            "The merged pull request targets a different repository than the project origin"
-        )
+        raise IntegrationEvidenceError("The merged pull request targets a different repository than the project origin")
     base_branch = observed.get("baseRefName")
     if base_branch != expected_base_branch:
         raise IntegrationEvidenceError(
@@ -131,9 +137,14 @@ def verify_pull_request_handoff(
     if observed_url.rstrip("/") != url.rstrip("/"):
         raise IntegrationEvidenceError("GitHub returned a different pull request")
     return {
-        "kind": "pull_request", "provider": "github", "url": observed_url,
-        "external_id": str(observed.get("number")), "state": "merged",
-        "merged_at": observed["mergedAt"], "head_revision": observed["headRefOid"],
-        "destination_repository": repository, "base_branch": base_branch,
+        "kind": "pull_request",
+        "provider": "github",
+        "url": observed_url,
+        "external_id": str(observed.get("number")),
+        "state": "merged",
+        "merged_at": observed["mergedAt"],
+        "head_revision": observed["headRefOid"],
+        "destination_repository": repository,
+        "base_branch": base_branch,
         "verified_at": datetime.now(UTC).isoformat(),
     }

@@ -8,6 +8,7 @@ from agent_kanban_pm.events import EventBus
 @pytest.mark.asyncio
 async def test_stop_async_drains_queued_events(monkeypatch):
     from agent_kanban_pm.db import init_db
+
     await init_db()
     bus = EventBus()
     handled = []

@@ -20,9 +20,8 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
 
 import yaml
 
@@ -34,6 +33,7 @@ USER_PATTERNS_PATH = Path.home() / ".kanban" / "prompt_patterns.yaml"
 @dataclass(frozen=True)
 class PromptPattern:
     """One prompt detection rule."""
+
     regex: re.Pattern
     approval_type: str
     approve_reply: str
@@ -45,7 +45,7 @@ class PromptPattern:
 # Builtin patterns (identical to the prior hardcoded PROMPT_PATTERNS list)
 # ---------------------------------------------------------------------------
 
-BUILTIN_PATTERNS: List[PromptPattern] = [
+BUILTIN_PATTERNS: list[PromptPattern] = [
     # Claude in Chrome setup is an interactive menu, not a y/n permission prompt.
     # The default selection is "Not now"; only an explicit approval selects
     # "Install extension". Reply strings beginning with keys: are sent as keys.
@@ -126,7 +126,7 @@ BUILTIN_PATTERNS: List[PromptPattern] = [
 ]
 
 
-def _parse_yaml_pattern(entry: dict, source: str) -> Optional[PromptPattern]:
+def _parse_yaml_pattern(entry: dict, source: str) -> PromptPattern | None:
     """Parse a single prompt pattern dict from YAML into a PromptPattern."""
     regex_str = entry.get("regex")
     if not regex_str:
@@ -146,7 +146,7 @@ def _parse_yaml_pattern(entry: dict, source: str) -> Optional[PromptPattern]:
     )
 
 
-def _load_user_patterns() -> List[PromptPattern]:
+def _load_user_patterns() -> list[PromptPattern]:
     """Load user-defined prompt patterns from ~/.kanban/prompt_patterns.yaml."""
     if not USER_PATTERNS_PATH.exists():
         return []
@@ -167,14 +167,15 @@ def _load_user_patterns() -> List[PromptPattern]:
         return []
 
 
-_PATTERNS_CACHE_KEY: Optional[tuple] = None
-_PATTERNS_CACHE: List[PromptPattern] = []
+_PATTERNS_CACHE_KEY: tuple | None = None
+_PATTERNS_CACHE: list[PromptPattern] = []
 
 
-def _load_adapter_patterns() -> tuple[tuple, List[PromptPattern]]:
+def _load_adapter_patterns() -> tuple[tuple, list[PromptPattern]]:
     """Load prompt patterns declared in adapter YAML files."""
     try:
         from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
+
         adapters = load_all_adapters()
     except Exception:
         return (), []
@@ -193,7 +194,7 @@ def _load_adapter_patterns() -> tuple[tuple, List[PromptPattern]]:
     return tuple(key_items), patterns
 
 
-def load_patterns() -> List[PromptPattern]:
+def load_patterns() -> list[PromptPattern]:
     """Load all prompt patterns from builtin + adapters + user overrides.
 
     Order: builtin first, then adapter-specific, then user overrides.
@@ -205,10 +206,10 @@ def load_patterns() -> List[PromptPattern]:
     global _PATTERNS_CACHE_KEY, _PATTERNS_CACHE
     try:
         from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
+
         adapters = load_all_adapters()
         adapter_sig = tuple(
-            (a.name, tuple((p.regex, p.type, p.approve, p.reject) for p in a.prompt_patterns))
-            for a in adapters
+            (a.name, tuple((p.regex, p.type, p.approve, p.reject) for p in a.prompt_patterns)) for a in adapters
         )
     except Exception:
         adapter_sig = ()
@@ -218,10 +219,10 @@ def load_patterns() -> List[PromptPattern]:
     except OSError:
         user_sig = (str(USER_PATTERNS_PATH), 0, 0)
     cache_key = (adapter_sig, user_sig)
-    if _PATTERNS_CACHE_KEY == cache_key:
+    if cache_key == _PATTERNS_CACHE_KEY:
         return list(_PATTERNS_CACHE)
 
-    patterns: List[PromptPattern] = list(BUILTIN_PATTERNS)
+    patterns: list[PromptPattern] = list(BUILTIN_PATTERNS)
     _, adapter_patterns = _load_adapter_patterns()
     patterns.extend(adapter_patterns)
     patterns.extend(_load_user_patterns())
@@ -235,10 +236,7 @@ def prompt_identity(prompt_line: str) -> str:
     if "Claude wants to use your browser" in prompt_line:
         return "claude-browser-extension-setup"
     if "❯" in prompt_line:
-        return "\n".join(
-            line.strip().removeprefix("❯").strip()
-            for line in prompt_line.splitlines()
-        )
+        return "\n".join(line.strip().removeprefix("❯").strip() for line in prompt_line.splitlines())
     return prompt_line
 
 
@@ -260,13 +258,12 @@ def approval_message(prompt_line: str, approval_type: str) -> str:
     if approval_type == "other" and "❯" in prompt_line:
         return (
             "Unrecognized interactive menu. Approve selects the highlighted "
-            "choice; Reject sends Escape. Review the highlighted choice below.\n\n"
-            + prompt_line
+            "choice; Reject sends Escape. Review the highlighted choice below.\n\n" + prompt_line
         )
     return prompt_line
 
 
-def detect_prompt(pane_text: str) -> Optional[Tuple[str, str, str, str]]:
+def detect_prompt(pane_text: str) -> tuple[str, str, str, str] | None:
     """Return (matched_line, approval_type, approve_reply, reject_reply) or None.
 
     We only consider the last few non-empty lines so that an old prompt
@@ -320,13 +317,12 @@ def detect_prompt(pane_text: str) -> Optional[Tuple[str, str, str, str]]:
 # Legacy compatibility: PROMPT_PATTERNS as a list of tuples
 # ---------------------------------------------------------------------------
 
-def _as_legacy_tuple(p: PromptPattern) -> Tuple[re.Pattern, str, str, str]:
+
+def _as_legacy_tuple(p: PromptPattern) -> tuple[re.Pattern, str, str, str]:
     return (p.regex, p.approval_type, p.approve_reply, p.reject_reply)
 
 
 # Exported for backward compatibility with any code that still references
 # the old PROMPT_PATTERNS list directly.
-PROMPT_PATTERNS: List[Tuple[re.Pattern, str, str, str]] = [
-    _as_legacy_tuple(p) for p in BUILTIN_PATTERNS
-]
+PROMPT_PATTERNS: list[tuple[re.Pattern, str, str, str]] = [_as_legacy_tuple(p) for p in BUILTIN_PATTERNS]
 """Deprecated: use load_patterns() and detect_prompt() from this module."""

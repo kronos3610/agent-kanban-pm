@@ -1,14 +1,15 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
-from pydantic import ValidationError
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 from datetime import UTC, datetime
 
-from agent_kanban_pm.db import get_db
-from agent_kanban_pm.models import Project, Entity, ApprovalStatus
-from agent_kanban_pm.schemas import ProjectCreate, ProjectResponse, ProjectUpdate
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from agent_kanban_pm.auth import get_current_entity
-from agent_kanban_pm.events import event_bus, EventType
+from agent_kanban_pm.db import get_db
+from agent_kanban_pm.events import EventType, event_bus
+from agent_kanban_pm.models import Entity, Project
+from agent_kanban_pm.schemas import ProjectCreate, ProjectResponse, ProjectUpdate
 from agent_kanban_pm.services.projects import create_project_record, sync_primary_workspace
 
 router = APIRouter(include_in_schema=False)
@@ -31,7 +32,7 @@ async def ui_edit_project(
     db: AsyncSession = Depends(get_db),
     current_entity: Entity = Depends(get_current_entity),
 ):
-    """Edit a project from the UI"""
+    """Edit a project from the UI."""
     body = await _parse_json_dict(request)
     try:
         project_update = ProjectUpdate.model_validate(body)
@@ -50,11 +51,12 @@ async def ui_edit_project(
         await sync_primary_workspace(db, project)
 
     project.updated_at = datetime.now(UTC)
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.PROJECT_UPDATED.value,
         {"project_id": project.id, "name": project.name},
         project_id=project.id,
-        entity_id=current_entity.id
+        entity_id=current_entity.id,
     )
     await db.commit()
 
@@ -75,11 +77,12 @@ async def ui_delete_project(
 
     project_id_to_delete = project.id
     await db.delete(project)
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.PROJECT_DELETED.value,
         {"project_id": project_id_to_delete},
         project_id=project_id_to_delete,
-        entity_id=current_entity.id
+        entity_id=current_entity.id,
     )
     await db.commit()
 

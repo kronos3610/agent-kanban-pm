@@ -85,9 +85,7 @@ async def test_authentication_refreshes_role_and_active_state_on_every_call():
     caller = await server._authenticate()
     assert caller.role == Role.WORKER
     async with async_session_maker() as db:
-        stored = await db.scalar(
-            select(Entity).filter(Entity.name == server._caller_name)
-        )
+        stored = await db.scalar(select(Entity).filter(Entity.name == server._caller_name))
         stored.role = Role.VIEWER
         await db.commit()
 
@@ -95,9 +93,7 @@ async def test_authentication_refreshes_role_and_active_state_on_every_call():
     assert caller.role == Role.VIEWER
 
     async with async_session_maker() as db:
-        stored = await db.scalar(
-            select(Entity).filter(Entity.name == server._caller_name)
-        )
+        stored = await db.scalar(select(Entity).filter(Entity.name == server._caller_name))
         stored.is_active = False
         await db.commit()
 

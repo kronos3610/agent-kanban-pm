@@ -19,8 +19,7 @@ from pathlib import Path
 
 import pytest
 
-import tests_helper  # noqa: F401  — autouse cleanup listeners
-
+import tests_helper  # noqa: F401  (imported for its side effects or fixtures)
 from agent_kanban_pm.cli.chat_designer import (
     DesignerError,
     DesignerInvocation,
@@ -32,9 +31,7 @@ from agent_kanban_pm.cli.chat_designer import (
 def _write_stub(tmp_path: Path, body: str) -> str:
     """Write an executable python stub and return its path."""
     stub = tmp_path / "stub_cli.py"
-    stub.write_text(
-        "#!/usr/bin/env python3\n" + textwrap.dedent(body), encoding="utf-8"
-    )
+    stub.write_text("#!/usr/bin/env python3\n" + textwrap.dedent(body), encoding="utf-8")
     stub.chmod(0o755)
     return str(stub)
 
@@ -48,8 +45,7 @@ TTY_ONLY_STUB = """
 """
 
 
-def _invocation(command: str, *, requires_tty: bool, timeout: int = 30,
-                use_stdin: bool = False) -> DesignerInvocation:
+def _invocation(command: str, *, requires_tty: bool, timeout: int = 30, use_stdin: bool = False) -> DesignerInvocation:
     return DesignerInvocation(
         command=sys.executable,
         args=[command],
@@ -84,30 +80,39 @@ def test_pty_output_is_newline_normalised(tmp_path):
 
 def test_pty_run_strips_ansi_escapes(tmp_path):
     """CLIs colourise when they think they're on a terminal."""
-    stub = _write_stub(tmp_path, """
+    stub = _write_stub(
+        tmp_path,
+        """
         import sys
         sys.stdout.write("\\x1b[32m<plan>green</plan>\\x1b[0m\\n")
-    """)
+    """,
+    )
     out = run_subprocess(_invocation(stub, requires_tty=True), "prompt")
     assert "<plan>green</plan>" in out
     assert "\x1b" not in out
 
 
 def test_pty_run_receives_the_prompt_as_an_argument(tmp_path):
-    stub = _write_stub(tmp_path, """
+    stub = _write_stub(
+        tmp_path,
+        """
         import sys
         sys.stdout.write("ARGS:" + "|".join(sys.argv[1:]) + "\\n")
-    """)
+    """,
+    )
     out = run_subprocess(_invocation(stub, requires_tty=True), "design me a board")
     assert "design me a board" in out
 
 
 def test_pty_run_reports_a_nonzero_exit(tmp_path):
-    stub = _write_stub(tmp_path, """
+    stub = _write_stub(
+        tmp_path,
+        """
         import sys
         sys.stdout.write("things went wrong\\n")
         sys.exit(3)
-    """)
+    """,
+    )
     with pytest.raises(DesignerError) as excinfo:
         run_subprocess(_invocation(stub, requires_tty=True), "prompt")
     assert "exited 3" in str(excinfo.value)
@@ -115,10 +120,13 @@ def test_pty_run_reports_a_nonzero_exit(tmp_path):
 
 
 def test_pty_run_times_out_instead_of_hanging(tmp_path):
-    stub = _write_stub(tmp_path, """
+    stub = _write_stub(
+        tmp_path,
+        """
         import time
         time.sleep(60)
-    """)
+    """,
+    )
     with pytest.raises(DesignerError) as excinfo:
         run_subprocess(_invocation(stub, requires_tty=True, timeout=2), "prompt")
     assert "timed out" in str(excinfo.value)
@@ -126,11 +134,14 @@ def test_pty_run_times_out_instead_of_hanging(tmp_path):
 
 def test_pty_run_drains_output_larger_than_the_pty_buffer(tmp_path):
     """A PTY buffer is small; a writer nobody drains would deadlock."""
-    stub = _write_stub(tmp_path, """
+    stub = _write_stub(
+        tmp_path,
+        """
         import sys
         for i in range(4000):
             sys.stdout.write("line %d padding padding padding padding\\n" % i)
-    """)
+    """,
+    )
     out = run_subprocess(_invocation(stub, requires_tty=True, timeout=60), "prompt")
     assert "line 0 " in out
     assert "line 3999 " in out

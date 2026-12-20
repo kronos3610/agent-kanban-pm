@@ -32,7 +32,6 @@ from pathlib import Path
 
 import pytest
 
-
 # Columns added by migrations v1-v20, keyed by table. Dropping these from a
 # freshly built schema reproduces the pre-migration shape.
 MIGRATED_COLUMNS = {
@@ -40,8 +39,13 @@ MIGRATED_COLUMNS = {
     "entities": ["role"],
     "tasks": ["created_by", "version", "sequence_order"],
     "agent_activities": [
-        "session_id", "project_id", "source", "payload_json",
-        "workspace_path", "file_path", "command",
+        "session_id",
+        "project_id",
+        "source",
+        "payload_json",
+        "workspace_path",
+        "file_path",
+        "command",
     ],
     "agent_approvals": ["update_version"],
     "diff_reviews": ["work_revision", "base_revision", "diff_sha256"],
@@ -50,10 +54,20 @@ MIGRATED_COLUMNS = {
     "outbox_events": ["claimed_at", "claim_token"],
     "projects": ["is_demo"],
     "agent_sessions": [
-        "assigned_role", "run_token", "handoff_state",
-        "handoff_summary", "handoff_received_at", "exit_code",
-        "launch_request_id", "launch_spec_json", "source_session_id", "work_revision", "handoff_outputs_json",
-        "handoff_artifacts_json", "review_base_revision", "resolved_model",
+        "assigned_role",
+        "run_token",
+        "handoff_state",
+        "handoff_summary",
+        "handoff_received_at",
+        "exit_code",
+        "launch_request_id",
+        "launch_spec_json",
+        "source_session_id",
+        "work_revision",
+        "handoff_outputs_json",
+        "handoff_artifacts_json",
+        "review_base_revision",
+        "resolved_model",
     ],
 }
 
@@ -83,7 +97,10 @@ def _run_init_db(db_path: Path) -> subprocess.CompletedProcess:
     env["HOME"] = str(db_path.parent)
     return subprocess.run(
         [sys.executable, "-c", script],
-        capture_output=True, text=True, timeout=180, env=env,
+        capture_output=True,
+        text=True,
+        timeout=180,
+        env=env,
     )
 
 
@@ -130,9 +147,7 @@ def _build_legacy_db(db_path: Path) -> None:
         conn.execute("DROP TABLE IF EXISTS schema_migrations")
         conn.execute("DROP TABLE IF EXISTS alembic_version")
         for table, columns in MIGRATED_COLUMNS.items():
-            existing = {
-                row[1] for row in conn.execute(f"PRAGMA table_info({table})")
-            }
+            existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
             if not existing:
                 continue  # table not in this build; nothing to strip
             targets = {c for c in columns if c in existing}
@@ -173,14 +188,8 @@ def legacy_db(tmp_path) -> Path:
 
     conn = sqlite3.connect(db_path)
     try:
-        conn.execute(
-            "INSERT INTO entities (id, name, entity_type, is_active) "
-            "VALUES (1, 'Local Human', 'HUMAN', 1)"
-        )
-        conn.execute(
-            "INSERT INTO entities (id, name, entity_type, is_active) "
-            "VALUES (2, 'claude', 'AGENT', 1)"
-        )
+        conn.execute("INSERT INTO entities (id, name, entity_type, is_active) VALUES (1, 'Local Human', 'HUMAN', 1)")
+        conn.execute("INSERT INTO entities (id, name, entity_type, is_active) VALUES (2, 'claude', 'AGENT', 1)")
         conn.execute(
             "INSERT INTO projects (id, name, description, path) "
             "VALUES (1, 'Legacy Project', 'Made by an older release', '/srv/legacy')"
@@ -189,7 +198,7 @@ def legacy_db(tmp_path) -> Path:
             "INSERT INTO tasks (id, title, description, project_id, status) "
             "VALUES (1, 'Legacy Task', 'Must survive the upgrade', 1, 'PENDING')"
         )
-        conn.execute('INSERT INTO stages (id, name, "order", project_id) VALUES (1, \'In Progress\', 1, 1)')
+        conn.execute("INSERT INTO stages (id, name, \"order\", project_id) VALUES (1, 'In Progress', 1, 1)")
         conn.commit()
     finally:
         conn.close()
@@ -206,7 +215,7 @@ def test_legacy_fixture_really_is_missing_the_columns(legacy_db):
 def test_upgrade_adds_every_migrated_column(legacy_db):
     result = _run_init_db(legacy_db)
     assert "INIT_OK" in result.stdout, f"upgrade failed:\n{result.stderr}"
-    assert _rows(legacy_db, 'SELECT workflow_key FROM stages WHERE id = 1') == [('in_progress',)]
+    assert _rows(legacy_db, "SELECT workflow_key FROM stages WHERE id = 1") == [("in_progress",)]
 
     for table, columns in MIGRATED_COLUMNS.items():
         present = _columns(legacy_db, table)
@@ -315,6 +324,7 @@ def test_managed_database_reinit_is_a_noop(tmp_path):
 
 def _head_revision() -> str:
     from alembic.script import ScriptDirectory
+
     from agent_kanban_pm.db_migrations import make_config
 
     return ScriptDirectory.from_config(make_config()).get_current_head()
@@ -325,16 +335,16 @@ def _schema_snapshot(db_path: Path) -> dict:
     conn = sqlite3.connect(db_path)
     try:
         tables = [
-            row[0] for row in conn.execute(
+            row[0]
+            for row in conn.execute(
                 "SELECT name FROM sqlite_master WHERE type='table' "
                 "AND name NOT LIKE 'sqlite_%' AND name NOT IN ('alembic_version', 'schema_migrations')"
             )
         ]
         columns = {t: sorted(r[1] for r in conn.execute(f"PRAGMA table_info({t})")) for t in tables}
         indexes = sorted(
-            (name, sql) for name, sql in conn.execute(
-                "SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL"
-            )
+            (name, sql)
+            for name, sql in conn.execute("SELECT name, sql FROM sqlite_master WHERE type='index' AND sql IS NOT NULL")
         )
         return {"columns": columns, "indexes": indexes}
     finally:
@@ -353,6 +363,7 @@ def test_fresh_and_upgraded_databases_have_the_same_schema(tmp_path, legacy_db):
 
     fresh_schema, upgraded_schema = _schema_snapshot(fresh), _schema_snapshot(legacy_db)
     assert fresh_schema["columns"] == upgraded_schema["columns"]
+
     # The legacy fixture rebuilds tables without their plain indexes, so only
     # the unique indexes (the ones the chain itself creates) are comparable.
     def unique(schema):
@@ -390,14 +401,12 @@ def test_assignment_admission_indexes_are_unique_and_partial(tmp_path):
     result = _run_init_db(fresh)
     assert "INIT_OK" in result.stdout, f"fresh init failed:\n{result.stderr}"
 
-    definitions = {
-        name: sql
-        for name, sql in _rows(
+    definitions = dict(
+        _rows(
             fresh,
-            "SELECT name, sql FROM sqlite_master "
-            "WHERE type = 'index' AND name LIKE 'uq_%_assignment'",
+            "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND name LIKE 'uq_%_assignment'",
         )
-    }
+    )
     session_sql = definitions["uq_agent_sessions_open_assignment"].upper()
     lease_sql = definitions["uq_task_leases_active_assignment"].upper()
     assert "UNIQUE INDEX" in session_sql
@@ -407,6 +416,7 @@ def test_assignment_admission_indexes_are_unique_and_partial(tmp_path):
 
 
 # --- 0002: purge rows orphaned by deletes made before FK enforcement ---------
+
 
 def _fill(conn: sqlite3.Connection, table: str, **values) -> int:
     """Insert a row, giving every NOT NULL column without a default a filler."""
@@ -439,12 +449,12 @@ def _db_with_orphans(tmp_path: Path) -> Path:
         entity = _fill(conn, "entities", name="keeper", entity_type="AGENT", role="WORKER")
         project = _fill(conn, "projects", name="keeper-project")
         task = _fill(conn, "tasks", title="keeper-task", project_id=project)
-        _fill(conn, "agent_connections", entity_id=entity)                 # valid
-        _fill(conn, "agent_connections", entity_id=9001)                   # orphan: entity gone
-        _fill(conn, "task_leases", task_id=task, agent_id=entity)          # valid
-        _fill(conn, "task_leases", task_id=9002, agent_id=entity)          # orphan: task gone
-        _fill(conn, "agent_checkpoints", agent_id=entity, project_id=project, task_id=task)   # valid
-        _fill(conn, "agent_checkpoints", agent_id=entity, project_id=9003, task_id=9002)      # orphan
+        _fill(conn, "agent_connections", entity_id=entity)  # valid
+        _fill(conn, "agent_connections", entity_id=9001)  # orphan: entity gone
+        _fill(conn, "task_leases", task_id=task, agent_id=entity)  # valid
+        _fill(conn, "task_leases", task_id=9002, agent_id=entity)  # orphan: task gone
+        _fill(conn, "agent_checkpoints", agent_id=entity, project_id=project, task_id=task)  # valid
+        _fill(conn, "agent_checkpoints", agent_id=entity, project_id=9003, task_id=9002)  # orphan
         _fill(conn, "agent_checkpoints", agent_id=entity, project_id=project, task_id=task, session_id=9004)  # SET NULL
         conn.commit()
     finally:

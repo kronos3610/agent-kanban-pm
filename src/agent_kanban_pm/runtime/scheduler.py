@@ -1,35 +1,45 @@
 """One server consumes durable launch requests; MCP only writes intent."""
+
 import asyncio
 import contextlib
 import logging
-from datetime import UTC, datetime, timedelta
 import uuid
-from sqlalchemy import select, or_, update
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
+
 from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.models import LaunchRequest, Task, Entity, AgentSession, task_assignments
+from agent_kanban_pm.models import AgentSession, Entity, LaunchRequest, Task, task_assignments
 
 logger = logging.getLogger(__name__)
 
-MAX_ERROR_ATTEMPTS = 5          # launch raised each time
-MAX_UNEXPLAINED_ATTEMPTS = 20   # nothing started and the launcher gave no reason
-MAX_WAIT_SECONDS = 120          # backoff ceiling while waiting for capacity
+MAX_ERROR_ATTEMPTS = 5  # launch raised each time
+MAX_UNEXPLAINED_ATTEMPTS = 20  # nothing started and the launcher gave no reason
+MAX_WAIT_SECONDS = 120  # backoff ceiling while waiting for capacity
 
 
 async def request_launch(payload):
-    data = payload['data']
+    data = payload["data"]
     async with async_session_maker() as db:
-        if await db.scalar(select(LaunchRequest.id).where(LaunchRequest.event_id == payload['event_id'])):
+        if await db.scalar(select(LaunchRequest.id).where(LaunchRequest.event_id == payload["event_id"])):
             return
-        task = await db.get(Task, data['task_id'])
-        agent = await db.get(Entity, data['entity_id'])
+        task = await db.get(Task, data["task_id"])
+        agent = await db.get(Entity, data["entity_id"])
         if not task or not agent:
             return
-        db.add(LaunchRequest(event_id=payload['event_id'], task_id=task.id, agent_id=agent.id,
-                             actor_id=payload.get('entity_id'),
-                             role=data.get('role'), stage_id=data.get('stage_id', task.stage_id),
-                             source_session_id=data.get('source_session_id'),
-                             override_reason=data.get('override_reason')))
+        db.add(
+            LaunchRequest(
+                event_id=payload["event_id"],
+                task_id=task.id,
+                agent_id=agent.id,
+                actor_id=payload.get("entity_id"),
+                role=data.get("role"),
+                stage_id=data.get("stage_id", task.stage_id),
+                source_session_id=data.get("source_session_id"),
+                override_reason=data.get("override_reason"),
+            )
+        )
         try:
             await db.commit()
         except IntegrityError:
@@ -41,18 +51,31 @@ async def _claim_launches():
     stale = now - timedelta(seconds=60)
     token = uuid.uuid4().hex
     async with async_session_maker() as db:
-        ids = list((await db.execute(select(LaunchRequest.id).where(
-            LaunchRequest.status.in_(['queued', 'blocked', 'reserved', 'starting']),
-            or_(LaunchRequest.retry_at.is_(None), LaunchRequest.retry_at <= now),
-            or_(LaunchRequest.claimed_at.is_(None), LaunchRequest.claimed_at < stale),
-        ).order_by(LaunchRequest.id).limit(20))).scalars())
+        ids = list(
+            (
+                await db.execute(
+                    select(LaunchRequest.id)
+                    .where(
+                        LaunchRequest.status.in_(["queued", "blocked", "reserved", "starting"]),
+                        or_(LaunchRequest.retry_at.is_(None), LaunchRequest.retry_at <= now),
+                        or_(LaunchRequest.claimed_at.is_(None), LaunchRequest.claimed_at < stale),
+                    )
+                    .order_by(LaunchRequest.id)
+                    .limit(20)
+                )
+            ).scalars()
+        )
         claimed = []
         for request_id in ids:
-            result = await db.execute(update(LaunchRequest).where(
-                LaunchRequest.id == request_id,
-                LaunchRequest.status.in_(['queued', 'blocked', 'reserved', 'starting']),
-                or_(LaunchRequest.claimed_at.is_(None), LaunchRequest.claimed_at < stale),
-            ).values(claimed_at=now, claim_token=token))
+            result = await db.execute(
+                update(LaunchRequest)
+                .where(
+                    LaunchRequest.id == request_id,
+                    LaunchRequest.status.in_(["queued", "blocked", "reserved", "starting"]),
+                    or_(LaunchRequest.claimed_at.is_(None), LaunchRequest.claimed_at < stale),
+                )
+                .values(claimed_at=now, claim_token=token)
+            )
             if result.rowcount == 1:
                 claimed.append(request_id)
         await db.commit()
@@ -64,10 +87,14 @@ async def _renew_launch_claim(request_ids: list[int], token: str):
         await asyncio.sleep(20)
         try:
             async with async_session_maker() as db:
-                await db.execute(update(LaunchRequest).where(
-                    LaunchRequest.id.in_(request_ids),
-                    LaunchRequest.claim_token == token,
-                ).values(claimed_at=datetime.now(UTC)))
+                await db.execute(
+                    update(LaunchRequest)
+                    .where(
+                        LaunchRequest.id.in_(request_ids),
+                        LaunchRequest.claim_token == token,
+                    )
+                    .values(claimed_at=datetime.now(UTC))
+                )
                 await db.commit()
         except asyncio.CancelledError:
             raise
@@ -80,10 +107,14 @@ async def _release_unprocessed_launch_claims(request_ids: list[int], token: str)
         return
     try:
         async with async_session_maker() as db:
-            await db.execute(update(LaunchRequest).where(
-                LaunchRequest.id.in_(request_ids),
-                LaunchRequest.claim_token == token,
-            ).values(claimed_at=None, claim_token=None))
+            await db.execute(
+                update(LaunchRequest)
+                .where(
+                    LaunchRequest.id.in_(request_ids),
+                    LaunchRequest.claim_token == token,
+                )
+                .values(claimed_at=None, claim_token=None)
+            )
             await db.commit()
     except Exception:
         logger.warning("Failed releasing launch claims during shutdown", exc_info=True)
@@ -95,20 +126,25 @@ async def dispatch_launches(launcher):
         try:
             async with async_session_maker() as db:
                 request = await db.get(LaunchRequest, request_id)
-                if (request is None or request.claim_token != token
-                        or request.status not in {'queued', 'blocked', 'reserved', 'starting'}):
+                if (
+                    request is None
+                    or request.claim_token != token
+                    or request.status not in {"queued", "blocked", "reserved", "starting"}
+                ):
                     continue
             async with async_session_maker() as db:
                 task = await db.get(Task, request.task_id)
-                assigned = await db.scalar(select(task_assignments.c.entity_id).where(
-                    task_assignments.c.task_id == request.task_id,
-                    task_assignments.c.entity_id == request.agent_id))
+                assigned = await db.scalar(
+                    select(task_assignments.c.entity_id).where(
+                        task_assignments.c.task_id == request.task_id, task_assignments.c.entity_id == request.agent_id
+                    )
+                )
                 existing = await db.scalar(select(AgentSession).where(AgentSession.launch_request_id == request.id))
                 if not existing and (not task or not assigned or task.stage_id != request.stage_id):
                     row = await db.get(LaunchRequest, request.id)
                     if row:
-                        row.status = 'cancelled'
-                        row.last_error = 'Assignment removed or stage changed'
+                        row.status = "cancelled"
+                        row.last_error = "Assignment removed or stage changed"
                         row.claimed_at = None
                         row.claim_token = None
                         await db.commit()
@@ -116,15 +152,19 @@ async def dispatch_launches(launcher):
             error = None
             renewal = asyncio.create_task(_renew_launch_claim(request_ids[idx:], token))
             try:
-                session_id = await launcher.recover_launch(existing.id) if existing else await launcher.launch_for_assignment(
-                    request.task_id, request.agent_id, request.role,
-                    launch_request_id=request.id)
+                session_id = (
+                    await launcher.recover_launch(existing.id)
+                    if existing
+                    else await launcher.launch_for_assignment(
+                        request.task_id, request.agent_id, request.role, launch_request_id=request.id
+                    )
+                )
             except BaseException as exc:
                 if not isinstance(exc, Exception):
                     raise
                 session_id = None
                 error = str(exc)
-                logger.warning('Launch request %s blocked: %s', request.id, error)
+                logger.warning("Launch request %s blocked: %s", request.id, error)
             finally:
                 renewal.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
@@ -139,38 +179,48 @@ async def dispatch_launches(launcher):
                 # without leaving an open STARTING session behind.
                 if session_id is not None:
                     row.session_id = session_id
-                row.status = 'started' if session_id else ('blocked' if error else 'queued')
-                skip_reason, skip_is_wait = getattr(launcher, 'last_skip', None) or (None, True)
+                row.status = "started" if session_id else ("blocked" if error else "queued")
+                skip_reason, skip_is_wait = getattr(launcher, "last_skip", None) or (None, True)
                 if session_id:
                     session = await db.get(AgentSession, session_id)
                     if session and session.ended_at:
-                        row.status = 'completed' if session.status.value == 'done' else 'failed'
-                        if row.status == 'failed':
-                            error = f'Session #{session_id} ended with an error; inspect its recorded outcome'
-                row.last_error = error or (None if session_id else (skip_reason or 'Waiting for capacity or runnable assignment'))
+                        row.status = "completed" if session.status.value == "done" else "failed"
+                        if row.status == "failed":
+                            error = f"Session #{session_id} ended with an error; inspect its recorded outcome"
+                row.last_error = error or (
+                    None if session_id else (skip_reason or "Waiting for capacity or runnable assignment")
+                )
                 row.claimed_at = None
                 row.claim_token = None
                 delay = 30 if error else min(MAX_WAIT_SECONDS, max(2, row.attempts * 2))
                 row.retry_at = datetime.now(UTC) + timedelta(seconds=delay)
                 # A request that cannot start must stop and say why, not spin.
                 # Requests that already reserved a session keep their own recovery path.
-                reserved_now = None if session_id or existing else await db.scalar(
-                    select(AgentSession.id).where(
-                        AgentSession.launch_request_id == row.id, AgentSession.ended_at.is_(None),
-                    ).limit(1))
+                reserved_now = (
+                    None
+                    if session_id or existing
+                    else await db.scalar(
+                        select(AgentSession.id)
+                        .where(
+                            AgentSession.launch_request_id == row.id,
+                            AgentSession.ended_at.is_(None),
+                        )
+                        .limit(1)
+                    )
+                )
                 if not session_id and existing is None and reserved_now is None:
                     give_up = None
                     if error and row.attempts >= MAX_ERROR_ATTEMPTS:
-                        give_up = f'Gave up after {row.attempts} attempts: {error}'
+                        give_up = f"Gave up after {row.attempts} attempts: {error}"
                     elif not error and skip_reason and not skip_is_wait:
                         give_up = skip_reason
                     elif not error and not skip_reason and row.attempts >= MAX_UNEXPLAINED_ATTEMPTS:
-                        give_up = f'Gave up after {row.attempts} attempts: nothing could be started for this assignment'
+                        give_up = f"Gave up after {row.attempts} attempts: nothing could be started for this assignment"
                     if give_up:
-                        row.status = 'failed'
+                        row.status = "failed"
                         row.last_error = give_up
                         row.retry_at = None
-                        logger.warning('Launch request %s failed: %s', row.id, give_up)
+                        logger.warning("Launch request %s failed: %s", row.id, give_up)
                 await db.commit()
         except BaseException as exc:
             if not isinstance(exc, Exception):
@@ -185,7 +235,7 @@ async def scheduler_loop(launcher):
         except asyncio.CancelledError:
             raise
         except Exception:
-            logger.exception('Scheduler reconciliation failed')
+            logger.exception("Scheduler reconciliation failed")
         await asyncio.sleep(1)
 
 
@@ -198,60 +248,79 @@ async def recover_legacy_assignments(workspace_path):
     intent when the original event is later drained.
     """
     import json
-    from agent_kanban_pm.models import OutboxEvent, Project, Stage, TaskStatus, ApprovalStatus
-    from agent_kanban_pm.events import event_bus, EventType
+
+    from agent_kanban_pm.events import EventType, event_bus
+    from agent_kanban_pm.models import OutboxEvent, Project, Stage, TaskStatus
+
     async with async_session_maker() as db:
         launches = list((await db.execute(select(LaunchRequest))).scalars())
         known = {(row.task_id, row.agent_id, row.stage_id) for row in launches}
         used_event_ids = {row.event_id for row in launches}
         assignment_events = {}
-        for event_id, payload in (await db.execute(
-            select(OutboxEvent.id, OutboxEvent.payload).order_by(OutboxEvent.id.desc())
-        )).all():
+        for event_id, payload in (
+            await db.execute(select(OutboxEvent.id, OutboxEvent.payload).order_by(OutboxEvent.id.desc()))
+        ).all():
             event = json.loads(payload)
-            data = event.get('data', {})
-            if event.get('event_type') != EventType.TASK_ASSIGNED.value or event_id in used_event_ids:
+            data = event.get("data", {})
+            if event.get("event_type") != EventType.TASK_ASSIGNED.value or event_id in used_event_ids:
                 continue
-            key = (data.get('task_id'), data.get('entity_id'), data.get('stage_id'))
+            key = (data.get("task_id"), data.get("entity_id"), data.get("stage_id"))
             assignment_events.setdefault(key, (event_id, event, data))
-        rows = (await db.execute(select(Task, task_assignments.c.entity_id).join(
-            task_assignments, Task.id == task_assignments.c.task_id
-        ).join(Project, Project.id == Task.project_id).join(Stage, Stage.id == Task.stage_id).where(
-            Project.path == workspace_path,
-            Task.status.in_([TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED]),
-            Stage.workflow_key.in_(['to_do', 'in_progress']),
-        ))).all()
+        rows = (
+            await db.execute(
+                select(Task, task_assignments.c.entity_id)
+                .join(task_assignments, Task.id == task_assignments.c.task_id)
+                .join(Project, Project.id == Task.project_id)
+                .join(Stage, Stage.id == Task.stage_id)
+                .where(
+                    Project.path == workspace_path,
+                    Task.status.in_([TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED]),
+                    Stage.workflow_key.in_(["to_do", "in_progress"]),
+                )
+            )
+        ).all()
         for task, agent_id in rows:
             key = (task.id, agent_id, task.stage_id)
             if key in known:
                 continue
-            active = await db.scalar(select(AgentSession.id).where(
-                AgentSession.task_id == task.id, AgentSession.agent_id == agent_id,
-                AgentSession.ended_at.is_(None),
-            ).limit(1))
+            active = await db.scalar(
+                select(AgentSession.id)
+                .where(
+                    AgentSession.task_id == task.id,
+                    AgentSession.agent_id == agent_id,
+                    AgentSession.ended_at.is_(None),
+                )
+                .limit(1)
+            )
             if active:
                 continue
             existing_event = assignment_events.get(key)
             if existing_event is None:
                 # Older events may predate stage_id in their payload. They are
                 # still reusable when task and assignee identify one intent.
-                existing_event = next((value for event_key, value in assignment_events.items()
-                                       if event_key[:2] == key[:2]), None)
+                existing_event = next(
+                    (value for event_key, value in assignment_events.items() if event_key[:2] == key[:2]), None
+                )
             if existing_event:
                 event_id, event, data = existing_event
-                db.add(LaunchRequest(
-                    event_id=event_id,
-                    actor_id=event.get('entity_id'),
-                    task_id=task.id,
-                    agent_id=agent_id,
-                    role=data.get('role'),
-                    stage_id=task.stage_id,
-                    source_session_id=data.get('source_session_id'),
-                    override_reason=data.get('override_reason'),
-                ))
+                db.add(
+                    LaunchRequest(
+                        event_id=event_id,
+                        actor_id=event.get("entity_id"),
+                        task_id=task.id,
+                        agent_id=agent_id,
+                        role=data.get("role"),
+                        stage_id=task.stage_id,
+                        source_session_id=data.get("source_session_id"),
+                        override_reason=data.get("override_reason"),
+                    )
+                )
             else:
-                event_bus.enqueue(db, EventType.TASK_ASSIGNED.value,
-                                  {'task_id': task.id, 'entity_id': agent_id, 'stage_id': task.stage_id},
-                                  project_id=task.project_id)
+                event_bus.enqueue(
+                    db,
+                    EventType.TASK_ASSIGNED.value,
+                    {"task_id": task.id, "entity_id": agent_id, "stage_id": task.stage_id},
+                    project_id=task.project_id,
+                )
             known.add(key)
         await db.commit()

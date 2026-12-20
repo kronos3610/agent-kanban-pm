@@ -6,7 +6,12 @@ Thanks for helping improve Agent Kanban PM.
 2. Create a focused branch from `main`.
 3. Install development dependencies with `pip install -e ".[dev]"`.
 4. Run `pytest --timeout=60 --timeout-method=thread`.
-5. Run `flake8 src tests --count --select=E9,F63,F7,F82 --show-source --statistics`.
+5. Run `pre-commit install` once. Every commit then runs Ruff (lint and
+   format), whitespace and file checks, the lockfile check and a JavaScript
+   syntax check. Run them by hand with `pre-commit run --all-files`, or only
+   Ruff with `ruff check src tests && ruff format --check src tests`.
+   Every Ruff rule is on; `[tool.ruff.lint]` in `pyproject.toml` lists the
+   rules that are off and why. Prefer fixing a finding to adding `# noqa`.
 6. Build with `python -m build` and validate with `twine check dist/*` for
    packaging or release-related changes.
 7. Open a pull request explaining behavior, tests, compatibility, and migration

@@ -5,8 +5,6 @@ any YAML, so a directory seeded once was frozen forever and every later adapter
 fix — corrected CLI flags included — never arrived.
 """
 
-import shutil
-
 import pytest
 import yaml
 
@@ -26,12 +24,14 @@ def dirs(tmp_path, monkeypatch):
 
 def _write(path, name, version, command):
     path.write_text(
-        yaml.safe_dump({
-            "name": name,
-            "display_name": name.title(),
-            "version": version,
-            "invoke": {"command": command},
-        }),
+        yaml.safe_dump(
+            {
+                "name": name,
+                "display_name": name.title(),
+                "version": version,
+                "invoke": {"command": command},
+            }
+        ),
         encoding="utf-8",
     )
 

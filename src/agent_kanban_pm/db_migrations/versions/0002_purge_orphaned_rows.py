@@ -15,6 +15,7 @@ database file is copied first.
 Revision ID: 0002
 Revises: 0001
 """
+
 import logging
 import sqlite3
 from datetime import UTC, datetime
@@ -40,9 +41,9 @@ def _foreign_keys(conn) -> list[dict]:
     """Single-column foreign keys with an action we can apply."""
     tables = [
         row[0]
-        for row in conn.execute(text(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
-        ))
+        for row in conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        )
     ]
     found = []
     for table in tables:
@@ -52,10 +53,15 @@ def _foreign_keys(conn) -> list[dict]:
             fk_id, _seq, parent, column, parent_column, _on_update, on_delete = row[:7]
             if fk_id in composite or on_delete.upper() not in {"CASCADE", "SET NULL"}:
                 continue
-            found.append({
-                "table": table, "column": column, "parent": parent,
-                "parent_column": parent_column or "id", "action": on_delete.upper(),
-            })
+            found.append(
+                {
+                    "table": table,
+                    "column": column,
+                    "parent": parent,
+                    "parent_column": parent_column or "id",
+                    "action": on_delete.upper(),
+                }
+            )
     return found
 
 

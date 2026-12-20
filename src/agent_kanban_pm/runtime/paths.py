@@ -7,7 +7,6 @@ import os
 import sys
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "agent-kanban-pm"
 
@@ -29,13 +28,15 @@ def _candidate_roots() -> list[Path]:
     env_root = os.getenv("KANBAN_PACKAGE_ROOT")
     if env_root:
         roots.append(Path(env_root).expanduser())
-    roots.extend([
-        Path.cwd(),
-        PROJECT_ROOT,
-        PROJECT_ROOT / "share" / APP_NAME,
-        Path(sys.prefix) / "share" / APP_NAME,
-        Path(sys.base_prefix) / "share" / APP_NAME,
-    ])
+    roots.extend(
+        [
+            Path.cwd(),
+            PROJECT_ROOT,
+            PROJECT_ROOT / "share" / APP_NAME,
+            Path(sys.prefix) / "share" / APP_NAME,
+            Path(sys.base_prefix) / "share" / APP_NAME,
+        ]
+    )
     seen = set()
     unique = []
     for root in roots:

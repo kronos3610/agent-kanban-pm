@@ -1,15 +1,15 @@
-import subprocess
-import time
-import sys
-import os
-import signal
 import json
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _APP_MODULE = "agent_kanban_pm.app"
 _DB = _PROJECT_ROOT / "kanban.db"
 _LOG = _PROJECT_ROOT / "server.log"
+
 
 def run_smoke_test():
     os.system("pkill -f 'agent_kanban_pm.app' 2>/dev/null")
@@ -24,15 +24,16 @@ def run_smoke_test():
         cwd=str(_PROJECT_ROOT / "src"),
         stdout=open(_LOG, "w"),
         stderr=subprocess.STDOUT,
-        start_new_session=True
+        start_new_session=True,
     )
     print(f"Server started with PID: {proc.pid}")
 
     # Wait for server to be ready
-    for i in range(20):
+    for _i in range(20):
         time.sleep(0.5)
         try:
             import urllib.request
+
             req = urllib.request.Request("http://localhost:8000/health")
             with urllib.request.urlopen(req, timeout=2) as resp:
                 if resp.status == 200:
@@ -79,17 +80,20 @@ def run_smoke_test():
         print(f"  - {a['name']}: role={a['role']}, active={a['is_active']}")
 
     print("\n=== 4. Create project as human ===")
-    status, body = req("POST", f"{base}/projects",
-                       {"name": "Smoke Test Project", "description": "Live server test"},
-                       {"x-entity-id": str(human_id)})
+    status, body = req(
+        "POST",
+        f"{base}/projects",
+        {"name": "Smoke Test Project", "description": "Live server test"},
+        {"x-entity-id": str(human_id)},
+    )
     project = json.loads(body)
     project_id = project["id"]
     print(f"Status: {status}, Project: {project['name']}")
 
     print("\n=== 6. Create task ===")
-    status, body = req("POST", f"{base}/tasks",
-                       {"title": "Test Task", "project_id": project_id},
-                       {"x-entity-id": str(human_id)})
+    status, body = req(
+        "POST", f"{base}/tasks", {"title": "Test Task", "project_id": project_id}, {"x-entity-id": str(human_id)}
+    )
     task = json.loads(body)
     task_id = task["id"]
     print(f"Status: {status}, Task: {task['title']}, Created by: {task['created_by']}")
@@ -97,8 +101,11 @@ def run_smoke_test():
     print("\n=== 7. Report agent heartbeat ===")
     agent = next((a for a in agents if a["is_active"]), None)
     if agent:
-        status, body = req("POST", f"{base}/agents/{agent['id']}/status",
-                           {"status_type": "working", "message": "Analyzing task", "task_id": task_id})
+        status, body = req(
+            "POST",
+            f"{base}/agents/{agent['id']}/status",
+            {"status_type": "working", "message": "Analyzing task", "task_id": task_id},
+        )
         print(f"Status: {status}, Heartbeat: {json.loads(body).get('status_type')}")
 
         print("\n=== 8. Get agent statuses ===")
@@ -107,8 +114,11 @@ def run_smoke_test():
         print(f"Found {len(heartbeats)} heartbeat(s)")
 
         print("\n=== 9. Log activity ===")
-        status, body = req("POST", f"{base}/agents/{agent['id']}/activity",
-                           {"message": "Requirements analyzed", "activity_type": "thought", "task_id": task_id})
+        status, body = req(
+            "POST",
+            f"{base}/agents/{agent['id']}/activity",
+            {"message": "Requirements analyzed", "activity_type": "thought", "task_id": task_id},
+        )
         print(f"Status: {status}, Activity logged")
 
         print("\n=== 10. Get activity feed ===")
@@ -121,8 +131,7 @@ def run_smoke_test():
     print(f"Status: {status}, Settings: {body}")
 
     print("\n=== 12. 401 without headers on mutation ===")
-    status, body = req("POST", f"{base}/projects",
-                       {"name": "Hacker Project", "description": "Should fail"})
+    status, body = req("POST", f"{base}/projects", {"name": "Hacker Project", "description": "Should fail"})
     print(f"Status: {status} (expected 401), Body: {body}")
 
     print("\n========================================")
@@ -136,6 +145,7 @@ def run_smoke_test():
     except subprocess.TimeoutExpired:
         proc.kill()
     print(f"\nServer stopped (PID {proc.pid})")
+
 
 if __name__ == "__main__":
     run_smoke_test()

@@ -1,16 +1,17 @@
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy import select, text, event
-from sqlalchemy.pool import NullPool
-from agent_kanban_pm.models import Base
 import asyncio
 import contextlib
-import os
 import json
 import logging
+import os
 from datetime import UTC, datetime
 from pathlib import Path
+
 from dotenv import load_dotenv
+from sqlalchemy import event, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
+from agent_kanban_pm.models import Base
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ def _resolve_database_url() -> str:
         return env_url
     try:
         from agent_kanban_pm.runtime.instance import get_database_url
+
         return get_database_url()
     except Exception:
         return _DEFAULT_DB_URL
@@ -40,6 +42,7 @@ if DATABASE_URL.startswith("sqlite+aiosqlite:"):
 engine = create_async_engine(DATABASE_URL, **_ENGINE_KWARGS)
 
 if DATABASE_URL.startswith("sqlite"):
+
     @event.listens_for(engine.sync_engine, "connect")
     def set_sqlite_pragma(dbapi_connection, connection_record):
         cursor = None
@@ -52,16 +55,15 @@ if DATABASE_URL.startswith("sqlite"):
             logger.debug("Failed to set SQLite PRAGMAs: %s", e)
         finally:
             if cursor is not None:
-                try:
+                with contextlib.suppress(Exception):
                     cursor.close()
-                except Exception:
-                    pass
+
 
 async_session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
 async def get_db():
-    """Dependency for getting database session"""
+    """Dependency for getting database session."""
     async with async_session_maker() as session:
         try:
             yield session
@@ -82,15 +84,13 @@ async def _sqlite_init_lock():
         return
     lock_path = Path(db_file).with_name(f"{Path(db_file).name}.init.lock")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(lock_path, "a+", encoding="utf-8")
+    handle = open(lock_path, "a+", encoding="utf-8")  # noqa: ASYNC230, SIM115  (lock held across the yield)
     try:
         await asyncio.to_thread(fcntl.flock, handle.fileno(), fcntl.LOCK_EX)
         yield
     finally:
-        try:
+        with contextlib.suppress(Exception):
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-        except Exception:
-            pass
         handle.close()
 
 
@@ -130,13 +130,13 @@ async def init_db():
 
 async def backfill_agent_connections():
     """Create MCP AgentConnection for any agent that doesn't have one yet."""
-    from agent_kanban_pm.models import Entity, EntityType, AgentConnection, ProtocolType, ConnectionStatus
     from agent_kanban_pm.events import EventType
+    from agent_kanban_pm.models import AgentConnection, ConnectionStatus, Entity, EntityType, ProtocolType
 
     async with async_session_maker() as session:
         # Find agents without any connection
         result = await session.execute(
-            select(Entity).filter(Entity.entity_type == EntityType.AGENT, Entity.is_active == True)
+            select(Entity).filter(Entity.entity_type == EntityType.AGENT, Entity.is_active == True)  # noqa: E712  (SQLAlchemy column comparison)
         )
         agents = result.scalars().all()
 
@@ -158,7 +158,7 @@ async def backfill_agent_connections():
                     subscribed_events=json.dumps(all_events),
                     subscribed_projects=None,
                     status=ConnectionStatus.OFFLINE,
-                    last_seen=datetime.now(UTC)
+                    last_seen=datetime.now(UTC),
                 )
                 session.add(connection)
                 logger.info(f"Backfilled AgentConnection for agent '{agent.name}' (id={agent.id})")

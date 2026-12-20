@@ -10,9 +10,8 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
 
 from sqlalchemy import select
 
@@ -26,16 +25,16 @@ logger = logging.getLogger(__name__)
 class CollectedUsage:
     source: str
     external_session_id: str
-    model: Optional[str] = None
-    input_tokens: Optional[int] = None
-    output_tokens: Optional[int] = None
-    cache_read_tokens: Optional[int] = None
-    cache_write_tokens: Optional[int] = None
-    reasoning_tokens: Optional[int] = None
+    model: str | None = None
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+    cache_write_tokens: int | None = None
+    reasoning_tokens: int | None = None
     quotas: list[dict] = field(default_factory=list)
 
 
-def _number(value) -> Optional[int]:
+def _number(value) -> int | None:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)) and value >= 0:
@@ -43,7 +42,7 @@ def _number(value) -> Optional[int]:
     return None
 
 
-def _parse_reset(value) -> Optional[datetime]:
+def _parse_reset(value) -> datetime | None:
     if isinstance(value, (int, float)):
         # Some CLIs report seconds, others milliseconds.
         if value > 10_000_000_000:
@@ -54,7 +53,7 @@ def _parse_reset(value) -> Optional[datetime]:
             return None
     if isinstance(value, str):
         try:
-            return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC).replace(tzinfo=None)
+            return datetime.fromisoformat(value).astimezone(UTC).replace(tzinfo=None)
         except ValueError:
             return None
     return None
@@ -84,8 +83,8 @@ def _collect_codex(
     started_at: datetime,
     ended_at: datetime,
     *,
-    excluded_ids: Optional[set[str]] = None,
-) -> Optional[CollectedUsage]:
+    excluded_ids: set[str] | None = None,
+) -> CollectedUsage | None:
     files = _recent_files(Path.home() / ".codex" / "sessions", "**/rollout-*.jsonl", started_at, ended_at)
     for path in files:
         matched = False
@@ -122,20 +121,26 @@ def _collect_codex(
                         if isinstance(rate_limits, dict):
                             quotas = []
                             for window, value in rate_limits.items():
-                                if not isinstance(value, dict) or not isinstance(value.get("used_percent"), (int, float)):
+                                if not isinstance(value, dict) or not isinstance(
+                                    value.get("used_percent"), (int, float)
+                                ):
                                     continue
-                                quotas.append({
-                                    "window": str(window),
-                                    "used_percent": float(value["used_percent"]),
-                                    "window_minutes": _number(value.get("window_minutes")),
-                                    "resets_at": _parse_reset(value.get("resets_at")),
-                                    "plan_type": payload.get("plan_type") or info.get("plan_type"),
-                                })
+                                quotas.append(
+                                    {
+                                        "window": str(window),
+                                        "used_percent": float(value["used_percent"]),
+                                        "window_minutes": _number(value.get("window_minutes")),
+                                        "resets_at": _parse_reset(value.get("resets_at")),
+                                        "plan_type": payload.get("plan_type") or info.get("plan_type"),
+                                    }
+                                )
         except OSError:
             continue
         if matched and isinstance(totals, dict):
             return CollectedUsage(
-                source="transcript", external_session_id=external_id, model=model,
+                source="transcript",
+                external_session_id=external_id,
+                model=model,
                 input_tokens=_number(totals.get("input_tokens")),
                 output_tokens=_number(totals.get("output_tokens")),
                 cache_read_tokens=_number(totals.get("cached_input_tokens")),
@@ -150,8 +155,8 @@ def _collect_claude(
     started_at: datetime,
     ended_at: datetime,
     *,
-    excluded_ids: Optional[set[str]] = None,
-) -> Optional[CollectedUsage]:
+    excluded_ids: set[str] | None = None,
+) -> CollectedUsage | None:
     files = _recent_files(Path.home() / ".claude" / "projects", "**/*.jsonl", started_at, ended_at)
     for path in files:
         matched = False
@@ -191,9 +196,13 @@ def _collect_claude(
             continue
         if matched and observations:
             return CollectedUsage(
-                source="transcript", external_session_id=external_id, model=model,
-                input_tokens=totals["input"], output_tokens=totals["output"],
-                cache_read_tokens=totals["cache_read"], cache_write_tokens=totals["cache_write"],
+                source="transcript",
+                external_session_id=external_id,
+                model=model,
+                input_tokens=totals["input"],
+                output_tokens=totals["output"],
+                cache_read_tokens=totals["cache_read"],
+                cache_write_tokens=totals["cache_write"],
             )
     return None
 
@@ -204,8 +213,8 @@ def _collect(
     started_at: datetime,
     ended_at: datetime,
     *,
-    excluded_ids: Optional[set[str]] = None,
-) -> Optional[CollectedUsage]:
+    excluded_ids: set[str] | None = None,
+) -> CollectedUsage | None:
     if cli == "codex":
         return _collect_codex(workspace, started_at, ended_at, excluded_ids=excluded_ids)
     if cli == "claude":
@@ -239,22 +248,24 @@ async def collect_session_usage(session_id: int) -> None:
                             AgentSession.workspace_path == workspace,
                         )
                     )
-                ).scalars().all()
+                )
+                .scalars()
+                .all()
             )
-        snapshot = await asyncio.to_thread(
-            _collect, cli, workspace, started, ended, excluded_ids=existing_ids
-        )
+        snapshot = await asyncio.to_thread(_collect, cli, workspace, started, ended, excluded_ids=existing_ids)
         if snapshot is None:
             return
         async with async_session_maker() as db:
             session = await db.get(AgentSession, session_id)
             if not session:
                 return
-            record = await db.scalar(select(UsageRecord).where(
-                UsageRecord.session_id == session_id,
-                UsageRecord.source == snapshot.source,
-                UsageRecord.external_session_id == snapshot.external_session_id,
-            ))
+            record = await db.scalar(
+                select(UsageRecord).where(
+                    UsageRecord.session_id == session_id,
+                    UsageRecord.source == snapshot.source,
+                    UsageRecord.external_session_id == snapshot.external_session_id,
+                )
+            )
             values = {
                 "model": snapshot.model,
                 "input_tokens": snapshot.input_tokens,
@@ -266,11 +277,16 @@ async def collect_session_usage(session_id: int) -> None:
             }
             if record is None:
                 record = UsageRecord(
-                    session_id=session.id, task_id=session.task_id,
-                    project_id=session.project_id, agent_id=session.agent_id,
-                    role=session.assigned_role, cli=cli, source=snapshot.source,
+                    session_id=session.id,
+                    task_id=session.task_id,
+                    project_id=session.project_id,
+                    agent_id=session.agent_id,
+                    role=session.assigned_role,
+                    cli=cli,
+                    source=snapshot.source,
                     external_session_id=snapshot.external_session_id,
-                    attribution="exact", **values,
+                    attribution="exact",
+                    **values,
                 )
                 db.add(record)
             else:
@@ -279,10 +295,15 @@ async def collect_session_usage(session_id: int) -> None:
             if snapshot.model:
                 session.resolved_model = snapshot.model
             for quota in snapshot.quotas:
-                db.add(QuotaSnapshot(
-                    agent_id=session.agent_id, cli=cli, source=snapshot.source,
-                    observed_at=datetime.now(UTC), **quota,
-                ))
+                db.add(
+                    QuotaSnapshot(
+                        agent_id=session.agent_id,
+                        cli=cli,
+                        source=snapshot.source,
+                        observed_at=datetime.now(UTC),
+                        **quota,
+                    )
+                )
             await db.commit()
     except Exception:
         logger.warning("Usage collection failed for session %s", session_id, exc_info=True)

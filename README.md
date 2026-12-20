@@ -6,7 +6,7 @@ Local-first Kanban project management for humans and headless CLI agents.
 [Getting started](https://raman369ai.github.io/agent-kanban-pm/getting-started/) ·
 [PyPI](https://pypi.org/project/agent-kanban-pm/)
 
-Status: stable release (`0.8.0`) for local, single-user development.
+Status: stable release (`0.9.0`) for local, single-user development.
 The local runtime, board UI, per-task agent sessions, and MCP surface work and
 are covered by tests, including a database upgrade path. It is a single-operator
 tool by design: one shared token guards the local server, so do not expose it to
@@ -420,7 +420,8 @@ Install the regular development tools and run the fast checks:
 
 ```bash
 pip install -e ".[dev]"
-flake8 src tests
+ruff check src tests && ruff format --check src tests
+pre-commit install            # once: run the checks on every commit
 pytest
 python -m build
 twine check dist/*
@@ -454,13 +455,13 @@ the packaged runtime.
 
 ## Roadmap
 
-Version `0.8.0` adds live agent activity directly on task cards, assignment-
-gated one-click Start actions, an idempotent Git/PR handoff control for Review,
-and a zero-install `uvx` path while retaining the durable launch scheduler,
-current-revision evidence, and completion gates.
-The next architectural work is to review
-service boundaries for projects, sessions, approvals, and transitions, and to
-decide when the tested versioned SQLite upgrades should move to Alembic.
+Version `0.9.0` gives Review an ending (Accept and merge, or Send back with a
+note), removes the role-based permission layer, stops launches that cannot
+start instead of retrying them, and adds `kanban doctor` and
+`kanban worktrees`. Schema changes are now Alembic revisions.
+The next architectural work is to review service boundaries for projects,
+sessions, approvals, and transitions, and to retire coordination tables that
+nothing acts on.
 
 Usage accounting, quota-aware model routing, and cross-CLI task continuation
 are planned separately in [usage-routing.md](docs/plans/usage-routing.md).

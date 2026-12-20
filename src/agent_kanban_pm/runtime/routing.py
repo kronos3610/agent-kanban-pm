@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Mapping, Optional, Sequence
 
 from sqlalchemy import desc, select
 
@@ -14,13 +14,13 @@ from agent_kanban_pm.models import QuotaSnapshot
 @dataclass(frozen=True)
 class RouteCandidate:
     agent: str
-    model: Optional[str] = None
+    model: str | None = None
 
 
 @dataclass(frozen=True)
 class RouteDecision:
     agent: str
-    model: Optional[str]
+    model: str | None
     reason: str
     rejected: tuple[str, ...] = field(default_factory=tuple)
 
@@ -29,10 +29,10 @@ def choose_route(
     candidates: Sequence[RouteCandidate],
     *,
     available: Mapping[str, bool],
-    used_percent: Mapping[str, Optional[float]],
+    used_percent: Mapping[str, float | None],
     strategy: str = "ordered",
     min_headroom_percent: float = 10.0,
-) -> Optional[RouteDecision]:
+) -> RouteDecision | None:
     """Choose among user-consented candidates without inventing telemetry.
 
     Unknown quota does not disqualify the primary candidate. This keeps a
@@ -48,9 +48,7 @@ def choose_route(
             continue
         used = used_percent.get(candidate.agent)
         if used is not None and (100.0 - used) < min_headroom_percent:
-            rejected.append(
-                f"{candidate.agent}: {max(0.0, 100.0 - used):.1f}% headroom"
-            )
+            rejected.append(f"{candidate.agent}: {max(0.0, 100.0 - used):.1f}% headroom")
             continue
         eligible.append(candidate)
 
@@ -89,17 +87,23 @@ def choose_route(
     )
 
 
-async def latest_quota_by_cli(db, cli_names: Sequence[str]) -> dict[str, Optional[float]]:
+async def latest_quota_by_cli(db, cli_names: Sequence[str]) -> dict[str, float | None]:
     """Return current primary-window usage; expired snapshots become unknown."""
     names = list(dict.fromkeys(cli_names))
     if not names:
         return {}
-    rows = (await db.execute(
-        select(QuotaSnapshot)
-        .where(QuotaSnapshot.cli.in_(names), QuotaSnapshot.window == "primary")
-        .order_by(QuotaSnapshot.cli, desc(QuotaSnapshot.observed_at), desc(QuotaSnapshot.id))
-    )).scalars().all()
-    latest: dict[str, Optional[float]] = {name: None for name in names}
+    rows = (
+        (
+            await db.execute(
+                select(QuotaSnapshot)
+                .where(QuotaSnapshot.cli.in_(names), QuotaSnapshot.window == "primary")
+                .order_by(QuotaSnapshot.cli, desc(QuotaSnapshot.observed_at), desc(QuotaSnapshot.id))
+            )
+        )
+        .scalars()
+        .all()
+    )
+    latest: dict[str, float | None] = dict.fromkeys(names)
     seen: set[str] = set()
     now = datetime.now(UTC).replace(tzinfo=None)
     for row in rows:

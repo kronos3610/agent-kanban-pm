@@ -1,19 +1,21 @@
-import sys
 import os
+import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import tests_helper  # noqa: F401  — auto-clean throwaway entities/projects on exit
 import asyncio
+
 from fastapi.testclient import TestClient
+
+import tests_helper
 from agent_kanban_pm.app import app
 
+
 def test_phase6():
-    """
-    Phase 6 — Env-based MCP identity.
-    
+    """Phase 6 — Env-based MCP identity.
+
     1. MCP server startup without KANBAN_AGENT_NAME fails immediately.
     2. MCP server resolves identity by KANBAN_AGENT_NAME → Entity.name.
     """
@@ -36,7 +38,7 @@ def test_phase6():
         # *active* adapter, which requires the agent's CLI to be installed —
         # never true on CI. Skip the whole MCP section when mcp is unavailable;
         # Test 3 below still verifies the REST path.
-        from agent_kanban_pm.mcp.server import KanbanMCPServer, MCP_AVAILABLE
+        from agent_kanban_pm.mcp.server import MCP_AVAILABLE, KanbanMCPServer
 
         if not MCP_AVAILABLE:
             print("\nSKIP: MCP library not installed; skipping MCP identity tests")
@@ -55,7 +57,7 @@ def test_phase6():
             try:
                 server = KanbanMCPServer()
                 print("FAIL: Server should not start without KANBAN_AGENT_NAME")
-                assert False, "Expected RuntimeError"
+                raise AssertionError("Expected RuntimeError")
             except RuntimeError as e:
                 print(f"PASS: Got expected error: {e}")
 
@@ -74,14 +76,16 @@ def test_phase6():
                 os.environ.pop(key, None)
 
         print("\n=== Test 3: REST endpoints still work with X-Entity-ID ===")
-        r = client.post("/projects", json={
-            "name": "Phase 6 Test",
-            "description": "Env-based identity test"
-        }, headers={"x-entity-id": str(human_id)})
+        r = client.post(
+            "/projects",
+            json={"name": "Phase 6 Test", "description": "Env-based identity test"},
+            headers={"x-entity-id": str(human_id)},
+        )
         assert r.status_code == 201, f"Expected 201, got {r.status_code}: {r.text}"
         print("PASS: Created project via X-Entity-ID")
 
         print("\n=== PHASE 6 TESTS PASSED ===")
+
 
 if __name__ == "__main__":
     test_phase6()

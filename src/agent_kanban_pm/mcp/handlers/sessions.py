@@ -2,16 +2,19 @@
 
 import logging
 from datetime import UTC, datetime
-from pathlib import Path
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from agent_kanban_pm.db import async_session_maker
+from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
-    Project, ProjectWorkspace, Role,
-    AgentSession, AgentSessionStatus, AgentActivity, ActivityType
+    ActivityType,
+    AgentActivity,
+    AgentSession,
+    AgentSessionStatus,
+    Project,
 )
-from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
 
@@ -35,6 +38,7 @@ class SessionHandlers:
                 return {"error": "workspace_path is required when the project has no path"}
             if args.get("workspace_path"):
                 from agent_kanban_pm.routers.agent_activity.sessions import _workspace_is_allowed_for_project
+
                 if not await _workspace_is_allowed_for_project(db, project, workspace_path):
                     return {"error": "workspace_path must reside inside a registered project workspace or worktree"}
 
@@ -66,7 +70,8 @@ class SessionHandlers:
             db.add(session)
             try:
                 await db.flush()
-                event_bus.enqueue(db,
+                event_bus.enqueue(
+                    db,
                     EventType.AGENT_ACTIVITY_LOGGED.value,
                     {
                         "agent_id": agent_id,
@@ -79,7 +84,7 @@ class SessionHandlers:
                         "command": session.command,
                     },
                     project_id=project_id,
-                    entity_id=agent_id
+                    entity_id=agent_id,
                 )
                 await db.commit()
             except IntegrityError:
@@ -123,9 +128,7 @@ class SessionHandlers:
 
             next_status = AgentSessionStatus(status_value)
             if session.launch_spec_json and next_status == AgentSessionStatus.DONE:
-                return {
-                    "error": "Runtime-managed sessions must complete via verified handoff, not end_agent_session"
-                }
+                return {"error": "Runtime-managed sessions must complete via verified handoff, not end_agent_session"}
 
             session.status = next_status
             session.last_seen_at = datetime.now(UTC)
@@ -138,14 +141,17 @@ class SessionHandlers:
                     session_id=session.id,
                     project_id=session.project_id,
                     task_id=session.task_id,
-                    activity_type=ActivityType.RESULT if session.status == AgentSessionStatus.DONE else ActivityType.ERROR,
+                    activity_type=ActivityType.RESULT
+                    if session.status == AgentSessionStatus.DONE
+                    else ActivityType.ERROR,
                     source="session_update",
                     message=args["message"],
                     workspace_path=session.workspace_path,
                 )
                 db.add(activity)
 
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.AGENT_STATUS_UPDATED.value,
                 {
                     "agent_id": session.agent_id,
@@ -157,7 +163,7 @@ class SessionHandlers:
                     "workspace_path": session.workspace_path,
                 },
                 project_id=session.project_id,
-                entity_id=session.agent_id
+                entity_id=session.agent_id,
             )
             await db.commit()
 

@@ -16,8 +16,7 @@ import os
 
 import pytest
 
-import tests_helper  # noqa: F401  — autouse cleanup listeners
-
+import tests_helper  # noqa: F401  (imported for its side effects or fixtures)
 from agent_kanban_pm.runtime.adapter_loader import (
     BUNDLED_ADAPTERS_DIR,
     POPULAR_CLI_TOOLS,
@@ -114,7 +113,8 @@ def test_antigravity_uses_the_flags_agy_actually_accepts():
 
     args = agy.task_command.args
     assert "--prompt-interactive={prompt}" in args
-    assert "--add-dir" in args and "{workspace}" in args
+    assert "--add-dir" in args
+    assert "{workspace}" in args
 
 
 def test_antigravity_auto_args_carry_the_real_bypass_flag():
@@ -205,8 +205,7 @@ def test_no_bundled_adapter_hides_a_bypass_flag_in_its_supervised_args():
         joined = " ".join(adapter.task_command.args).lower()
         for marker in bypass_markers:
             assert marker not in joined, (
-                f"{adapter.name} carries {marker!r} in supervised args; it belongs "
-                f"in auto_args"
+                f"{adapter.name} carries {marker!r} in supervised args; it belongs in auto_args"
             )
 
 
@@ -222,7 +221,8 @@ def test_codex_declares_no_mcp_launch_flag():
 
 def test_adapters_with_subcommand_task_args_declare_a_role_command():
     """A role session has no prompt, so a subcommand that demands one cannot
-    be reused for it. Such adapters must say how they start as a service."""
+    be reused for it. Such adapters must say how they start as a service.
+    """
     for adapter in bundled_adapters():
         args = adapter.task_command.args
         if not args:
@@ -238,8 +238,8 @@ def test_adapters_with_subcommand_task_args_declare_a_role_command():
 
 
 def test_role_command_is_used_verbatim_for_persistent_sessions(monkeypatch):
-    from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
     from agent_kanban_pm.runtime.preferences import RoleAssignment
+    from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
 
     monkeypatch.setattr("shutil.which", lambda command: f"/usr/bin/{command}")
     adapter = _adapter("opencode")
@@ -256,8 +256,8 @@ def test_role_command_is_used_verbatim_for_persistent_sessions(monkeypatch):
 
 
 def test_role_command_adds_autonomy_flags_only_when_auto(monkeypatch):
-    from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
     from agent_kanban_pm.runtime.preferences import RoleAssignment
+    from agent_kanban_pm.runtime.role_supervisor import build_command_for_role
 
     monkeypatch.setattr("shutil.which", lambda command: f"/usr/bin/{command}")
     adapter = _adapter("claude")
@@ -306,8 +306,7 @@ def test_no_bundled_adapter_leaves_a_bare_print_before_another_flag():
         for index, arg in enumerate(args[:-1]):
             if arg == "--print":
                 assert not args[index + 1].startswith("-"), (
-                    f"{adapter.name}: --print is followed by {args[index + 1]!r}, "
-                    "which it would consume as the prompt"
+                    f"{adapter.name}: --print is followed by {args[index + 1]!r}, which it would consume as the prompt"
                 )
 
 
@@ -322,9 +321,7 @@ def test_claude_leads_with_the_prompt_and_runs_interactively():
     """
     args = _adapter("claude").task_command.args
 
-    assert not any(a == "--print" or a == "-p" for a in args), (
-        "headless print mode cannot surface an approval prompt"
-    )
+    assert not any(a in {"--print", "-p"} for a in args), "headless print mode cannot surface an approval prompt"
     assert args[0] == "{prompt}", "the prompt must precede the variadic --add-dir"
     assert args.index("{workspace}") > args.index("--add-dir")
 

@@ -1,25 +1,29 @@
 import asyncio
 import getpass
-from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.middleware.cors import CORSMiddleware
-from contextlib import asynccontextmanager
-from sqlalchemy import select
-from agent_kanban_pm.db import init_db, async_session_maker, engine
-from agent_kanban_pm.models import Entity, EntityType, Role
-from agent_kanban_pm.routers import entities, projects, tasks, stages, websockets, ui, agent_activity
-from agent_kanban_pm.adapters import register_adapters
-from agent_kanban_pm.events import event_bus, EventType
-from agent_kanban_pm.runtime.adapter_loader import init_adapter_registry
-from agent_kanban_pm.runtime.assignment_launcher import assignment_launcher
-from agent_kanban_pm.runtime.paths import static_dir
-from agent_kanban_pm.runtime.session_streamer import session_streamer_loop
-from agent_kanban_pm.runtime.instance import get_port, get_api_base
-from agent_kanban_pm.runtime._version import __version__
 import logging
 import os
 import re
+from contextlib import asynccontextmanager, suppress
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
+from sqlalchemy.orm.exc import StaleDataError
+
+from agent_kanban_pm.adapters import register_adapters
+from agent_kanban_pm.db import async_session_maker, engine, init_db
+from agent_kanban_pm.events import EventType, event_bus
+from agent_kanban_pm.models import Entity, EntityType, Role
+from agent_kanban_pm.routers import agent_activity, entities, projects, stages, tasks, ui, websockets
+from agent_kanban_pm.runtime._version import __version__
+from agent_kanban_pm.runtime.adapter_loader import init_adapter_registry
+from agent_kanban_pm.runtime.assignment_launcher import assignment_launcher
+from agent_kanban_pm.runtime.instance import get_api_base, get_port
+from agent_kanban_pm.runtime.paths import static_dir
+from agent_kanban_pm.runtime.session_streamer import session_streamer_loop
+from agent_kanban_pm.services.tasks import TaskReferenceError
 
 logger = logging.getLogger(__name__)
 
@@ -30,12 +34,12 @@ async def _ensure_local_owner():
     Local-first install has exactly one human — the person running the
     server. Idempotent: no-op if any active OWNER human already exists.
     """
+
     def _git_config(key: str) -> str:
         try:
             import subprocess
-            return subprocess.run(
-                ["git", "config", key], capture_output=True, text=True
-            ).stdout.strip() or ""
+
+            return subprocess.run(["git", "config", key], capture_output=True, text=True).stdout.strip() or ""
         except Exception:
             return ""
 
@@ -48,11 +52,13 @@ async def _ensure_local_owner():
 
     async with async_session_maker() as db:
         existing = await db.execute(
-            select(Entity).filter(
+            select(Entity)
+            .filter(
                 Entity.entity_type == EntityType.HUMAN,
                 Entity.role == Role.OWNER,
-                Entity.is_active == True,
-            ).limit(1)
+                Entity.is_active == True,  # noqa: E712  (SQLAlchemy column comparison)
+            )
+            .limit(1)
         )
         if existing.scalar_one_or_none():
             return
@@ -76,7 +82,9 @@ async def _expire_orphaned_approvals() -> int:
     earlier run, would otherwise sit in "Needs me" forever.
     """
     from datetime import UTC, datetime, timedelta
+
     from sqlalchemy import or_, update
+
     from agent_kanban_pm.models import AgentApproval, AgentApprovalStatus, AgentSession
 
     now = datetime.now(UTC)
@@ -88,8 +96,7 @@ async def _expire_orphaned_approvals() -> int:
                 AgentApproval.status == AgentApprovalStatus.PENDING,
                 or_(
                     AgentApproval.session_id.in_(ended_sessions),
-                    (AgentApproval.session_id.is_(None))
-                    & (AgentApproval.requested_at < now - timedelta(hours=24)),
+                    (AgentApproval.session_id.is_(None)) & (AgentApproval.requested_at < now - timedelta(hours=24)),
                 ),
             )
             .values(
@@ -112,7 +119,9 @@ async def _heartbeat_sweeper():
     reporting.heartbeat_interval), falling back to 60s global default.
     """
     from datetime import UTC, datetime, timedelta
+
     from sqlalchemy import select
+
     from agent_kanban_pm.models import AgentHeartbeat, AgentSession, AgentSessionStatus, AgentStatusType, Entity
     from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
 
@@ -144,11 +153,13 @@ async def _heartbeat_sweeper():
                             AgentSession.agent_id == idle_heartbeat.agent_id,
                             AgentSession.task_id == idle_heartbeat.task_id,
                             AgentSession.ended_at.is_(None),
-                            AgentSession.status.in_([
-                                AgentSessionStatus.ACTIVE,
-                                AgentSessionStatus.BLOCKED,
-                                AgentSessionStatus.STARTING,
-                            ]),
+                            AgentSession.status.in_(
+                                [
+                                    AgentSessionStatus.ACTIVE,
+                                    AgentSessionStatus.BLOCKED,
+                                    AgentSessionStatus.STARTING,
+                                ]
+                            ),
                         )
                     )
                     if not active_result.scalars().first():
@@ -172,20 +183,26 @@ async def _heartbeat_sweeper():
                 latest_active_by_agent = {}
                 if stale_agent_ids:
                     active_sessions = (
-                        await db.execute(
-                            select(AgentSession)
-                            .filter(
-                                AgentSession.agent_id.in_(stale_agent_ids),
-                                AgentSession.ended_at.is_(None),
-                                AgentSession.status.in_([
-                                    AgentSessionStatus.ACTIVE,
-                                    AgentSessionStatus.BLOCKED,
-                                    AgentSessionStatus.STARTING,
-                                ]),
+                        (
+                            await db.execute(
+                                select(AgentSession)
+                                .filter(
+                                    AgentSession.agent_id.in_(stale_agent_ids),
+                                    AgentSession.ended_at.is_(None),
+                                    AgentSession.status.in_(
+                                        [
+                                            AgentSessionStatus.ACTIVE,
+                                            AgentSessionStatus.BLOCKED,
+                                            AgentSessionStatus.STARTING,
+                                        ]
+                                    ),
+                                )
+                                .order_by(AgentSession.agent_id, AgentSession.last_seen_at.desc())
                             )
-                            .order_by(AgentSession.agent_id, AgentSession.last_seen_at.desc())
                         )
-                    ).scalars().all()
+                        .scalars()
+                        .all()
+                    )
                     for sess in active_sessions:
                         latest_active_by_agent.setdefault(sess.agent_id, sess)
 
@@ -203,9 +220,12 @@ async def _heartbeat_sweeper():
                             )
                             heartbeat.task_id = active_session.task_id
                             heartbeat.status_type = status_type
-                            heartbeat.message = f"Active task session #{active_session.id} for task {active_session.task_id}"
+                            heartbeat.message = (
+                                f"Active task session #{active_session.id} for task {active_session.task_id}"
+                            )
                             heartbeat.updated_at = datetime.now(UTC)
-                            event_bus.enqueue(db,
+                            event_bus.enqueue(
+                                db,
                                 EventType.AGENT_STATUS_UPDATED.value,
                                 {
                                     "agent_id": heartbeat.agent_id,
@@ -225,7 +245,9 @@ async def _heartbeat_sweeper():
                         heartbeat.task_id = None
                         heartbeat.message = "Cleared stale heartbeat"
                         heartbeat.updated_at = datetime.now(UTC)
-                        logger.info(f"Heartbeat staleness: agent_id={heartbeat.agent_id} name={agent_name} threshold={threshold}s")
+                        logger.info(
+                            f"Heartbeat staleness: agent_id={heartbeat.agent_id} name={agent_name} threshold={threshold}s"
+                        )
 
                 await db.commit()
         except asyncio.CancelledError:
@@ -242,8 +264,10 @@ async def _pending_event_sweeper(ttl_hours: int = 6, interval_seconds: int = 600
     for agents that went offline without draining their queue.
     """
     from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import and_, delete, or_
+
     from agent_kanban_pm.models import PendingEvent
-    from sqlalchemy import or_, and_, delete
 
     while True:
         try:
@@ -282,12 +306,13 @@ async def _orphaned_session_sweeper(staleness_seconds: int = 300, interval_secon
       - last_seen_at is older than staleness_seconds
       - Its runner no longer exists (if command was set)
     """
+    from datetime import UTC, datetime, timedelta
+
+    from agent_kanban_pm.models import AgentSession, AgentSessionStatus, Entity
     from agent_kanban_pm.runtime.assignment_launcher import _tmux_session_name
     from agent_kanban_pm.runtime.process_launcher import kill_session, session_state
     from agent_kanban_pm.runtime.session_streamer import _finalize_failed_session
     from agent_kanban_pm.runtime.task_runner import receipt_state, runner_name
-    from datetime import UTC, datetime, timedelta
-    from agent_kanban_pm.models import AgentSession, AgentSessionStatus, Entity
 
     while True:
         try:
@@ -310,9 +335,7 @@ async def _orphaned_session_sweeper(staleness_seconds: int = 300, interval_secon
                     tmux_name = runner_name(session, "")
                     if tmux_name:
                         await asyncio.to_thread(kill_session, tmux_name)
-                    if await _finalize_failed_session(
-                        session, "", None, "Task was deleted while session was active."
-                    ):
+                    if await _finalize_failed_session(session, "", None, "Task was deleted while session was active."):
                         cleaned += 1
                     continue
 
@@ -342,7 +365,9 @@ async def _orphaned_session_sweeper(staleness_seconds: int = 300, interval_secon
 async def _outbox_sweeper(ttl_hours: int = 24, interval_seconds: int = 3600):
     """Background task: purge delivered OutboxEvent rows older than ttl_hours."""
     from datetime import UTC, datetime, timedelta
+
     from sqlalchemy import delete
+
     from agent_kanban_pm.models import OutboxEvent
 
     while True:
@@ -367,7 +392,7 @@ async def _outbox_sweeper(ttl_hours: int = 24, interval_seconds: int = 3600):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Lifespan context manager for startup and shutdown events"""
+    """Lifespan context manager for startup and shutdown events."""
     # Startup
     await init_db()
     # Prime SQLAlchemy async greenlet before starting background workers
@@ -383,7 +408,8 @@ async def lifespan(app: FastAPI):
     # Register event adapters (WebSocket, Webhook broadcast)
     register_adapters()
     assignment_launcher.api_base = os.getenv("KANBAN_API_BASE", get_api_base())
-    from agent_kanban_pm.runtime.scheduler import request_launch, scheduler_loop, recover_legacy_assignments
+    from agent_kanban_pm.runtime.scheduler import recover_legacy_assignments, request_launch, scheduler_loop
+
     event_bus.subscribe(EventType.TASK_ASSIGNED.value, request_launch)
     await recover_legacy_assignments(os.getenv("KANBAN_ACTIVE_WORKSPACE", os.getcwd()))
     scheduler_task = asyncio.create_task(scheduler_loop(assignment_launcher))
@@ -398,26 +424,31 @@ async def lifespan(app: FastAPI):
     outbox_sweeper_task = asyncio.create_task(_outbox_sweeper())
     yield
     # Shutdown
-    for t in (scheduler_task, sweeper_task, streamer_task, event_sweeper_task, session_sweeper_task, outbox_sweeper_task):
+    for t in (
+        scheduler_task,
+        sweeper_task,
+        streamer_task,
+        event_sweeper_task,
+        session_sweeper_task,
+        outbox_sweeper_task,
+    ):
         t.cancel()
-        try:
+        with suppress(asyncio.CancelledError):
             await t
-        except asyncio.CancelledError:
-            pass
     await event_bus.stop_async()
     event_bus.unsubscribe(EventType.TASK_ASSIGNED.value, request_launch)
     from agent_kanban_pm.adapters import webhook_adapter
+
     await webhook_adapter.close()
     await engine.dispose()
+
 
 app = FastAPI(
     title="Agent Kanban Project Management API",
     description="A platform-agnostic project management system for humans and AI agents",
     version=__version__,
-    lifespan=lifespan
+    lifespan=lifespan,
 )
-
-from sqlalchemy.orm.exc import StaleDataError
 
 
 @app.exception_handler(StaleDataError)
@@ -430,9 +461,6 @@ async def permission_handler(request, exc):
     return JSONResponse(status_code=403, content={"detail": str(exc)})
 
 
-from agent_kanban_pm.services.tasks import TaskReferenceError
-
-
 @app.exception_handler(TaskReferenceError)
 async def reference_handler(request, exc):
     return JSONResponse(status_code=422, content={"detail": str(exc)})
@@ -442,9 +470,7 @@ async def reference_handler(request, exc):
 app.mount("/static", StaticFiles(directory=str(static_dir())), name="static")
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-_HTML_PAGE_RE = re.compile(
-    r"^/(?:$|ui/(?:projects(?:/\d+/(?:board|workbench|git|settings))?|users)/?$)"
-)
+_HTML_PAGE_RE = re.compile(r"^/(?:$|ui/(?:projects(?:/\d+/(?:board|workbench|git|settings))?|users)/?$)")
 
 
 def _unauthorized(detail: str = "Unauthorized: Invalid or missing Kanban Auth Token") -> JSONResponse:
@@ -464,7 +490,7 @@ async def token_auth_middleware(request: Request, call_next):
 
     # Exempt public, static, and websocket endpoints. WebSocket routes verify
     # the Kanban token themselves before subscribing (see routers/websockets.py).
-    if path == "/health" or path.startswith("/static") or path.startswith("/ws"):
+    if path == "/health" or path.startswith(("/static", "/ws")):
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
@@ -493,10 +519,7 @@ async def token_auth_middleware(request: Request, call_next):
         header_token = request.headers.get("x-kanban-token")
         auth_header = request.headers.get("authorization")
         if not header_token and auth_header:
-            if auth_header.lower().startswith("bearer "):
-                header_token = auth_header[7:]
-            else:
-                header_token = auth_header
+            header_token = auth_header[7:] if auth_header.lower().startswith("bearer ") else auth_header
 
         if header_token:
             if not tokens_match(header_token, expected_token):
@@ -559,11 +582,10 @@ app.add_middleware(
 # Extra hosts can be whitelisted via KANBAN_ALLOWED_HOSTS (comma-separated).
 if os.getenv("KANBAN_TESTING") != "1":
     from starlette.middleware.trustedhost import TrustedHostMiddleware
+
     from agent_kanban_pm.runtime.instance import ALLOWED_HOSTS
 
-    _extra_hosts = [
-        h.strip() for h in os.getenv("KANBAN_ALLOWED_HOSTS", "").split(",") if h.strip()
-    ]
+    _extra_hosts = [h.strip() for h in os.getenv("KANBAN_ALLOWED_HOSTS", "").split(",") if h.strip()]
     app.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=[*ALLOWED_HOSTS, *_extra_hosts],
@@ -582,11 +604,12 @@ app.include_router(agent_activity.router)
 
 @app.get("/health")
 async def health_check():
-    """Health check endpoint"""
+    """Health check endpoint."""
     return {"status": "healthy"}
 
 
 if __name__ == "__main__":
     import uvicorn
+
     _default_port = get_port()
     uvicorn.run(app, host="127.0.0.1", port=int(os.getenv("KANBAN_PORT", _default_port)))

@@ -1,5 +1,4 @@
-"""
-Kanban CLI chat — interactive REPL backed by the orchestrator adapter.
+"""Kanban CLI chat — interactive REPL backed by the orchestrator adapter.
 
 Workflow:
   1. Resolve project + orchestrator role.
@@ -11,6 +10,7 @@ Workflow:
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -25,10 +25,9 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import List, Optional
 
-from pydantic import ValidationError
 import yaml
+from pydantic import ValidationError
 
 from agent_kanban_pm.cli.chat_designer import (
     ChatDesigner,
@@ -38,16 +37,16 @@ from agent_kanban_pm.cli.chat_designer import (
     PlanV1,
 )
 
-
 DRAFTS_DIR = Path.home() / ".kanban" / "chat" / "drafts"
 
 
-def _resolve_api_base(fallback: Optional[str] = None) -> str:
+def _resolve_api_base(fallback: str | None = None) -> str:
     env = os.environ.get("KANBAN_API_BASE")
     if env:
         return env
     try:
         from agent_kanban_pm.runtime.instance import get_api_base
+
         return get_api_base()
     except Exception:
         return fallback or "http://localhost:8000"
@@ -60,53 +59,48 @@ DEFAULT_API_BASE = _resolve_api_base()
 # HTTP helpers
 # ---------------------------------------------------------------------------
 
+
 def _api_request(
     api_base: str,
     method: str,
     path: str,
     *,
-    body: Optional[dict] = None,
-    entity_id: Optional[int] = None,
+    body: dict | None = None,
+    entity_id: int | None = None,
     timeout: int = 15,
-) -> tuple[int, Optional[dict], str]:
+) -> tuple[int, dict | None, str]:
     url = f"{api_base.rstrip('/')}{path}"
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)
+    req = urllib.request.Request(url, data=data, method=method)  # noqa: S310
     if data is not None:
         req.add_header("Content-Type", "application/json")
     if entity_id is not None:
         req.add_header("X-Entity-ID", str(entity_id))
     try:
         from agent_kanban_pm.runtime.instance import get_auth_token
+
         req.add_header("X-Kanban-Token", get_auth_token())
     except Exception:
         pass
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             payload = resp.read().decode("utf-8")
             return resp.status, (json.loads(payload) if payload else None), ""
     except urllib.error.HTTPError as exc:
         body_text = ""
-        try:
+        with contextlib.suppress(Exception):
             body_text = exc.read().decode("utf-8")
-        except Exception:
-            pass
         return exc.code, None, body_text
     except (urllib.error.URLError, OSError) as exc:
         return 0, None, f"network error: {exc}"
 
 
-def _fetch_project(api_base: str, project_id: int, entity_id: Optional[int]) -> dict:
-    code, payload, err = _api_request(
-        api_base, "GET", f"/projects/{project_id}", entity_id=entity_id
-    )
+def _fetch_project(api_base: str, project_id: int, entity_id: int | None) -> dict:
+    code, payload, err = _api_request(api_base, "GET", f"/projects/{project_id}", entity_id=entity_id)
     if code == 200 and payload:
         return payload
     if code == 0:
-        raise SystemExit(
-            f"Cannot reach Kanban server at {api_base}. "
-            f"Start it with: kanban run\n  ({err})"
-        )
+        raise SystemExit(f"Cannot reach Kanban server at {api_base}. Start it with: kanban run\n  ({err})")
     if code == 404:
         raise SystemExit(f"Project {project_id} not found.")
     raise SystemExit(f"Failed to fetch project {project_id}: HTTP {code} {err[:200]}")
@@ -116,8 +110,9 @@ def _fetch_project(api_base: str, project_id: int, entity_id: Optional[int]) -> 
 # Rendering
 # ---------------------------------------------------------------------------
 
+
 def _wrap(text: str, width: int = 78, indent: str = "    ") -> str:
-    out: List[str] = []
+    out: list[str] = []
     for line in (text or "").splitlines() or [""]:
         if not line.strip():
             out.append("")
@@ -127,7 +122,7 @@ def _wrap(text: str, width: int = 78, indent: str = "    ") -> str:
 
 
 def render_plan(plan: PlanV1) -> str:
-    lines: List[str] = []
+    lines: list[str] = []
     lines.append("Plan")
     if plan.summary:
         lines.append(f"  Summary: {plan.summary}")
@@ -156,7 +151,8 @@ def render_plan(plan: PlanV1) -> str:
 # Edit / drop
 # ---------------------------------------------------------------------------
 
-def _editor_cmd() -> List[str]:
+
+def _editor_cmd() -> list[str]:
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ""
     if editor:
         return shlex.split(editor)
@@ -179,9 +175,9 @@ def edit_task(task: PlanTask) -> PlanTask:
         yaml.safe_dump(payload, fh, sort_keys=False, allow_unicode=True)
         tmp_path = fh.name
     try:
-        cmd = _editor_cmd() + [tmp_path]
+        cmd = [*_editor_cmd(), tmp_path]
         subprocess.run(cmd, check=False)
-        with open(tmp_path, "r", encoding="utf-8") as fh:
+        with open(tmp_path, encoding="utf-8") as fh:
             try:
                 updated = yaml.safe_load(fh) or {}
             except yaml.YAMLError as exc:
@@ -189,10 +185,8 @@ def edit_task(task: PlanTask) -> PlanTask:
             if not isinstance(updated, dict):
                 raise DesignerError("edited task YAML must be a mapping")
     finally:
-        try:
+        with contextlib.suppress(OSError):
             os.unlink(tmp_path)
-        except OSError:
-            pass
 
     merged = {
         "title": (updated.get("title") or task.title),
@@ -212,11 +206,11 @@ def drop_task(plan: PlanV1, drop_idx: int) -> PlanV1:
     """Remove plan.tasks[drop_idx] and rewire depends_on indices."""
     if drop_idx < 0 or drop_idx >= len(plan.tasks):
         raise ValueError(f"invalid task index {drop_idx + 1}")
-    new_tasks: List[PlanTask] = []
+    new_tasks: list[PlanTask] = []
     for i, t in enumerate(plan.tasks):
         if i == drop_idx:
             continue
-        rewired: List[int] = []
+        rewired: list[int] = []
         for d in t.depends_on:
             if d == drop_idx:
                 continue
@@ -229,7 +223,8 @@ def drop_task(plan: PlanV1, drop_idx: int) -> PlanV1:
 # Drafts
 # ---------------------------------------------------------------------------
 
-def save_draft(project_id: int, plan: PlanV1, history: List[dict]) -> Path:
+
+def save_draft(project_id: int, plan: PlanV1, history: list[dict]) -> Path:
     DRAFTS_DIR.mkdir(parents=True, exist_ok=True)
     ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     path = DRAFTS_DIR / f"project-{project_id}-{ts}.json"
@@ -247,12 +242,13 @@ def save_draft(project_id: int, plan: PlanV1, history: List[dict]) -> Path:
 # Commit
 # ---------------------------------------------------------------------------
 
+
 def commit_plan(
     api_base: str,
     project_id: int,
     plan: PlanV1,
     transcript: str,
-    entity_id: Optional[int],
+    entity_id: int | None,
 ) -> dict:
     body = {
         "project_id": project_id,
@@ -271,8 +267,12 @@ def commit_plan(
         "transcript": transcript,
     }
     code, payload, err = _api_request(
-        api_base, "POST", "/ui/tasks/chat-plan",
-        body=body, entity_id=entity_id, timeout=30,
+        api_base,
+        "POST",
+        "/ui/tasks/chat-plan",
+        body=body,
+        entity_id=entity_id,
+        timeout=30,
     )
     if code == 200 and payload:
         return payload
@@ -298,7 +298,7 @@ def _parse_index_arg(arg: str, total: int) -> int:
     return n - 1
 
 
-def _format_transcript(history: List[dict]) -> str:
+def _format_transcript(history: list[dict]) -> str:
     out = []
     for entry in history:
         role = entry.get("role", "user").upper()
@@ -308,14 +308,14 @@ def _format_transcript(history: List[dict]) -> str:
     return "\n\n".join(out)
 
 
-def _resolve_owner_entity_id(api_base: str) -> Optional[int]:
+def _resolve_owner_entity_id(api_base: str) -> int | None:
     code, payload, _ = _api_request(api_base, "GET", "/entities/me")
     if code == 200 and isinstance(payload, dict) and payload.get("id"):
         return int(payload["id"])
     return None
 
 
-def run_chat(project_id: int, *, api_base: str, entity_id: Optional[int]) -> int:
+def run_chat(project_id: int, *, api_base: str, entity_id: int | None) -> int:
     if entity_id is None:
         entity_id = _resolve_owner_entity_id(api_base)
     project = _fetch_project(api_base, project_id, entity_id)
@@ -331,18 +331,20 @@ def run_chat(project_id: int, *, api_base: str, entity_id: Optional[int]) -> int
     print("=" * 64)
     print(f"Project: {project_name}  (id {project_id})")
     print(f"Path:    {project_path}")
-    print(f"Orchestrator: {designer.invocation.display_name} "
-          f"({designer.role_assignment.model or 'default'}, "
-          f"{designer.role_assignment.mode})")
+    print(
+        f"Orchestrator: {designer.invocation.display_name} "
+        f"({designer.role_assignment.model or 'default'}, "
+        f"{designer.role_assignment.mode})"
+    )
     print("=" * 64)
     print('Type your request. Empty line submits. Ctrl-D or "q" to quit.\n')
 
-    history: List[dict] = []
-    plan: Optional[PlanV1] = None
+    history: list[dict] = []
+    plan: PlanV1 | None = None
 
-    def _read_multiline(prompt: str) -> Optional[str]:
+    def _read_multiline(prompt: str) -> str | None:
         print(prompt, end="", flush=True)
-        lines: List[str] = []
+        lines: list[str] = []
         try:
             while True:
                 line = input()
@@ -396,10 +398,7 @@ def run_chat(project_id: int, *, api_base: str, entity_id: Optional[int]) -> int
                     print("Nothing to commit — plan has no tasks.")
                     continue
                 if plan.questions:
-                    print(
-                        "There are unanswered questions. Type 'r' to refine, "
-                        "or type 'force' to commit anyway."
-                    )
+                    print("There are unanswered questions. Type 'r' to refine, or type 'force' to commit anyway.")
                     try:
                         confirm = input("> ").strip().lower()
                     except EOFError:

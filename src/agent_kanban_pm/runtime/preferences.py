@@ -1,5 +1,4 @@
-"""
-Preferences loader for ~/.kanban/preferences.yaml
+"""Preferences loader for ~/.kanban/preferences.yaml.
 
 Supports the 7-role taxonomy from AGENTS.md:
   orchestrator, ui, architecture, worker, test, diff_review, git_pr
@@ -7,12 +6,11 @@ Supports the 7-role taxonomy from AGENTS.md:
 Legacy `manager` and `workers` keys are auto-migrated to the new shape.
 """
 
-import os
 import re
 import time
-from pathlib import Path
-from typing import List, Optional, Dict
 from enum import Enum
+from pathlib import Path
+from typing import Optional
 
 import yaml
 from pydantic import BaseModel, Field
@@ -39,11 +37,12 @@ _AUTONOMY_MODES = {AUTONOMY_SUPERVISED, AUTONOMY_AUTO}
 
 class RoutingFallback(BaseModel):
     agent: str
-    model: Optional[str] = None
+    model: str | None = None
 
 
 class RoutingConfig(BaseModel):
     """Opt-in routing policy for a role's explicitly listed agents."""
+
     strategy: str = "ordered"
     min_headroom_percent: float = 10.0
 
@@ -51,18 +50,18 @@ class RoutingConfig(BaseModel):
 class RoleAssignment(BaseModel):
     agent: str
     mode: str = "headless"
-    model: Optional[str] = None
-    models: List[str] = Field(default_factory=list)
-    command: Optional[str] = None
-    display_name: Optional[str] = None
+    model: str | None = None
+    models: list[str] = Field(default_factory=list)
+    command: str | None = None
+    display_name: str | None = None
     protocol: str = "stdio"
-    capabilities: List[str] = Field(default_factory=list)
-    prompt_flag: Optional[str] = None
-    chat_stdin: Optional[bool] = None
-    chat_timeout_seconds: Optional[int] = None
-    owns: List[str] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)
+    prompt_flag: str | None = None
+    chat_stdin: bool | None = None
+    chat_timeout_seconds: int | None = None
+    owns: list[str] = Field(default_factory=list)
     review_only: bool = False
-    fallbacks: List[RoutingFallback] = Field(default_factory=list)
+    fallbacks: list[RoutingFallback] = Field(default_factory=list)
     routing: RoutingConfig = Field(default_factory=RoutingConfig)
     # "supervised" (default): the CLI keeps its approval prompts and risky
     # actions surface in the Kanban approval queue. "auto": the launcher adds
@@ -81,23 +80,23 @@ class RoleAssignment(BaseModel):
 
 
 class RoleConfig(BaseModel):
-    orchestrator: Optional[RoleAssignment] = None
-    ui: Optional[RoleAssignment] = None
-    architecture: Optional[RoleAssignment] = None
-    worker: Optional[RoleAssignment] = None
-    test: Optional[RoleAssignment] = None
-    diff_review: Optional[RoleAssignment] = None
-    git_pr: Optional[RoleAssignment] = None
+    orchestrator: RoleAssignment | None = None
+    ui: RoleAssignment | None = None
+    architecture: RoleAssignment | None = None
+    worker: RoleAssignment | None = None
+    test: RoleAssignment | None = None
+    diff_review: RoleAssignment | None = None
+    git_pr: RoleAssignment | None = None
 
 
 class WorkerConfig(BaseModel):
     agent: str
-    roles: List[str] = Field(default_factory=lambda: ["worker"])
+    roles: list[str] = Field(default_factory=lambda: ["worker"])
 
 
 class AutonomyConfig(BaseModel):
-    require_approval_for: List[str] = Field(default_factory=lambda: ["project_create", "agent_add"])
-    auto_approve: List[str] = Field(default_factory=lambda: ["task_move", "task_assign", "comment"])
+    require_approval_for: list[str] = Field(default_factory=lambda: ["project_create", "agent_add"])
+    auto_approve: list[str] = Field(default_factory=lambda: ["task_move", "task_assign", "comment"])
 
 
 class SchedulingConfig(BaseModel):
@@ -106,6 +105,7 @@ class SchedulingConfig(BaseModel):
     The runtime should feel predictable before it feels autonomous: one active
     implementation task per project, and one active task per agent.
     """
+
     project_parallel_limit: int = 1
     agent_active_task_limit: int = 1
     allow_parallel_review: bool = True
@@ -119,10 +119,10 @@ class ManagerConfig(BaseModel):
 
 
 class Preferences(BaseModel):
-    manager: Optional[ManagerConfig] = None
-    workers: List[WorkerConfig] = Field(default_factory=list)
-    roles: Optional[RoleConfig] = None
-    custom_roles: Dict[str, RoleAssignment] = Field(default_factory=dict)
+    manager: ManagerConfig | None = None
+    workers: list[WorkerConfig] = Field(default_factory=list)
+    roles: RoleConfig | None = None
+    custom_roles: dict[str, RoleAssignment] = Field(default_factory=dict)
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
     scheduling: SchedulingConfig = Field(default_factory=SchedulingConfig)
 
@@ -154,7 +154,7 @@ class Preferences(BaseModel):
                     migrated.git_pr = ra
         return migrated
 
-    def get_role_assignments(self) -> Dict[str, RoleAssignment]:
+    def get_role_assignments(self) -> dict[str, RoleAssignment]:
         rc = self.get_roles()
         assignments = {}
         for field_name in RoleConfig.model_fields:
@@ -173,7 +173,7 @@ class Preferences(BaseModel):
         else:
             self.custom_roles[role_name] = assignment
 
-    def autonomy_for_role(self, role_name: Optional[str]) -> str:
+    def autonomy_for_role(self, role_name: str | None) -> str:
         """Return the autonomy mode for *role_name* ("supervised" unless the
         role assignment explicitly opts into "auto").
 
@@ -214,7 +214,7 @@ def load_preferences() -> Optional["Preferences"]:
     if _cache is not None and current_mtime == _cache_mtime and (now - _cache_ts) < _CACHE_TTL:
         return _cache
     try:
-        with open(PREFERENCES_PATH, "r", encoding="utf-8") as f:
+        with open(PREFERENCES_PATH, encoding="utf-8") as f:
             data = yaml.safe_load(f)
         _cache = Preferences(**data)
         _cache_ts = now
@@ -239,7 +239,7 @@ def save_preferences(prefs: Preferences):
     logger.info(f"Preferences saved to {PREFERENCES_PATH}")
 
 
-def get_manager_agent_name() -> Optional[str]:
+def get_manager_agent_name() -> str | None:
     prefs = load_preferences()
     if not prefs:
         return None

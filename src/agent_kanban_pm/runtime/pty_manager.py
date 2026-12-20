@@ -1,18 +1,20 @@
+import contextlib
 import logging
 import os
+import re
+import select
 import signal
 import subprocess
-import time
-import select
 import threading
-import re
+import time
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Dict, List, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
 try:
     import pty
+
     HAS_PTY = True
 except ImportError:
     HAS_PTY = False
@@ -21,18 +23,18 @@ ANSI_ESCAPE = re.compile(r'(?:\x1B[@-_]|[\x80-\x9F])[0-9:;<=>?]*[!"#$%&\'()*+,\-
 
 
 def strip_ansi(text: str) -> str:
-    return ANSI_ESCAPE.sub('', text)
+    return ANSI_ESCAPE.sub("", text)
 
 
 class PtySession:
-    def __init__(self, session_name: str, process: subprocess.Popen, master_fd: Optional[int], is_pty: bool):
+    def __init__(self, session_name: str, process: subprocess.Popen, master_fd: int | None, is_pty: bool):
         self.session_name = session_name
         self.process = process
         self.master_fd = master_fd
         self.is_pty = is_pty
-        self.buffer: List[str] = []
+        self.buffer: list[str] = []
         self.lock = threading.Lock()
-        self.thread: Optional[threading.Thread] = None
+        self.thread: threading.Thread | None = None
 
     def append_output(self, text: str):
         with self.lock:
@@ -68,15 +70,13 @@ class PtySession:
             fd = self.master_fd
             self.master_fd = None
         if fd is not None:
-            try:
+            with contextlib.suppress(Exception):
                 os.close(fd)
-            except Exception:
-                pass
 
 
 class PtySessionManager:
     def __init__(self):
-        self.sessions: Dict[str, PtySession] = {}
+        self.sessions: dict[str, PtySession] = {}
         self.lock = threading.Lock()
 
     def exists(self, session_name: str) -> bool:
@@ -84,7 +84,7 @@ class PtySessionManager:
             session = self.sessions.get(session_name)
             return bool(session and session.process.poll() is None)
 
-    def exit_code(self, session_name: str) -> Optional[int]:
+    def exit_code(self, session_name: str) -> int | None:
         """Return a finished process's exit code, retaining its buffered output."""
         with self.lock:
             session = self.sessions.get(session_name)
@@ -97,7 +97,7 @@ class PtySessionManager:
         session_name: str,
         cwd: str | Path,
         args: list[str],
-        env: Optional[Mapping[str, str]] = None,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         old_session = None
         with self.lock:
@@ -125,10 +125,10 @@ class PtySessionManager:
                         start_new_session=True,
                         close_fds=True,
                     )
-                except Exception as exc:
+                except Exception:
                     os.close(master_fd)
                     os.close(slave_fd)
-                    raise exc
+                    raise
                 os.close(slave_fd)
                 session = PtySession(session_name, process, master_fd, is_pty=True)
             else:
@@ -195,16 +195,14 @@ class PtySessionManager:
                         pass
                 for pipe in (proc.stdin, proc.stdout):
                     if pipe is not None:
-                        try:
+                        with contextlib.suppress(Exception):
                             pipe.close()
-                        except Exception:
-                            pass
 
         session.thread = threading.Thread(target=read_loop, name=f"pty-reader-{session_name}", daemon=True)
         session.thread.start()
         logger.info(f"Started PTY session '{session_name}' (pid={process.pid}, pty={session.is_pty})")
 
-    def get_session_process(self, session_name: str) -> Optional[subprocess.Popen]:
+    def get_session_process(self, session_name: str) -> subprocess.Popen | None:
         with self.lock:
             session = self.sessions.get(session_name)
             return session.process if session else None
@@ -274,10 +272,8 @@ class PtySessionManager:
                         session.process.kill()
                 except Exception:
                     pass
-                try:
+                with contextlib.suppress(Exception):
                     session.process.wait(timeout=2)
-                except Exception:
-                    pass
 
         session.close_master_fd()
         if session.thread is not None and session.thread.is_alive():
@@ -286,10 +282,8 @@ class PtySessionManager:
         if not session.is_pty:
             for pipe in (session.process.stdin, session.process.stdout):
                 if pipe is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         pipe.close()
-                    except Exception:
-                        pass
 
         return True
 

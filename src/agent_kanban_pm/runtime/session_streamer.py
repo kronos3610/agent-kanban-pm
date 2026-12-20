@@ -1,5 +1,4 @@
-"""
-Per-task tmux session streamer.
+"""Per-task tmux session streamer.
 
 The assignment launcher spawns a tmux session for each (task, agent) pair and
 runs the CLI inside it. Without a streamer, the only way to see what the CLI
@@ -24,16 +23,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import shutil
-import subprocess
 from datetime import UTC, datetime
-from typing import Dict, Optional
 
-from sqlalchemy import select, desc, update as sa_update, func
+from sqlalchemy import desc, func, select
+from sqlalchemy import update as sa_update
 
 from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.events import event_bus, EventType
+from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
+    ActivitySummary,
+    ActivityType,
     AgentActivity,
     AgentApproval,
     AgentApprovalStatus,
@@ -42,30 +41,30 @@ from agent_kanban_pm.models import (
     AgentSession,
     AgentSessionStatus,
     AgentStatusType,
-    ActivitySummary,
-    ActivityType,
     ApprovalType,
+    LeaseStatus,
     Stage,
     Task,
-    TaskLog,
     TaskLease,
-    LeaseStatus,
+    TaskLog,
     TaskStatus,
-    task_assignments,
 )
 from agent_kanban_pm.runtime.assignment_launcher import _tmux_session_name
 from agent_kanban_pm.runtime.handoff_protocol import read_status_file, status_matches_session
-from agent_kanban_pm.runtime.prompt_patterns import (
-    approval_label, approval_message, detect_prompt, prompt_identity,
-)
 from agent_kanban_pm.runtime.process_launcher import (
-    runner_available,
+    RunnerState,
+    capture_pane,
     has_session,
     kill_session,
-    capture_pane,
+    runner_available,
     send_prompt_reply,
     session_state,
-    RunnerState,
+)
+from agent_kanban_pm.runtime.prompt_patterns import (
+    approval_label,
+    approval_message,
+    detect_prompt,
+    prompt_identity,
 )
 
 logger = logging.getLogger(__name__)
@@ -73,12 +72,12 @@ logger = logging.getLogger(__name__)
 # In-process cursor: per-session, the trailing-N-char signature of the pane the
 # last time we polled. Anything new (i.e. text appearing after that signature)
 # is what we ship to AgentActivity.
-_pane_cursor: Dict[int, str] = {}
+_pane_cursor: dict[int, str] = {}
 # Per-session pending approval id, so we don't re-file the same prompt.
-_pending_approvals: Dict[int, int] = {}
-_last_prompt: Dict[int, str] = {}
-_delivered_approvals: Dict[int, int] = {}
-_checkpoint_cursor: Dict[int, str] = {}
+_pending_approvals: dict[int, int] = {}
+_last_prompt: dict[int, str] = {}
+_delivered_approvals: dict[int, int] = {}
+_checkpoint_cursor: dict[int, str] = {}
 
 
 def reset_streamer():
@@ -105,7 +104,7 @@ def _tmux_has_session(session_name: str) -> bool:
     return has_session(session_name)
 
 
-def _new_text_since_cursor(pane: str, cursor: Optional[str]) -> str:
+def _new_text_since_cursor(pane: str, cursor: str | None) -> str:
     """Return text that appeared in `pane` after the last seen `cursor`."""
     if not pane:
         return ""
@@ -116,16 +115,15 @@ def _new_text_since_cursor(pane: str, cursor: Optional[str]) -> str:
         # Cursor not found (probably scrolled out of capture window) — return
         # the whole pane so we don't miss anything.
         return pane
-    return pane[idx + len(cursor):]
+    return pane[idx + len(cursor) :]
 
 
 def _checkpoint_summary(pane: str) -> str:
     lines = [line.strip() for line in pane.splitlines() if line.strip()]
     useful = [
-        line for line in lines
-        if not line.startswith(("▀", "▄", "─"))
-        and "Type your message" not in line
-        and "? for shortcuts" not in line
+        line
+        for line in lines
+        if not line.startswith(("▀", "▄", "─")) and "Type your message" not in line and "? for shortcuts" not in line
     ]
     tail = useful[-12:]
     return "\n".join(tail)[-2000:] or "Session is active; no terminal output captured yet."
@@ -139,7 +137,7 @@ async def _upsert_checkpoint(session: AgentSession, pane: str, status_type: Agen
     if _checkpoint_cursor.get(session.id) == signature:
         return
     _checkpoint_cursor[session.id] = signature
-    precomputed_evidence, evidence_unset = await _precompute_review_evidence(session)
+    precomputed_evidence, evidence_unset = await _precompute_review_evidence(session)  # noqa: RUF059
 
     now = datetime.now(UTC)
     async with async_session_maker() as db:
@@ -154,10 +152,12 @@ async def _upsert_checkpoint(session: AgentSession, pane: str, status_type: Agen
             .limit(1)
         )
         checkpoint = result.scalar_one_or_none()
-        payload = json.dumps({
-            "status": status_type.value,
-            "last_seen_at": now.isoformat(),
-        })
+        payload = json.dumps(
+            {
+                "status": status_type.value,
+                "last_seen_at": now.isoformat(),
+            }
+        )
         if checkpoint:
             checkpoint.workspace_path = session.workspace_path
             checkpoint.summary = _checkpoint_summary(pane)
@@ -165,22 +165,24 @@ async def _upsert_checkpoint(session: AgentSession, pane: str, status_type: Agen
             checkpoint.payload_json = payload
             checkpoint.updated_at = now
         else:
-            db.add(AgentCheckpoint(
-                agent_id=session.agent_id,
-                project_id=session.project_id,
-                task_id=session.task_id,
-                session_id=session.id,
-                workspace_path=session.workspace_path,
-                summary=_checkpoint_summary(pane),
-                terminal_tail=terminal_tail,
-                payload_json=payload,
-                created_at=now,
-                updated_at=now,
-            ))
+            db.add(
+                AgentCheckpoint(
+                    agent_id=session.agent_id,
+                    project_id=session.project_id,
+                    task_id=session.task_id,
+                    session_id=session.id,
+                    workspace_path=session.workspace_path,
+                    summary=_checkpoint_summary(pane),
+                    terminal_tail=terminal_tail,
+                    payload_json=payload,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
         await db.commit()
 
 
-async def _completion_for_session(session: AgentSession) -> Optional[str]:
+async def _completion_for_session(session: AgentSession) -> str | None:
     """Import a verified file handoff into durable session state before acting on it."""
     async with async_session_maker() as db:
         row = await db.get(AgentSession, session.id)
@@ -210,8 +212,8 @@ async def _completion_for_session(session: AgentSession) -> Optional[str]:
             )
             .values(
                 handoff_state=state,
-                handoff_outputs_json=json.dumps(status_data['validated'].outputs),
-                handoff_artifacts_json=json.dumps(status_data['validated'].artifacts),
+                handoff_outputs_json=json.dumps(status_data["validated"].outputs),
+                handoff_artifacts_json=json.dumps(status_data["validated"].artifacts),
                 handoff_summary=summary,
                 handoff_received_at=datetime.now(UTC),
             )
@@ -223,13 +225,9 @@ async def _completion_for_session(session: AgentSession) -> Optional[str]:
         return row.handoff_summary if row and row.ended_at is None else None
 
 
-async def _stage_for_key(db, project_id: int, keys: set[str]) -> Optional[Stage]:
+async def _stage_for_key(db, project_id: int, keys: set[str]) -> Stage | None:
 
-    result = await db.execute(
-        select(Stage)
-        .filter(Stage.project_id == project_id)
-        .order_by(Stage.order)
-    )
+    result = await db.execute(select(Stage).filter(Stage.project_id == project_id).order_by(Stage.order))
     for stage in result.scalars().all():
         if stage.key in keys:
             return stage
@@ -242,7 +240,7 @@ async def _assigned_role_for_session(session: AgentSession) -> str:
 
 async def _advance_task_after_session(
     db, session: AgentSession, task: Task, *, precomputed_evidence=None, evidence_unset: bool = True
-) -> tuple[Optional[dict], list[dict]]:
+) -> tuple[dict | None, list[dict]]:
 
     current_stage = None
     if task.stage_id:
@@ -262,7 +260,8 @@ async def _advance_task_after_session(
     if not target_stage or target_stage.id == task.stage_id:
         return None, []
 
-    from agent_kanban_pm.runtime.review_gate import completion_blocker, _UNSET
+    from agent_kanban_pm.runtime.review_gate import _UNSET, completion_blocker
+
     blocker = await completion_blocker(
         db,
         session,
@@ -285,15 +284,30 @@ async def _advance_task_after_session(
         task.completed_at = datetime.now(UTC)
 
     from agent_kanban_pm.runtime.stage_entry import enqueue_stage_entry
-    assigned = await enqueue_stage_entry(db, task, target_stage, actor_id=session.agent_id,
-                                         source_session_id=session.source_session_id or session.id)
-    event_bus.enqueue(db, EventType.TASK_MOVED.value,
-                      {"task_id": task.id, "from_stage_id": old_stage_id, "to_stage_id": target_stage.id,
-                       "status": target_status.value}, project_id=task.project_id, entity_id=session.agent_id)
+
+    assigned = await enqueue_stage_entry(
+        db, task, target_stage, actor_id=session.agent_id, source_session_id=session.source_session_id or session.id
+    )
+    event_bus.enqueue(
+        db,
+        EventType.TASK_MOVED.value,
+        {
+            "task_id": task.id,
+            "from_stage_id": old_stage_id,
+            "to_stage_id": target_stage.id,
+            "status": target_status.value,
+        },
+        project_id=task.project_id,
+        entity_id=session.agent_id,
+    )
     if target_status == TaskStatus.COMPLETED:
-        event_bus.enqueue(db, EventType.TASK_COMPLETED.value,
-                          {"task_id": task.id, "title": task.title, "status": target_status.value,
-                           "stage_id": task.stage_id}, project_id=task.project_id, entity_id=session.agent_id)
+        event_bus.enqueue(
+            db,
+            EventType.TASK_COMPLETED.value,
+            {"task_id": task.id, "title": task.title, "status": target_status.value, "stage_id": task.stage_id},
+            project_id=task.project_id,
+            entity_id=session.agent_id,
+        )
     return {
         "task_id": task.id,
         "title": task.title,
@@ -316,6 +330,7 @@ async def _precompute_review_evidence(session: AgentSession):
         if not prep_stage or prep_stage.key != "review":
             return None, True
         from agent_kanban_pm.services.coordination import review_evidence
+
         try:
             evidence = await review_evidence(prep_db, session.project_id, session.task_id)
             await prep_db.commit()
@@ -326,7 +341,7 @@ async def _precompute_review_evidence(session: AgentSession):
 
 
 async def _finalize_completed_session(
-    session: AgentSession, pane: str, summary: str, exit_code: Optional[int] = None
+    session: AgentSession, pane: str, summary: str, exit_code: int | None = None
 ) -> bool:
     """Mark the session DONE, record handoff, and advance the card to the next collaboration stage."""
     async with async_session_maker() as db:
@@ -340,11 +355,13 @@ async def _finalize_completed_session(
     )
     from agent_kanban_pm.runtime.review_gate import verify_handoff_revision
     from agent_kanban_pm.runtime.workspaces import WorkspacePreparationError
+
     try:
         revision = await asyncio.to_thread(verify_handoff_revision, session)
         if (session.assigned_role or "").strip().lower() == "git_pr":
             verified = await asyncio.to_thread(
-                verify_pull_request_handoff, session.workspace_path,
+                verify_pull_request_handoff,
+                session.workspace_path,
                 json.loads(session.handoff_artifacts_json or "[]"),
                 session.work_revision or revision,
             )
@@ -361,11 +378,13 @@ async def _finalize_completed_session(
             .where(
                 AgentSession.id == session.id,
                 AgentSession.ended_at.is_(None),
-                AgentSession.status.in_([
-                    AgentSessionStatus.STARTING,
-                    AgentSessionStatus.ACTIVE,
-                    AgentSessionStatus.BLOCKED,
-                ]),
+                AgentSession.status.in_(
+                    [
+                        AgentSessionStatus.STARTING,
+                        AgentSessionStatus.ACTIVE,
+                        AgentSessionStatus.BLOCKED,
+                    ]
+                ),
             )
             .values(
                 status=AgentSessionStatus.DONE,
@@ -387,33 +406,46 @@ async def _finalize_completed_session(
             await db.rollback()
             return False
 
-        transition_event, assigned_stage_roles = await _advance_task_after_session(
+        transition_event, assigned_stage_roles = await _advance_task_after_session(  # noqa: RUF059
             db, row, task, precomputed_evidence=precomputed_evidence, evidence_unset=evidence_unset
         )
         if row.launch_request_id:
             from agent_kanban_pm.models import LaunchRequest
+
             request = await db.get(LaunchRequest, row.launch_request_id)
             if request:
                 request.status = "completed"
                 request.last_error = None
                 request.retry_at = None
 
-        leases = (await db.execute(
-            select(TaskLease).filter(
-                TaskLease.session_id == session.id,
-                TaskLease.status == LeaseStatus.ACTIVE,
+        leases = (
+            (
+                await db.execute(
+                    select(TaskLease).filter(
+                        TaskLease.session_id == session.id,
+                        TaskLease.status == LeaseStatus.ACTIVE,
+                    )
+                )
             )
-        )).scalars().all()
+            .scalars()
+            .all()
+        )
         for lease in leases:
             lease.status = LeaseStatus.RELEASED
             lease.released_at = now
 
-        pending = (await db.execute(
-            select(AgentApproval).filter(
-                AgentApproval.session_id == session.id,
-                AgentApproval.status == AgentApprovalStatus.PENDING,
+        pending = (
+            (
+                await db.execute(
+                    select(AgentApproval).filter(
+                        AgentApproval.session_id == session.id,
+                        AgentApproval.status == AgentApprovalStatus.PENDING,
+                    )
+                )
             )
-        )).scalars().all()
+            .scalars()
+            .all()
+        )
         for approval in pending:
             # Use atomic CAS to avoid overwriting a concurrent resolution
             cas_result = await db.execute(
@@ -436,64 +468,87 @@ async def _finalize_completed_session(
                     approval.id,
                 )
 
-        db.add(TaskLog(
-            task_id=task.id,
-            message=f"Agent session #{session.id} completed. Session may be ready for review. Summary:\n{summary}",
-            log_type="handoff",
-            created_at=now,
-        ))
-        db.add(ActivitySummary(
-            project_id=task.project_id,
-            task_id=task.id,
-            agent_id=session.agent_id,
-            summary=summary,
-            created_at=now,
-        ))
-        db.add(AgentActivity(
-            agent_id=session.agent_id,
-            session_id=session.id,
-            project_id=session.project_id,
-            task_id=session.task_id,
-            activity_type=ActivityType.HANDOFF,
-            source="session_streamer",
-            message=(
-                f"Session #{session.id} appears complete. "
-                + (
-                    f"Moved task to {transition_event['to_stage_name']}. "
-                    if transition_event else
-                    "No automatic card movement was available. "
-                )
-                + f"Summary: {summary[:500]}"
-            ),
-            workspace_path=session.workspace_path,
-            created_at=now,
-        ))
+        db.add(
+            TaskLog(
+                task_id=task.id,
+                message=f"Agent session #{session.id} completed. Session may be ready for review. Summary:\n{summary}",
+                log_type="handoff",
+                created_at=now,
+            )
+        )
+        db.add(
+            ActivitySummary(
+                project_id=task.project_id,
+                task_id=task.id,
+                agent_id=session.agent_id,
+                summary=summary,
+                created_at=now,
+            )
+        )
+        db.add(
+            AgentActivity(
+                agent_id=session.agent_id,
+                session_id=session.id,
+                project_id=session.project_id,
+                task_id=session.task_id,
+                activity_type=ActivityType.HANDOFF,
+                source="session_streamer",
+                message=(
+                    f"Session #{session.id} appears complete. "
+                    + (
+                        f"Moved task to {transition_event['to_stage_name']}. "
+                        if transition_event
+                        else "No automatic card movement was available. "
+                    )
+                    + f"Summary: {summary[:500]}"
+                ),
+                workspace_path=session.workspace_path,
+                created_at=now,
+            )
+        )
         if transition_event:
-            event_bus.enqueue(db, EventType.TASK_UPDATED.value, {
-                "task_id": transition_event["task_id"], "title": transition_event["title"],
-                "status": transition_event["status"], "stage_id": transition_event["to_stage_id"],
-            }, project_id=transition_event["project_id"], entity_id=session.agent_id)
+            event_bus.enqueue(
+                db,
+                EventType.TASK_UPDATED.value,
+                {
+                    "task_id": transition_event["task_id"],
+                    "title": transition_event["title"],
+                    "status": transition_event["status"],
+                    "stage_id": transition_event["to_stage_id"],
+                },
+                project_id=transition_event["project_id"],
+                entity_id=session.agent_id,
+            )
         destination = transition_event["to_stage_name"] if transition_event else None
-        event_bus.enqueue(db, EventType.AGENT_STATUS_UPDATED.value, {
-            "agent_id": session.agent_id, "session_id": session.id,
-            "project_id": session.project_id, "task_id": session.task_id,
-            "status_type": "done",
-            "message": (f"Session completed; task #{session.task_id} advanced to {destination}"
-                        if destination else
-                        f"Session completed; task #{session.task_id} awaiting review decision"),
-        }, project_id=session.project_id, entity_id=session.agent_id)
+        event_bus.enqueue(
+            db,
+            EventType.AGENT_STATUS_UPDATED.value,
+            {
+                "agent_id": session.agent_id,
+                "session_id": session.id,
+                "project_id": session.project_id,
+                "task_id": session.task_id,
+                "status_type": "done",
+                "message": (
+                    f"Session completed; task #{session.task_id} advanced to {destination}"
+                    if destination
+                    else f"Session completed; task #{session.task_id} awaiting review decision"
+                ),
+            },
+            project_id=session.project_id,
+            entity_id=session.agent_id,
+        )
         await db.commit()
 
     from agent_kanban_pm.runtime.usage_collectors import collect_session_usage
+
     await collect_session_usage(session.id)
     return True
 
 
-async def _finalize_failed_session(
-    session: AgentSession, pane: str, exit_code: Optional[int], reason: str
-) -> bool:
+async def _finalize_failed_session(session: AgentSession, pane: str, exit_code: int | None, reason: str) -> bool:
     """Record a runner failure without advancing the task."""
-    precomputed_evidence, evidence_unset = await _precompute_review_evidence(session)
+    precomputed_evidence, evidence_unset = await _precompute_review_evidence(session)  # noqa: RUF059
 
     now = datetime.now(UTC)
     async with async_session_maker() as db:
@@ -502,11 +557,13 @@ async def _finalize_failed_session(
             .where(
                 AgentSession.id == session.id,
                 AgentSession.ended_at.is_(None),
-                AgentSession.status.in_([
-                    AgentSessionStatus.STARTING,
-                    AgentSessionStatus.ACTIVE,
-                    AgentSessionStatus.BLOCKED,
-                ]),
+                AgentSession.status.in_(
+                    [
+                        AgentSessionStatus.STARTING,
+                        AgentSessionStatus.ACTIVE,
+                        AgentSessionStatus.BLOCKED,
+                    ]
+                ),
             )
             .values(
                 status=AgentSessionStatus.ERROR,
@@ -519,28 +576,41 @@ async def _finalize_failed_session(
             return False
         if session.launch_request_id:
             from agent_kanban_pm.models import LaunchRequest
+
             request = await db.get(LaunchRequest, session.launch_request_id)
             if request:
                 request.status = "failed"
                 request.last_error = reason
                 request.retry_at = None
 
-        leases = (await db.execute(
-            select(TaskLease).filter(
-                TaskLease.session_id == session.id,
-                TaskLease.status == LeaseStatus.ACTIVE,
+        leases = (
+            (
+                await db.execute(
+                    select(TaskLease).filter(
+                        TaskLease.session_id == session.id,
+                        TaskLease.status == LeaseStatus.ACTIVE,
+                    )
+                )
             )
-        )).scalars().all()
+            .scalars()
+            .all()
+        )
         for lease in leases:
             lease.status = LeaseStatus.RELEASED
             lease.released_at = now
 
-        pending = (await db.execute(
-            select(AgentApproval).filter(
-                AgentApproval.session_id == session.id,
-                AgentApproval.status == AgentApprovalStatus.PENDING,
+        pending = (
+            (
+                await db.execute(
+                    select(AgentApproval).filter(
+                        AgentApproval.session_id == session.id,
+                        AgentApproval.status == AgentApprovalStatus.PENDING,
+                    )
+                )
             )
-        )).scalars().all()
+            .scalars()
+            .all()
+        )
         for approval in pending:
             await db.execute(
                 sa_update(AgentApproval)
@@ -558,48 +628,61 @@ async def _finalize_failed_session(
             )
 
         if session.task_id:
-            db.add(TaskLog(
+            db.add(
+                TaskLog(
+                    task_id=session.task_id,
+                    message=f"Agent session #{session.id} failed: {reason}",
+                    log_type="error",
+                    created_at=now,
+                )
+            )
+        db.add(
+            AgentActivity(
+                agent_id=session.agent_id,
+                session_id=session.id,
+                project_id=session.project_id,
                 task_id=session.task_id,
-                message=f"Agent session #{session.id} failed: {reason}",
-                log_type="error",
+                activity_type=ActivityType.ERROR,
+                source="session_streamer",
+                message=reason,
+                workspace_path=session.workspace_path,
+                payload_json=json.dumps({"exit_code": exit_code, "terminal_tail": pane[-2000:]}),
                 created_at=now,
-            ))
-        db.add(AgentActivity(
-            agent_id=session.agent_id,
-            session_id=session.id,
+            )
+        )
+        event_bus.enqueue(
+            db,
+            EventType.AGENT_STATUS_UPDATED.value,
+            {
+                "agent_id": session.agent_id,
+                "session_id": session.id,
+                "project_id": session.project_id,
+                "task_id": session.task_id,
+                "status_type": "error",
+                "message": reason,
+                "exit_code": exit_code,
+            },
             project_id=session.project_id,
-            task_id=session.task_id,
-            activity_type=ActivityType.ERROR,
-            source="session_streamer",
-            message=reason,
-            workspace_path=session.workspace_path,
-            payload_json=json.dumps({"exit_code": exit_code, "terminal_tail": pane[-2000:]}),
-            created_at=now,
-        ))
-        event_bus.enqueue(db, EventType.AGENT_STATUS_UPDATED.value, {
-            "agent_id": session.agent_id, "session_id": session.id,
-            "project_id": session.project_id, "task_id": session.task_id,
-            "status_type": "error", "message": reason, "exit_code": exit_code,
-        }, project_id=session.project_id, entity_id=session.agent_id)
+            entity_id=session.agent_id,
+        )
         await db.commit()
 
     from agent_kanban_pm.runtime.usage_collectors import collect_session_usage
+
     await collect_session_usage(session.id)
     return True
 
 
-async def _resolve_session_id_for_approval(approval_id: int) -> Optional[str]:
+async def _resolve_session_id_for_approval(approval_id: int) -> str | None:
     async with async_session_maker() as db:
-        result = await db.execute(
-            select(AgentApproval).filter(AgentApproval.id == approval_id)
-        )
+        result = await db.execute(select(AgentApproval).filter(AgentApproval.id == approval_id))
         approval = result.scalar_one_or_none()
         if not approval or approval.status == AgentApprovalStatus.PENDING:
             return None
         return approval.status.value, approval.response_message or ""
 
 
-async def _get_latest_session_approval(session_id: int) -> Optional[AgentApproval]:
+async def _get_latest_session_approval(session_id: int) -> AgentApproval | None:
     async with async_session_maker() as db:
         result = await db.execute(
             select(AgentApproval)
@@ -613,12 +696,13 @@ async def _get_latest_session_approval(session_id: int) -> Optional[AgentApprova
 async def gc_leak_worktrees() -> None:
     """Prune only worktrees never referenced by a session, and only if clean."""
     try:
-        from agent_kanban_pm.runtime.assignment_launcher import prune_git_worktree
-        from agent_kanban_pm.runtime.workspaces import owns_workspace
-        from agent_kanban_pm.models import Project
-        from pathlib import Path
         import shutil
         import subprocess
+        from pathlib import Path
+
+        from agent_kanban_pm.models import Project
+        from agent_kanban_pm.runtime.assignment_launcher import prune_git_worktree
+        from agent_kanban_pm.runtime.workspaces import owns_workspace
 
         git = shutil.which("git")
         if not git:
@@ -629,15 +713,11 @@ async def gc_leak_worktrees() -> None:
             projects = projects_result.scalars().all()
 
             sessions_result = await db.execute(
-                select(AgentSession.workspace_path).filter(
-                    AgentSession.workspace_path.is_not(None)
-                )
+                select(AgentSession.workspace_path).filter(AgentSession.workspace_path.is_not(None))
             )
             # A finished session's files still need review and Git integration.
             # Retain every recorded task workspace until explicit cleanup.
-            recorded_worktree_paths = {
-                Path(path).resolve() for path in sessions_result.scalars().all()
-            }
+            recorded_worktree_paths = {Path(path).resolve() for path in sessions_result.scalars().all()}
 
         for project in projects:
             if not project.path or not Path(project.path).exists():
@@ -647,12 +727,12 @@ async def gc_leak_worktrees() -> None:
                 loop = asyncio.get_running_loop()
                 result = await loop.run_in_executor(
                     None,
-                    lambda: subprocess.run(
-                        [git, "-C", project.path, "worktree", "list", "--porcelain"],
+                    lambda path=project.path: subprocess.run(
+                        [git, "-C", path, "worktree", "list", "--porcelain"],
                         capture_output=True,
                         text=True,
-                        timeout=10
-                    )
+                        timeout=10,
+                    ),
                 )
                 if result.returncode != 0:
                     continue
@@ -663,8 +743,11 @@ async def gc_leak_worktrees() -> None:
                         wt_path = Path(wt_path_str).resolve()
                         project_path_resolved = Path(project.path).resolve()
 
-                        if (wt_path != project_path_resolved and wt_path not in recorded_worktree_paths
-                                and owns_workspace(project.path, wt_path, minimum_age=86400)):
+                        if (
+                            wt_path != project_path_resolved
+                            and wt_path not in recorded_worktree_paths
+                            and owns_workspace(project.path, wt_path, minimum_age=86400)
+                        ):
                             logger.info("GC pruning orphaned worktree: %s", wt_path_str)
                             await loop.run_in_executor(None, prune_git_worktree, project.path, wt_path_str)
             except Exception as e:
@@ -681,8 +764,9 @@ def _clear_session_state(session_id: int) -> None:
     _checkpoint_cursor.pop(session_id, None)
 
 
-async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
-    from agent_kanban_pm.runtime.task_runner import launch_spec, runner_name, receipt_state
+async def _stream_one_session(session: AgentSession, agent_name: str) -> None:  # noqa: PLR0911
+    from agent_kanban_pm.runtime.task_runner import launch_spec, receipt_state, runner_name
+
     if session.launch_spec_json:
         spec = launch_spec(session)
         tmux_session = spec["runner_name"]
@@ -716,17 +800,23 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
     if runner.status != "running":
         pane = await asyncio.to_thread(capture_pane, tmux_session, lines=200)
         if runner.status == "exited" and runner.exit_code == 0:
-            await _finalize_failed_session(session, pane, 0, "CLI exited without a verified completion handoff; task was not advanced.")
+            await _finalize_failed_session(
+                session, pane, 0, "CLI exited without a verified completion handoff; task was not advanced."
+            )
             await asyncio.to_thread(kill_session, tmux_session)
         elif runner.status == "exited":
             await _finalize_failed_session(
-                session, pane, runner.exit_code,
+                session,
+                pane,
+                runner.exit_code,
                 f"CLI exited with status {runner.exit_code}.",
             )
             await asyncio.to_thread(kill_session, tmux_session)
         elif runner.status == "missing":
             await _finalize_failed_session(
-                session, pane, None,
+                session,
+                pane,
+                None,
                 "CLI runner disappeared before an exit status could be captured.",
             )
         else:
@@ -739,16 +829,16 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
         return
 
     async with async_session_maker() as db:
-        row = (await db.execute(
-            select(AgentSession).filter(AgentSession.id == session.id)
-        )).scalar_one_or_none()
+        row = (await db.execute(select(AgentSession).filter(AgentSession.id == session.id))).scalar_one_or_none()
         now = datetime.now(UTC)
-        status_type = AgentStatusType.WAITING if row and row.status == AgentSessionStatus.BLOCKED else AgentStatusType.WORKING
+        status_type = (
+            AgentStatusType.WAITING if row and row.status == AgentSessionStatus.BLOCKED else AgentStatusType.WORKING
+        )
         if row:
             row.last_seen_at = now
-        heartbeat = (await db.execute(
-            select(AgentHeartbeat).filter(AgentHeartbeat.agent_id == session.agent_id)
-        )).scalar_one_or_none()
+        heartbeat = (
+            await db.execute(select(AgentHeartbeat).filter(AgentHeartbeat.agent_id == session.agent_id))
+        ).scalar_one_or_none()
         message = f"Active task session #{session.id} for task #{session.task_id}"
         if heartbeat:
             heartbeat.task_id = session.task_id
@@ -756,26 +846,29 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
             heartbeat.message = message
             heartbeat.updated_at = now
         else:
-            db.add(AgentHeartbeat(
-                agent_id=session.agent_id,
-                task_id=session.task_id,
-                status_type=status_type,
-                message=message,
-                updated_at=now,
-            ))
-        event_bus.enqueue(db,
+            db.add(
+                AgentHeartbeat(
+                    agent_id=session.agent_id,
+                    task_id=session.task_id,
+                    status_type=status_type,
+                    message=message,
+                    updated_at=now,
+                )
+            )
+        event_bus.enqueue(
+            db,
             EventType.AGENT_STATUS_UPDATED.value,
-        {
-            "agent_id": session.agent_id,
-            "session_id": session.id,
-            "project_id": session.project_id,
-            "task_id": session.task_id,
-            "status_type": status_type.value,
-            "message": message,
-            "workspace_path": session.workspace_path,
-        },
-        project_id=session.project_id,
-        entity_id=session.agent_id,
+            {
+                "agent_id": session.agent_id,
+                "session_id": session.id,
+                "project_id": session.project_id,
+                "task_id": session.task_id,
+                "status_type": status_type.value,
+                "message": message,
+                "workspace_path": session.workspace_path,
+            },
+            project_id=session.project_id,
+            entity_id=session.agent_id,
         )
         await db.commit()
 
@@ -792,34 +885,35 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
     if new_text.strip():
         truncated = new_text[-4000:]  # keep activity rows bounded
         async with async_session_maker() as db:
-            db.add(AgentActivity(
-                agent_id=session.agent_id,
-                session_id=session.id,
-                project_id=session.project_id,
-                task_id=session.task_id,
-                activity_type=ActivityType.OBSERVATION,
-                source="tmux_pane",
-                message=truncated,
-                workspace_path=session.workspace_path,
-            ))
-            row = (await db.execute(
-                select(AgentSession).filter(AgentSession.id == session.id)
-            )).scalar_one_or_none()
+            db.add(
+                AgentActivity(
+                    agent_id=session.agent_id,
+                    session_id=session.id,
+                    project_id=session.project_id,
+                    task_id=session.task_id,
+                    activity_type=ActivityType.OBSERVATION,
+                    source="tmux_pane",
+                    message=truncated,
+                    workspace_path=session.workspace_path,
+                )
+            )
+            row = (await db.execute(select(AgentSession).filter(AgentSession.id == session.id))).scalar_one_or_none()
             if row:
                 row.last_seen_at = datetime.now(UTC)
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.AGENT_ACTIVITY_LOGGED.value,
-            {
-                "agent_id": session.agent_id,
-                "session_id": session.id,
-                "project_id": session.project_id,
-                "task_id": session.task_id,
-                "activity_type": ActivityType.OBSERVATION.value,
-                "source": "tmux_pane",
-                "message": truncated[-400:],
-            },
-            project_id=session.project_id,
-            entity_id=session.agent_id,
+                {
+                    "agent_id": session.agent_id,
+                    "session_id": session.id,
+                    "project_id": session.project_id,
+                    "task_id": session.task_id,
+                    "activity_type": ActivityType.OBSERVATION.value,
+                    "source": "tmux_pane",
+                    "message": truncated[-400:],
+                },
+                project_id=session.project_id,
+                entity_id=session.agent_id,
             )
             await db.commit()
 
@@ -838,9 +932,7 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
 
     latest_approval = await _get_latest_session_approval(session.id)
     pending_id = _pending_approvals.get(session.id)
-    same_prompt = bool(
-        latest_approval and prompt_identity(latest_approval.command or "") == identity
-    )
+    same_prompt = bool(latest_approval and prompt_identity(latest_approval.command or "") == identity)
     if same_prompt and latest_approval.status == AgentApprovalStatus.PENDING:
         _pending_approvals[session.id] = latest_approval.id
         return
@@ -869,6 +961,7 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
 
     if approval_type == "system":
         from agent_kanban_pm.runtime.preferences import AUTONOMY_AUTO, load_preferences
+
         prefs = load_preferences()
         autonomy = prefs.autonomy_for_role(session.assigned_role) if prefs else None
         if autonomy == AUTONOMY_AUTO:
@@ -895,14 +988,13 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
             status=AgentApprovalStatus.PENDING,
         )
         db.add(approval)
-        row = (await db.execute(
-            select(AgentSession).filter(AgentSession.id == session.id)
-        )).scalar_one_or_none()
+        row = (await db.execute(select(AgentSession).filter(AgentSession.id == session.id))).scalar_one_or_none()
         if row and row.status != AgentSessionStatus.BLOCKED:
             row.status = AgentSessionStatus.BLOCKED
             row.last_seen_at = datetime.now(UTC)
         await db.flush()
-        event_bus.enqueue(db,
+        event_bus.enqueue(
+            db,
             EventType.AGENT_APPROVAL_REQUESTED.value,
             {
                 "approval_id": approval.id,
@@ -924,7 +1016,10 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
     _pending_approvals[session.id] = approval_id
     logger.info(
         "Filed approval #%s for task session #%s (type=%s): %r",
-        approval_id, session.id, approval_type, prompt_line,
+        approval_id,
+        session.id,
+        approval_type,
+        prompt_line,
     )
 
 
@@ -935,6 +1030,7 @@ async def session_streamer_loop(poll_seconds: int = 5):
         return
 
     import time
+
     last_gc_time = 0.0
 
     while True:
@@ -948,8 +1044,7 @@ async def session_streamer_loop(poll_seconds: int = 5):
 
             async with async_session_maker() as db:
                 result = await db.execute(
-                    select(AgentSession)
-                    .filter(
+                    select(AgentSession).filter(
                         AgentSession.task_id.is_not(None),
                         AgentSession.command.is_not(None),
                         AgentSession.ended_at.is_(None),
@@ -958,12 +1053,11 @@ async def session_streamer_loop(poll_seconds: int = 5):
                 sessions = list(result.scalars().all())
                 # Resolve agent names in a single pass.
                 from agent_kanban_pm.models import Entity
+
                 agent_ids = {s.agent_id for s in sessions}
-                names: Dict[int, str] = {}
+                names: dict[int, str] = {}
                 if agent_ids:
-                    e_result = await db.execute(
-                        select(Entity).filter(Entity.id.in_(agent_ids))
-                    )
+                    e_result = await db.execute(select(Entity).filter(Entity.id.in_(agent_ids)))
                     for e in e_result.scalars().all():
                         names[e.id] = e.name
 

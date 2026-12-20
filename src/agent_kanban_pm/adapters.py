@@ -1,5 +1,4 @@
-"""
-Event adapters for different communication protocols.
+"""Event adapters for different communication protocols.
 Handles WebSocket, Webhook, MCP, and A2A connections.
 
 IMPORTANT DESIGN NOTE:
@@ -19,17 +18,16 @@ import json
 import logging
 import os
 import socket
-from typing import Dict, Set, Optional, Any
 from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 import httpx
-
-from agent_kanban_pm.events import event_bus, EventType
-from agent_kanban_pm.ws import manager as ws_manager
-from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.models import AgentConnection, ProtocolType, ConnectionStatus
 from sqlalchemy import select
+
+from agent_kanban_pm.db import async_session_maker
+from agent_kanban_pm.events import EventType, event_bus
+from agent_kanban_pm.models import AgentConnection, ConnectionStatus, ProtocolType
+from agent_kanban_pm.ws import manager as ws_manager
 
 logger = logging.getLogger(__name__)
 
@@ -38,10 +36,10 @@ class WebSocketAdapter:
     """Manages WebSocket connections for agents and browser UI clients."""
 
     def __init__(self):
-        self._connections: Dict[int, Set] = {}  # entity_id -> set of websockets
+        self._connections: dict[int, set] = {}  # entity_id -> set of websockets
 
     async def connect(self, entity_id: int, websocket):
-        """Register a WebSocket connection for an agent"""
+        """Register a WebSocket connection for an agent."""
         if entity_id not in self._connections:
             self._connections[entity_id] = set()
         self._connections[entity_id].add(websocket)
@@ -51,8 +49,7 @@ class WebSocketAdapter:
             async with async_session_maker() as session:
                 result = await session.execute(
                     select(AgentConnection).filter(
-                        AgentConnection.entity_id == entity_id,
-                        AgentConnection.protocol == ProtocolType.WEBSOCKET
+                        AgentConnection.entity_id == entity_id, AgentConnection.protocol == ProtocolType.WEBSOCKET
                     )
                 )
                 conn = result.scalar_one_or_none()
@@ -64,14 +61,14 @@ class WebSocketAdapter:
             logger.error(f"Error updating WS connection status: {e}")
 
     def disconnect(self, entity_id: int, websocket):
-        """Remove a WebSocket connection"""
+        """Remove a WebSocket connection."""
         if entity_id in self._connections:
             self._connections[entity_id].discard(websocket)
             if not self._connections[entity_id]:
                 del self._connections[entity_id]
 
     async def send_to_agent(self, entity_id: int, message: dict):
-        """Send a message to all WebSocket connections for an agent"""
+        """Send a message to all WebSocket connections for an agent."""
         if entity_id not in self._connections:
             return
 
@@ -95,7 +92,7 @@ class WebhookAdapter:
     """Handles webhook notifications for agents that expose HTTP endpoints."""
 
     def __init__(self):
-        self._client: Optional[httpx.AsyncClient] = None
+        self._client: httpx.AsyncClient | None = None
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
@@ -110,9 +107,7 @@ class WebhookAdapter:
             return
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
         try:
-            infos = await asyncio.to_thread(
-                socket.getaddrinfo, parsed.hostname, port, type=socket.SOCK_STREAM
-            )
+            infos = await asyncio.to_thread(socket.getaddrinfo, parsed.hostname, port, type=socket.SOCK_STREAM)
         except OSError as exc:
             raise ValueError(f"Could not resolve webhook host: {exc}") from exc
         for _fam, _kind, _proto, _canon, sockaddr in infos:
@@ -134,7 +129,7 @@ class WebhookAdapter:
         response = await client.post(
             webhook_url,
             json=payload,
-            headers={"Content-Type": "application/json", "User-Agent": "KanbanPM-Webhook/1.0"}
+            headers={"Content-Type": "application/json", "User-Agent": "KanbanPM-Webhook/1.0"},
         )
         response.raise_for_status()
 
@@ -191,8 +186,7 @@ async def handle_event_for_adapters(event: dict):
 
 
 def register_adapters():
-    """
-    Register adapters with the event bus.
+    """Register adapters with the event bus.
     Called during application startup.
     """
     event_bus.set_websocket_manager(ws_manager)

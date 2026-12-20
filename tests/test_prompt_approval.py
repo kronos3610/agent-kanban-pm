@@ -20,9 +20,10 @@ from agent_kanban_pm.models import (
 )
 from agent_kanban_pm.runtime import process_launcher, role_supervisor, session_streamer
 from agent_kanban_pm.runtime.prompt_patterns import (
-    approval_message, detect_prompt, prompt_identity,
+    approval_message,
+    detect_prompt,
+    prompt_identity,
 )
-
 
 CHROME_PANE = """● Skill(claude-in-chrome)
   ⎿  Initializing…
@@ -46,12 +47,10 @@ def test_browser_menu_is_detected_by_both_supervisors():
         assert detection is not None
         assert detection[1:] == expected
         assert "Claude wants to use your browser" in detection[0]
-    selected_install = CHROME_PANE.replace(
-        "    Install extension", "  ❯ Install extension"
-    ).replace("  ❯ Not now", "    Not now")
-    assert detect_prompt(selected_install)[1:] == (
-        "external_access", "keys:Enter", "keys:Down,Enter"
+    selected_install = CHROME_PANE.replace("    Install extension", "  ❯ Install extension").replace(
+        "  ❯ Not now", "    Not now"
     )
+    assert detect_prompt(selected_install)[1:] == ("external_access", "keys:Enter", "keys:Down,Enter")
     assert prompt_identity(detect_prompt(selected_install)[0]) == prompt_identity(detection[0])
     assert detect_prompt("● Running tests\n❯\n  auto mode on") is None
     unfamiliar = "Choose how to proceed\n    Try again\n  ❯ Wait here\n    Cancel\n"
@@ -85,9 +84,7 @@ def test_menu_reply_uses_keys_not_literal_text(monkeypatch):
     ],
 )
 @pytest.mark.asyncio
-async def test_browser_menu_is_queued_once_and_decision_resumes_cli(
-    tmp_path, monkeypatch, decision, expected_reply
-):
+async def test_browser_menu_is_queued_once_and_decision_resumes_cli(tmp_path, monkeypatch, decision, expected_reply):
     await init_db()
     session_streamer.reset_streamer()
     sent = []
@@ -104,7 +101,8 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(
     monkeypatch.setattr(session_streamer, "capture_pane", lambda *args, **kwargs: pane_text[0])
     monkeypatch.setattr(session_streamer, "_completion_for_session", no_completion)
     monkeypatch.setattr(
-        session_streamer, "send_prompt_reply",
+        session_streamer,
+        "send_prompt_reply",
         lambda pane, reply: sent.append((pane, reply)),
     )
 
@@ -114,20 +112,27 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(
         db.add_all([owner, agent])
         await db.flush()
         project = Project(
-            name="browser prompt project", creator_id=owner.id,
-            approval_status=ApprovalStatus.APPROVED, path=str(tmp_path),
+            name="browser prompt project",
+            creator_id=owner.id,
+            approval_status=ApprovalStatus.APPROVED,
+            path=str(tmp_path),
         )
         db.add(project)
         await db.flush()
         task = Task(
-            title="Review in browser", project_id=project.id,
-            status=TaskStatus.IN_PROGRESS, created_by=owner.id,
+            title="Review in browser",
+            project_id=project.id,
+            status=TaskStatus.IN_PROGRESS,
+            created_by=owner.id,
         )
         db.add(task)
         await db.flush()
         session = AgentSession(
-            agent_id=agent.id, project_id=project.id, task_id=task.id,
-            workspace_path=str(tmp_path), status=AgentSessionStatus.ACTIVE,
+            agent_id=agent.id,
+            project_id=project.id,
+            task_id=task.id,
+            workspace_path=str(tmp_path),
+            status=AgentSessionStatus.ACTIVE,
             command="claude",
         )
         db.add(session)
@@ -140,9 +145,7 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
 
     async with async_session_maker() as db:
-        rows = (await db.execute(select(AgentApproval).where(
-            AgentApproval.session_id == session_id
-        ))).scalars().all()
+        rows = (await db.execute(select(AgentApproval).where(AgentApproval.session_id == session_id))).scalars().all()
         assert len(rows) == 1
         approval = rows[0]
         assert approval.approval_type == ApprovalType.EXTERNAL_ACCESS
@@ -154,9 +157,7 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(
         await db.commit()
 
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
-    assert sent == [
-        (session_streamer._tmux_session_name("browser-prompt-agent", task.id), expected_reply)
-    ]
+    assert sent == [(session_streamer._tmux_session_name("browser-prompt-agent", task.id), expected_reply)]
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
     assert len(sent) == 1  # A resolved decision is not replayed every poll.
 
@@ -165,9 +166,9 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(
     pane_text[0] = CHROME_PANE
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
     async with async_session_maker() as db:
-        approvals = (await db.execute(select(AgentApproval).where(
-            AgentApproval.session_id == session_id
-        ))).scalars().all()
+        approvals = (
+            (await db.execute(select(AgentApproval).where(AgentApproval.session_id == session_id))).scalars().all()
+        )
         assert len(approvals) == 2
         assert approvals[-1].status == AgentApprovalStatus.PENDING
         approvals[-1].status = AgentApprovalStatus.APPROVED
@@ -178,9 +179,9 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(
     session_streamer.reset_streamer()
     await session_streamer._stream_one_session(session, "browser-prompt-agent")
     async with async_session_maker() as db:
-        approvals = (await db.execute(select(AgentApproval).where(
-            AgentApproval.session_id == session_id
-        ))).scalars().all()
+        approvals = (
+            (await db.execute(select(AgentApproval).where(AgentApproval.session_id == session_id))).scalars().all()
+        )
         assert len(approvals) == 3
         assert approvals[-1].status == AgentApprovalStatus.PENDING
     assert len(sent) == 1
@@ -194,7 +195,7 @@ def test_idle_claude_input_box_is_not_a_menu():
         "  ▝▝ ▝▝    ~/Desktop/project\n"
         "  tmux detected · scroll with PgUp/PgDn\n"
         "──────────────────────────────────────────────── ↯ ─\n"
-        "❯ Try \"fix typecheck errors\"\n"
+        '❯ Try "fix typecheck errors"\n'
         "────────────────────────────────────────────────────\n"
         "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents\n"
     )

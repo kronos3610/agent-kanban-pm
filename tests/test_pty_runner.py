@@ -1,19 +1,18 @@
 import sys
 import time
-import pytest
 from unittest import mock
-from agent_kanban_pm.runtime.pty_manager import pty_manager, strip_ansi
+
 from agent_kanban_pm.runtime.process_launcher import (
-    runner_available,
+    capture_pane,
     has_session,
     kill_session,
-    start_session,
-    capture_pane,
-    send_text,
+    runner_available,
     session_state,
+    start_session,
     start_tmux_session,
     tmux_session_state,
 )
+from agent_kanban_pm.runtime.pty_manager import pty_manager, strip_ansi
 
 
 def test_strip_ansi():
@@ -27,11 +26,13 @@ def test_pty_session_lifecycle():
     cmd = [
         sys.executable,
         "-c",
-        "import sys, time; "
-        "print('READY'); sys.stdout.flush(); "
-        "line = sys.stdin.readline().strip(); "
-        "print('ECHO:', line); sys.stdout.flush(); "
-        "time.sleep(2)"
+        (
+            "import sys, time; "
+            "print('READY'); sys.stdout.flush(); "
+            "line = sys.stdin.readline().strip(); "
+            "print('ECHO:', line); sys.stdout.flush(); "
+            "time.sleep(2)"
+        ),
     ]
 
     pty_manager.start_pty_session(session_name, cwd=".", args=cmd)
@@ -70,13 +71,7 @@ def test_pty_session_lifecycle():
 def test_process_launcher_fallback():
     with mock.patch("agent_kanban_pm.runtime.process_launcher.tmux_available", return_value=False):
         session_name = "test-launcher-fallback"
-        cmd = [
-            sys.executable,
-            "-c",
-            "import sys, time; "
-            "print('LAUNCHED'); sys.stdout.flush(); "
-            "time.sleep(10)"
-        ]
+        cmd = [sys.executable, "-c", "import sys, time; print('LAUNCHED'); sys.stdout.flush(); time.sleep(10)"]
 
         assert runner_available() is True
 
@@ -102,7 +97,7 @@ def test_process_launcher_fallback():
 
 def test_pty_exit_state_retains_code_and_output():
     session_name = "test-pty-exit-state"
-    cmd = [sys.executable, "-c", "print(\"finished\"); raise SystemExit(7)"]
+    cmd = [sys.executable, "-c", 'print("finished"); raise SystemExit(7)']
 
     with mock.patch("agent_kanban_pm.runtime.process_launcher.tmux_available", return_value=False):
         start_session(session_name=session_name, cwd=".", args=cmd)
@@ -144,9 +139,7 @@ def test_tmux_launch_execs_cli_after_enabling_remain_on_exit(monkeypatch):
     calls = []
     sent = []
 
-    monkeypatch.setattr(
-        "agent_kanban_pm.runtime.process_launcher.tmux_available", lambda: True
-    )
+    monkeypatch.setattr("agent_kanban_pm.runtime.process_launcher.tmux_available", lambda: True)
     monkeypatch.setattr(
         "agent_kanban_pm.runtime.process_launcher.tmux_session_state",
         lambda _: mock.Mock(status="missing"),
@@ -161,22 +154,22 @@ def test_tmux_launch_execs_cli_after_enabling_remain_on_exit(monkeypatch):
     )
 
     start_tmux_session(
-        session_name="task-pane", cwd=".", args=["agent-cli", "run"],
+        session_name="task-pane",
+        cwd=".",
+        args=["agent-cli", "run"],
         env={"KANBAN_SESSION_ID": "42"},
     )
 
     assert calls[0][:4] == ["tmux", "new-session", "-d", "-s"]
-    assert calls[1] == [
-        "tmux", "set-option", "-t", "task-pane", "remain-on-exit", "on"
-    ]
-    assert sent == [(
-        "task-pane", "KANBAN_SESSION_ID=42 exec agent-cli run", True
-    )]
+    assert calls[1] == ["tmux", "set-option", "-t", "task-pane", "remain-on-exit", "on"]
+    assert sent == [("task-pane", "KANBAN_SESSION_ID=42 exec agent-cli run", True)]
     assert calls[2] == ["tmux", "send-keys", "-t", "task-pane", "Enter"]
 
 
 def test_tmux_missing_socket_is_distinct_from_inaccessible_socket(monkeypatch):
-    completed = mock.Mock(returncode=1, stdout="", stderr="error connecting to /tmp/tmux-test (No such file or directory)")
+    completed = mock.Mock(
+        returncode=1, stdout="", stderr="error connecting to /tmp/tmux-test (No such file or directory)"
+    )
     monkeypatch.setattr("agent_kanban_pm.runtime.process_launcher.subprocess.run", lambda *a, **kw: completed)
     assert tmux_session_state("reserved-run").status == "missing"
     completed.stderr = "error connecting to /tmp/tmux-test (Permission denied)"

@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Linting moves from a five-rule flake8 baseline to Ruff with every rule
+  enabled and documented exceptions in `pyproject.toml`; the code is formatted
+  with `ruff format` (120 columns). `.pre-commit-config.yaml`, `.gitattributes`
+  (LF everywhere) and `.editorconfig` are added, and CI runs the same hooks.
 - **Breaking:** the owner/manager/worker/viewer permission layer is removed.
   Requests without `X-Entity-ID` are attributed to the local human; roles are
   routing labels only. Agents still cannot resolve their own approval requests

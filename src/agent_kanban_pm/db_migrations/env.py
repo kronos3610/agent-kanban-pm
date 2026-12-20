@@ -4,6 +4,7 @@
 Running ``alembic`` from the command line (for example to autogenerate a
 revision) builds a synchronous engine from the configured database URL.
 """
+
 from alembic import context
 from sqlalchemy import create_engine, pool
 

@@ -3,17 +3,23 @@
 import json
 import logging
 from datetime import UTC, datetime, timedelta
+
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from agent_kanban_pm.db import async_session_maker
+from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
-    Task, Role,
-    OrchestrationDecision, DecisionType, TaskLease, LeaseStatus,
-    ActivitySummary, UserContribution, ContributionType
+    ActivitySummary,
+    ContributionType,
+    DecisionType,
+    LeaseStatus,
+    OrchestrationDecision,
+    Task,
+    TaskLease,
+    UserContribution,
 )
-from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
 
@@ -38,7 +44,8 @@ class CoordinationHandlers:
             )
             db.add(decision)
             await db.flush()
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.ORCHESTRATION_DECISION_LOGGED.value,
                 {
                     "decision_id": decision.id,
@@ -49,7 +56,7 @@ class CoordinationHandlers:
                     "affected_agent_ids": decision.affected_agent_ids,
                 },
                 project_id=project_id,
-                entity_id=self.caller_entity.id
+                entity_id=self.caller_entity.id,
             )
             await db.commit()
             await db.refresh(decision)
@@ -67,12 +74,15 @@ class CoordinationHandlers:
                 return {"error": "Task not found"}
 
             active_result = await db.execute(
-                select(TaskLease).filter(
+                select(TaskLease)
+                .filter(
                     TaskLease.task_id == task_id,
                     TaskLease.status == LeaseStatus.ACTIVE,
                     TaskLease.expires_at > now,
                     TaskLease.agent_id != agent_id,
-                ).order_by(TaskLease.id.asc()).limit(1)
+                )
+                .order_by(TaskLease.id.asc())
+                .limit(1)
             )
             active = active_result.scalars().first()
             if active:
@@ -103,7 +113,8 @@ class CoordinationHandlers:
             except IntegrityError:
                 await db.rollback()
                 return {"error": "Task lease was claimed concurrently"}
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.TASK_LEASE_UPDATED.value,
                 {
                     "lease_id": lease.id,
@@ -114,7 +125,7 @@ class CoordinationHandlers:
                     "expires_at": lease.expires_at.isoformat(),
                 },
                 project_id=task.project_id,
-                entity_id=agent_id
+                entity_id=agent_id,
             )
             await db.commit()
             await db.refresh(lease)
@@ -123,17 +134,25 @@ class CoordinationHandlers:
     async def _handle_release_task(self, args: dict) -> dict:
         """Release a task lease."""
         async with async_session_maker() as db:
-            result = await db.execute(select(TaskLease).filter(TaskLease.id == args["lease_id"]).options(selectinload(TaskLease.task)))
+            result = await db.execute(
+                select(TaskLease).filter(TaskLease.id == args["lease_id"]).options(selectinload(TaskLease.task))
+            )
             lease = result.scalar_one_or_none()
             if not lease:
                 return {"error": "Lease not found"}
             lease.status = LeaseStatus.RELEASED
             lease.released_at = datetime.now(UTC)
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.TASK_LEASE_UPDATED.value,
-                {"lease_id": lease.id, "task_id": lease.task_id, "agent_id": lease.agent_id, "status": lease.status.value},
+                {
+                    "lease_id": lease.id,
+                    "task_id": lease.task_id,
+                    "agent_id": lease.agent_id,
+                    "status": lease.status.value,
+                },
                 project_id=lease.task.project_id if lease.task else None,
-                entity_id=lease.agent_id
+                entity_id=lease.agent_id,
             )
             await db.commit()
             return {"success": True, "lease_id": lease.id, "status": lease.status.value}
@@ -152,11 +171,12 @@ class CoordinationHandlers:
             )
             db.add(summary)
             await db.flush()
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.ACTIVITY_SUMMARY_CREATED.value,
                 {"summary_id": summary.id, "project_id": summary.project_id, "summary": summary.summary},
                 project_id=summary.project_id,
-                entity_id=agent_id
+                entity_id=agent_id,
             )
             await db.commit()
             await db.refresh(summary)
@@ -178,7 +198,8 @@ class CoordinationHandlers:
             )
             db.add(contribution)
             await db.flush()
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.USER_CONTRIBUTION_LOGGED.value,
                 {
                     "contribution_id": contribution.id,
@@ -190,7 +211,7 @@ class CoordinationHandlers:
                     "status": contribution.status,
                 },
                 project_id=contribution.project_id,
-                entity_id=entity_id
+                entity_id=entity_id,
             )
             await db.commit()
             await db.refresh(contribution)

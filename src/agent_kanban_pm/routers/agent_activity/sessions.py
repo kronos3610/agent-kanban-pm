@@ -1,38 +1,51 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, desc, update as sa_update
-from sqlalchemy.exc import IntegrityError
-from typing import List, Optional, Literal
+import asyncio
+import contextlib
+import json
+import logging
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
-from pydantic import BaseModel, Field
-import asyncio
-import logging
-import json
-import uuid
+from typing import Literal
 
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
+from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.db import get_db
+from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import (
-    AgentActivity, AgentSession, Entity, Project, ProjectWorkspace, Task, ActivityType, AgentSessionStatus,
+    ActivityType,
+    AgentActivity,
+    AgentSession,
+    AgentSessionStatus,
+    Entity,
+    Project,
+    ProjectWorkspace,
+    Task,
+)
+from agent_kanban_pm.runtime.handoff_protocol import (
+    read_status_file,
+    status_identity_matches_session,
+    status_matches_session,
 )
 from agent_kanban_pm.schemas import (
-    AgentSessionCreate, AgentSessionCreateResponse, AgentSessionUpdate, AgentSessionResponse,
+    AgentSessionCreate,
+    AgentSessionCreateResponse,
+    AgentSessionResponse,
+    AgentSessionUpdate,
     AgentTerminalResponse,
 )
-from agent_kanban_pm.auth import get_current_entity
-from agent_kanban_pm.events import event_bus, EventType
-from agent_kanban_pm.runtime.handoff_protocol import read_status_file, status_matches_session, status_identity_matches_session
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
 
 @router.get("/sessions/{session_id}/terminal", response_model=AgentTerminalResponse)
-async def get_agent_terminal(
-    session_id: int,
-    limit: int = 200,
-    db: AsyncSession = Depends(get_db)
-):
+async def get_agent_terminal(session_id: int, limit: int = 200, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(AgentSession).filter(AgentSession.id == session_id))
     session = result.scalar_one_or_none()
     if not session:
@@ -103,7 +116,8 @@ async def submit_agent_session_handoff(
     await db.commit()
     existing = await db.get(AgentSession, session_id, populate_existing=True)
     if (
-        existing and existing.ended_at is None
+        existing
+        and existing.ended_at is None
         and existing.handoff_state == handoff.state
         and existing.handoff_summary == handoff.summary.strip()
         and json.loads(existing.handoff_outputs_json or "[]") == handoff.outputs
@@ -114,10 +128,7 @@ async def submit_agent_session_handoff(
 
 
 @router.get("/sessions/{session_id}/handoff")
-async def get_agent_session_handoff(
-    session_id: int,
-    db: AsyncSession = Depends(get_db)
-):
+async def get_agent_session_handoff(session_id: int, db: AsyncSession = Depends(get_db)):
     """Return the parsed worktree-local STATUS.md for a session."""
     result = await db.execute(select(AgentSession).filter(AgentSession.id == session_id))
     session = result.scalar_one_or_none()
@@ -136,7 +147,7 @@ async def get_agent_session_handoff(
     return status_data
 
 
-@router.get("/tasks/{task_id}/active-session", response_model=Optional[AgentSessionResponse])
+@router.get("/tasks/{task_id}/active-session", response_model=AgentSessionResponse | None)
 async def get_active_session_for_task(
     task_id: int,
     db: AsyncSession = Depends(get_db),
@@ -155,14 +166,14 @@ async def get_active_session_for_task(
     return result.scalar_one_or_none()
 
 
-@router.get("/sessions", response_model=List[AgentSessionResponse])
+@router.get("/sessions", response_model=list[AgentSessionResponse])
 async def get_agent_sessions(
-    agent_id: Optional[int] = None,
-    project_id: Optional[int] = None,
-    task_id: Optional[int] = None,
+    agent_id: int | None = None,
+    project_id: int | None = None,
+    task_id: int | None = None,
     active_only: bool = False,
     limit: int = 50,
-    db: AsyncSession = Depends(get_db)
+    db: AsyncSession = Depends(get_db),
 ):
     """Get agent CLI sessions, optionally scoped to a project or task."""
     query = select(AgentSession).order_by(desc(AgentSession.last_seen_at))
@@ -198,17 +209,17 @@ async def _workspace_is_allowed_for_project(db: AsyncSession, project: Project, 
         return False
     project_roots: list[Path] = []
     if project.path:
-        try:
+        with contextlib.suppress(Exception):
             project_roots.append(Path(project.path).expanduser().resolve())
-        except Exception:
-            pass
-    ws_rows = (await db.execute(
-        select(ProjectWorkspace.root_path).where(ProjectWorkspace.project_id == project.id)
-    )).scalars().all()
+    ws_rows = (
+        (await db.execute(select(ProjectWorkspace.root_path).where(ProjectWorkspace.project_id == project.id)))
+        .scalars()
+        .all()
+    )
     for root in ws_rows:
         try:
             project_roots.append(Path(root).expanduser().resolve())
-        except Exception:
+        except Exception:  # noqa: S112
             continue
     if not project_roots:
         if not expanded.is_absolute():
@@ -219,6 +230,7 @@ async def _workspace_is_allowed_for_project(db: AsyncSession, project: Project, 
                 return False
         return True
     from agent_kanban_pm.runtime.instance import get_data_home
+
     allowed_roots = list(project_roots)
     allowed_roots.append((Path.home() / ".kanban" / "worktrees" / f"project-{project.id}").resolve())
     allowed_roots.append((get_data_home() / "worktrees" / f"project-{project.id}").resolve())
@@ -233,7 +245,6 @@ async def start_agent_session(
     current_entity: Entity = Depends(get_current_entity),
 ):
     """Start a durable visibility session for a CLI agent run."""
-
     agent_result = await db.execute(select(Entity).filter(Entity.id == agent_id))
     agent = agent_result.scalar_one_or_none()
     if not agent:
@@ -248,7 +259,9 @@ async def start_agent_session(
     if not workspace_path:
         raise HTTPException(status_code=422, detail="workspace_path is required when project has no path")
     if session.workspace_path and not await _workspace_is_allowed_for_project(db, project, workspace_path):
-        raise HTTPException(status_code=403, detail="workspace_path must reside inside a registered project workspace or worktree")
+        raise HTTPException(
+            status_code=403, detail="workspace_path must reside inside a registered project workspace or worktree"
+        )
 
     if session.task_id is not None:
         existing = await db.scalar(
@@ -279,7 +292,8 @@ async def start_agent_session(
     db.add(db_session)
     try:
         await db.flush()
-        event_bus.enqueue(db,
+        event_bus.enqueue(
+            db,
             EventType.AGENT_ACTIVITY_LOGGED.value,
             {
                 "agent_id": agent_id,
@@ -291,7 +305,7 @@ async def start_agent_session(
                 "workspace_path": db_session.workspace_path,
             },
             project_id=db_session.project_id,
-            entity_id=agent_id
+            entity_id=agent_id,
         )
         await db.commit()
     except IntegrityError:
@@ -367,7 +381,8 @@ async def update_agent_session(
         )
         db.add(activity)
 
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.AGENT_STATUS_UPDATED.value,
         {
             "agent_id": db_session.agent_id,
@@ -379,7 +394,7 @@ async def update_agent_session(
             "workspace_path": db_session.workspace_path,
         },
         project_id=db_session.project_id,
-        entity_id=db_session.agent_id
+        entity_id=db_session.agent_id,
     )
     await db.commit()
     await db.refresh(db_session)

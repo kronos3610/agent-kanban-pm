@@ -62,7 +62,8 @@ dev = [
   "pytest-asyncio>=0.23.0",
   "pytest-timeout>=2.3.0",
   "httpx>=0.27.0",
-  "flake8>=7.0.0",
+  "ruff>=0.17.8",
+  "pre-commit>=4.0.0",
 ]
 e2e = [
   "pytest>=8.0.0",
@@ -95,3 +96,115 @@ markers = [
 filterwarnings = [
   "error::pytest.PytestUnhandledThreadExceptionWarning",
 ]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+src = ["src", "tests"]
+extend-exclude = ["build", "dist", "site", "review", "*.orig"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+docstring-code-format = true
+
+[tool.ruff.lint]
+# Every rule is on, including new ones in future Ruff releases. A rule that is
+# off appears below with its reason. Single exceptions use `# noqa: CODE` on
+# the line, and RUF100 fails the build when such a comment stops being needed.
+select = ["ALL"]
+allowed-confusables = ["❯"]  # the prompt glyph agent CLIs print
+ignore = [
+  # --- Off by design -------------------------------------------------------
+  "COM812", "ISC001",  # the formatter owns trailing commas and string joins
+  "D203", "D213",      # contradict D211 / D212, which are on
+  "E501",              # the formatter wraps code; what remains is long strings
+  "CPY001",            # one LICENSE file, no per-file copyright header
+  "D100", "D101", "D102", "D103", "D104", "D107",  # docstrings are optional; when present they are checked
+  "EM101", "EM102", "TRY003",  # exception messages are written inline
+  "S603", "S607",      # running git, tmux and agent CLIs by name is the product
+  "UP042",             # StrEnum would change str() of enums already stored in the database
+  "TC001", "TC002", "TC003",  # FastAPI, Pydantic and SQLAlchemy read annotations at runtime
+  "ANN401",            # JSON payloads really are Any
+  "FIX002", "TD002", "TD003",  # TODO comments are allowed without author and issue link
+
+  # --- Existing debt -------------------------------------------------------
+  # Present in the code when Ruff was adopted. Delete a line to start
+  # enforcing that rule; each count is the number of findings in src/ then.
+  "ANN001", "ANN201", "ANN202", "ANN204",  # 431 missing type annotations
+  "PLC0415",           # 209 imports inside functions (cycle and startup-time workarounds)
+  "FAST002",           # 161 FastAPI dependencies without Annotated
+  "BLE001",            # 75 broad `except Exception`
+  "G004",              # 65 f-strings in logging calls
+  "ARG001",            # 49 unused function arguments (many are FastAPI dependencies)
+  "PLW1510",           # 33 subprocess.run without an explicit check=
+  "PLR2004",           # 26 magic numbers
+  "B904",              # 26 raise inside except without `from`
+  "C901", "PLR0912", "PLR0915",  # 44 functions over the complexity limits below
+  "PTH100", "PTH105", "PTH108", "PTH109", "PTH112", "PTH118", "PTH119", "PTH123", "PTH204",  # 22 os.path calls
+  "FBT001", "FBT002",  # 27 boolean positional parameters
+  "TRY300", "TRY400",  # 27 try/else and logging.exception suggestions
+  "ASYNC240",          # 13 pathlib calls inside async functions
+  "PLW0603",           # 13 module-level globals
+  "S110",              # 12 try/except/pass
+  "SLF001",            # 9 private member accesses
+  "PERF401",           # 8 loops that could be comprehensions
+  "D205",              # 6 docstrings without a blank line after the summary
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Command-line entry points print their output.
+"src/agent_kanban_pm/cli/**" = ["T201"]
+"src/agent_kanban_pm/open_project.py" = ["T201"]
+"src/agent_kanban_pm/mcp/server.py" = ["T201"]
+# Alembic revisions are generated files with their own naming.
+"src/agent_kanban_pm/db_migrations/**" = ["INP001", "N999", "D", "S608"]  # SQL built from quoted schema identifiers
+"tests/**" = [
+  "S101",              # assert is how pytest tests are written
+  "ANN", "D",          # tests need neither annotations nor docstrings
+  "PLR2004",           # literal expected values
+  "T201",              # diagnostic output
+  "ARG",               # fixtures and stub signatures
+  "SLF001",            # tests reach into internals on purpose
+  "S105", "S106", "S108", "S310", "S608", "S110",  # fake secrets, temp paths, local URLs
+  "F811",              # a fixture imported by name is "redefined" by the test parameter
+  "PT011", "PT018",    # broad raises and combined asserts in existing tests
+  "RUF059", "RUF012", "FBT", "PTH", "PLW0603",
+  "ASYNC221", "ASYNC240",  # blocking calls are fine in test bodies
+]
+"tests/conftest.py" = ["E402"]            # sets PATH and env before importing the app
+"tests/test_run_recovery.py" = ["E402"]   # same
+"tests/e2e/**" = ["INP001"]               # collected by path, not as a package
+# Standalone scripts that start a server with a shell command.
+"tests/smoke_test.py" = ["S605", "SIM115"]
+"tests/test_ui_task_creation.py" = ["S605", "SIM115"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.isort]
+known-first-party = ["agent_kanban_pm", "tests_helper"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI reads these call results once at import time by design.
+extend-immutable-calls = [
+  "fastapi.Depends", "fastapi.Query", "fastapi.Body", "fastapi.Header",
+  "fastapi.Path", "fastapi.Cookie", "fastapi.File", "fastapi.Form",
+]
+
+[tool.ruff.lint.flake8-pytest-style]
+fixture-parentheses = false
+mark-parentheses = false
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "parents"
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.pylint]
+max-args = 8
+max-branches = 15
+max-returns = 8
+max-statements = 60

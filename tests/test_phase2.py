@@ -4,9 +4,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import tests_helper  # noqa: F401  — auto-clean throwaway entities/projects on exit
 from fastapi.testclient import TestClient
+
+import tests_helper  # noqa: F401  (imported for its side effects or fixtures)
 from agent_kanban_pm.app import app
+
 
 def test_phase2():
     with TestClient(app) as client:
@@ -34,6 +36,7 @@ def test_phase2():
         assert opencode is not None and opencode["role"] == "worker", "OpenCode should be worker"
 
         print("\n=== PHASE 2 TESTS PASSED ===")
+
 
 if __name__ == "__main__":
     test_phase2()

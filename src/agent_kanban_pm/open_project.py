@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""
-Open Folder as Project
+"""Open Folder as Project.
 
 Register the current working directory (or a given path) as a Kanban project.
 If a project already exists at that path, return it. Otherwise create one.
@@ -18,6 +17,7 @@ import sys
 import httpx
 
 from agent_kanban_pm.runtime.instance import get_api_base, get_auth_token
+
 
 def _api_base() -> str:
     return get_api_base()

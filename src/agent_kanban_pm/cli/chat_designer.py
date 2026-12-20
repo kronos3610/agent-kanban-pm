@@ -1,5 +1,4 @@
-"""
-Chat Designer — adapter-agnostic LLM call for backlog plan generation.
+"""Chat Designer — adapter-agnostic LLM call for backlog plan generation.
 
 Resolves the orchestrator role assignment, shells out to the assigned CLI
 with a structured system prompt, and parses the response into a PlanV1.
@@ -21,8 +20,6 @@ import shutil
 import subprocess
 import time
 from dataclasses import dataclass
-from pathlib import Path
-from typing import List, Optional
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
@@ -31,13 +28,17 @@ from agent_kanban_pm.runtime.adapter_loader import (
     ChatDesignerSpec,
     load_all_adapters,
 )
-from agent_kanban_pm.runtime.pty_manager import strip_ansi
 from agent_kanban_pm.runtime.preferences import RoleAssignment, load_preferences
-
+from agent_kanban_pm.runtime.pty_manager import strip_ansi
 
 ALLOWED_ROLE_HINTS = {
-    "orchestrator", "ui", "architecture", "worker",
-    "test", "diff_review", "git_pr",
+    "orchestrator",
+    "ui",
+    "architecture",
+    "worker",
+    "test",
+    "diff_review",
+    "git_pr",
 }
 
 MAX_TASKS = 20
@@ -48,13 +49,14 @@ PLAN_BLOCK_RE = re.compile(r"<plan>\s*(\{.*?\})\s*</plan>", re.DOTALL)
 # Plan schema (CLI-side validation; mirrors schemas.ChatPlanItem on server)
 # ---------------------------------------------------------------------------
 
+
 class PlanTask(BaseModel):
     title: str
     description: str = ""
-    acceptance: List[str] = Field(default_factory=list)
+    acceptance: list[str] = Field(default_factory=list)
     priority: int = 5
-    role_hint: Optional[str] = None
-    depends_on: List[int] = Field(default_factory=list)
+    role_hint: str | None = None
+    depends_on: list[int] = Field(default_factory=list)
 
     @field_validator("title")
     @classmethod
@@ -73,7 +75,7 @@ class PlanTask(BaseModel):
 
     @field_validator("role_hint")
     @classmethod
-    def _role_hint_allowed(cls, v: Optional[str]) -> Optional[str]:
+    def _role_hint_allowed(cls, v: str | None) -> str | None:
         if v is None:
             return None
         v = (v or "").strip().lower() or None
@@ -85,13 +87,14 @@ class PlanTask(BaseModel):
 class PlanV1(BaseModel):
     version: int = 1
     summary: str = ""
-    questions: List[str] = Field(default_factory=list)
-    tasks: List[PlanTask] = Field(default_factory=list)
+    questions: list[str] = Field(default_factory=list)
+    tasks: list[PlanTask] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
 # Designer
 # ---------------------------------------------------------------------------
+
 
 class DesignerError(RuntimeError):
     """Raised when the designer cannot produce a valid plan."""
@@ -100,7 +103,7 @@ class DesignerError(RuntimeError):
 @dataclass
 class DesignerInvocation:
     command: str
-    args: List[str]
+    args: list[str]
     use_stdin: bool
     env: dict
     timeout_seconds: int
@@ -150,11 +153,13 @@ STRICT_RETRY_SUFFIX = (
 
 def _default_api_base() -> str:
     import os as _os
+
     env = _os.environ.get("KANBAN_API_BASE")
     if env:
         return env
     try:
         from agent_kanban_pm.runtime.instance import get_api_base
+
         return get_api_base()
     except Exception:
         return "http://localhost:8000"
@@ -162,7 +167,7 @@ def _default_api_base() -> str:
 
 def resolve_invocation(
     role_assignment: RoleAssignment,
-    adapter: Optional[AdapterSpec],
+    adapter: AdapterSpec | None,
     *,
     api_base: str = "",
 ) -> DesignerInvocation:
@@ -173,11 +178,7 @@ def resolve_invocation(
         cd: ChatDesignerSpec = adapter.chat_designer
         command = adapter.invoke.command
         prompt_flag = role_assignment.prompt_flag or cd.prompt_flag
-        use_stdin = (
-            role_assignment.chat_stdin
-            if role_assignment.chat_stdin is not None
-            else cd.stdin
-        )
+        use_stdin = role_assignment.chat_stdin if role_assignment.chat_stdin is not None else cd.stdin
         timeout_seconds = role_assignment.chat_timeout_seconds or cd.timeout_seconds
         extra_args = list(cd.extra_args)
         auth_env_var = adapter.auth.env_var if adapter.auth else None
@@ -194,10 +195,7 @@ def resolve_invocation(
         requires_tty = False
 
     if not shutil.which(command):
-        raise DesignerError(
-            f"Orchestrator CLI '{command}' not found on PATH. "
-            f"Run: kanban agents discover"
-        )
+        raise DesignerError(f"Orchestrator CLI '{command}' not found on PATH. Run: kanban agents discover")
 
     if auth_env_var and auth_env_var not in os.environ:
         raise DesignerError(
@@ -205,7 +203,7 @@ def resolve_invocation(
             f"the orchestrator CLI ({display_name}) needs it to authenticate."
         )
 
-    args: List[str] = []
+    args: list[str] = []
     args.extend(extra_args)
     if not use_stdin and prompt_flag:
         # The actual prompt string is appended at run-time; just record the flag.
@@ -229,9 +227,9 @@ def resolve_invocation(
     )
 
 
-def build_prompt(history: List[dict], user_turn: str, *, strict_retry: bool = False) -> str:
+def build_prompt(history: list[dict], user_turn: str, *, strict_retry: bool = False) -> str:
     """Assemble the full prompt the orchestrator subprocess receives."""
-    parts: List[str] = [SYSTEM_PROMPT]
+    parts: list[str] = [SYSTEM_PROMPT]
     if history:
         parts.append("\n--- conversation so far ---")
         for entry in history:
@@ -267,7 +265,7 @@ def parse_plan_block(text: str) -> PlanV1:
         plan.tasks = plan.tasks[:MAX_TASKS]
     # Validate depends_on indices reference valid tasks and form a DAG.
     for idx, task in enumerate(plan.tasks):
-        cleaned: List[int] = []
+        cleaned: list[int] = []
         for dep in task.depends_on:
             if isinstance(dep, int) and 0 <= dep < len(plan.tasks) and dep != idx:
                 cleaned.append(dep)
@@ -289,7 +287,7 @@ def parse_plan_block(text: str) -> PlanV1:
     return plan
 
 
-def _run_on_pty(cmd: List[str], env: dict, timeout_seconds: int) -> str:
+def _run_on_pty(cmd: list[str], env: dict, timeout_seconds: int) -> str:
     """Run *cmd* attached to a pseudo-terminal and return its combined output.
 
     Some CLIs check whether stdout is a terminal and print nothing when it is a
@@ -321,7 +319,7 @@ def _run_on_pty(cmd: List[str], env: dict, timeout_seconds: int) -> str:
     # readable forever and hide EOF.
     os.close(slave_fd)
 
-    chunks: List[bytes] = []
+    chunks: list[bytes] = []
     deadline = time.monotonic() + timeout_seconds
     selector = selectors.DefaultSelector()
     selector.register(master_fd, selectors.EVENT_READ)
@@ -331,9 +329,7 @@ def _run_on_pty(cmd: List[str], env: dict, timeout_seconds: int) -> str:
             if remaining <= 0:
                 proc.kill()
                 proc.wait()
-                raise DesignerError(
-                    f"orchestrator timed out after {timeout_seconds}s"
-                )
+                raise DesignerError(f"orchestrator timed out after {timeout_seconds}s")
             if selector.select(min(remaining, 0.5)):
                 try:
                     data = os.read(master_fd, 65536)
@@ -357,14 +353,9 @@ def _run_on_pty(cmd: List[str], env: dict, timeout_seconds: int) -> str:
 
     # A PTY terminates lines with CRLF; normalise so downstream parsing sees
     # the same text it would get from a pipe.
-    output = strip_ansi(
-        b"".join(chunks).decode("utf-8", "replace")
-    ).replace("\r\n", "\n")
+    output = strip_ansi(b"".join(chunks).decode("utf-8", "replace")).replace("\r\n", "\n")
     if proc.returncode != 0:
-        raise DesignerError(
-            f"orchestrator exited {proc.returncode}: "
-            f"{output.strip()[:500] or '<no output>'}"
-        )
+        raise DesignerError(f"orchestrator exited {proc.returncode}: {output.strip()[:500] or '<no output>'}")
     return output
 
 
@@ -372,7 +363,7 @@ def run_subprocess(invocation: DesignerInvocation, prompt: str) -> str:
     """Run the orchestrator CLI once and return raw stdout."""
     if invocation.use_stdin:
         cmd = [invocation.command, *invocation.args]
-        stdin_data: Optional[str] = prompt
+        stdin_data: str | None = prompt
     else:
         cmd = [invocation.command, *invocation.args, prompt]
         stdin_data = None
@@ -399,17 +390,13 @@ def run_subprocess(invocation: DesignerInvocation, prompt: str) -> str:
             env=invocation.env,
         )
     except subprocess.TimeoutExpired as exc:
-        raise DesignerError(
-            f"orchestrator timed out after {invocation.timeout_seconds}s"
-        ) from exc
+        raise DesignerError(f"orchestrator timed out after {invocation.timeout_seconds}s") from exc
     except FileNotFoundError as exc:
         raise DesignerError(f"failed to launch orchestrator CLI: {exc}") from exc
 
     if proc.returncode != 0:
         stderr = (proc.stderr or "").strip()
-        raise DesignerError(
-            f"orchestrator exited {proc.returncode}: {stderr[:500] or '<no stderr>'}"
-        )
+        raise DesignerError(f"orchestrator exited {proc.returncode}: {stderr[:500] or '<no stderr>'}")
     return proc.stdout or ""
 
 
@@ -426,7 +413,7 @@ class ChatDesigner:
     def __init__(
         self,
         role_assignment: RoleAssignment,
-        adapter: Optional[AdapterSpec],
+        adapter: AdapterSpec | None,
         *,
         api_base: str = "http://localhost:8000",
     ) -> None:
@@ -436,19 +423,14 @@ class ChatDesigner:
         self.invocation = resolve_invocation(role_assignment, adapter, api_base=effective_api_base)
 
     @classmethod
-    def from_preferences(cls, *, api_base: str = "") -> "ChatDesigner":
+    def from_preferences(cls, *, api_base: str = "") -> ChatDesigner:
         prefs = load_preferences()
         if not prefs:
-            raise DesignerError(
-                "No preferences found. Run: kanban init"
-            )
+            raise DesignerError("No preferences found. Run: kanban init")
         roles = prefs.get_role_assignments()
         ra = roles.get("orchestrator")
         if ra is None:
-            raise DesignerError(
-                "No orchestrator role assigned. "
-                "Run: kanban roles assign orchestrator <agent>"
-            )
+            raise DesignerError("No orchestrator role assigned. Run: kanban roles assign orchestrator <agent>")
         adapters = {a.name: a for a in load_all_adapters()}
         adapter = adapters.get(ra.agent)
         if adapter is None and not ra.command:
@@ -458,7 +440,7 @@ class ChatDesigner:
             )
         return cls(ra, adapter, api_base=api_base)
 
-    def design(self, history: List[dict], user_turn: str) -> DesignerResult:
+    def design(self, history: list[dict], user_turn: str) -> DesignerResult:
         """One designer turn. history is a list of {role, content} dicts."""
         prompt = build_prompt(history, user_turn)
         raw = run_subprocess(self.invocation, prompt)

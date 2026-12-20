@@ -1,31 +1,31 @@
-from fastapi import WebSocket
-from typing import Dict, Set
 import logging
+
+from fastapi import WebSocket
 
 logger = logging.getLogger(__name__)
 
 
 class ConnectionManager:
-    """Manages WebSocket connections for real-time updates"""
-    
+    """Manages WebSocket connections for real-time updates."""
+
     def __init__(self):
         # Store connections by project_id
-        self.active_connections: Dict[int, Set[WebSocket]] = {}
+        self.active_connections: dict[int, set[WebSocket]] = {}
         # Store all connections
-        self.all_connections: Set[WebSocket] = set()
-    
-    async def connect(self, websocket: WebSocket, project_id: int = None):
-        """Accept a new WebSocket connection"""
+        self.all_connections: set[WebSocket] = set()
+
+    async def connect(self, websocket: WebSocket, project_id: int | None = None):
+        """Accept a new WebSocket connection."""
         await websocket.accept()
         self.all_connections.add(websocket)
-        
+
         if project_id:
             if project_id not in self.active_connections:
                 self.active_connections[project_id] = set()
             self.active_connections[project_id].add(websocket)
-    
-    def disconnect(self, websocket: WebSocket, project_id: int = None):
-        """Remove a WebSocket connection"""
+
+    def disconnect(self, websocket: WebSocket, project_id: int | None = None):
+        """Remove a WebSocket connection."""
         self.all_connections.discard(websocket)
 
         if project_id and project_id in self.active_connections:
@@ -38,16 +38,16 @@ class ConnectionManager:
                 self.active_connections[pid].discard(websocket)
                 if not self.active_connections[pid]:
                     del self.active_connections[pid]
-    
+
     async def send_personal_message(self, message: dict, websocket: WebSocket):
-        """Send a message to a specific connection"""
+        """Send a message to a specific connection."""
         try:
             await websocket.send_json(message)
         except Exception as e:
             logger.warning("Error sending personal message: %s", e)
-    
+
     async def broadcast_to_project(self, message: dict, project_id: int):
-        """Broadcast a message to all connections watching a project"""
+        """Broadcast a message to all connections watching a project."""
         project_connections = self.active_connections.get(project_id, set())
         scoped = set().union(*self.active_connections.values()) if self.active_connections else set()
         recipients = project_connections | (self.all_connections - scoped)
@@ -58,13 +58,13 @@ class ConnectionManager:
             except Exception as e:
                 logger.warning("Error broadcasting to project %s: %s", project_id, e)
                 disconnected.add(connection)
-        
+
         # Clean up disconnected connections
         for connection in disconnected:
             self.disconnect(connection, project_id)
-    
+
     async def broadcast_to_all(self, message: dict):
-        """Broadcast a message to all connections"""
+        """Broadcast a message to all connections."""
         disconnected = set()
         for connection in tuple(self.all_connections):
             try:
@@ -72,7 +72,7 @@ class ConnectionManager:
             except Exception as e:
                 logger.warning("Error broadcasting to all: %s", e)
                 disconnected.add(connection)
-        
+
         # Clean up disconnected connections
         for connection in disconnected:
             self.disconnect(connection)

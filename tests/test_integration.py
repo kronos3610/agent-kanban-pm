@@ -4,9 +4,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import tests_helper  # noqa: F401  — auto-clean throwaway entities/projects on exit
 from fastapi.testclient import TestClient
+
+import tests_helper
 from agent_kanban_pm.app import app
+
 
 def test_integration():
     with TestClient(app) as client:
@@ -24,19 +26,19 @@ def test_integration():
         print(f"Found {len(agents)} adapter entities ({len(active_agents)} active)")
 
         print("=== 3. Create project ===")
-        r = client.post("/projects", json={
-            "name": "Integration Test",
-            "description": "Full stack test"
-        }, headers={"x-entity-id": str(human_id)})
+        r = client.post(
+            "/projects",
+            json={"name": "Integration Test", "description": "Full stack test"},
+            headers={"x-entity-id": str(human_id)},
+        )
         project = r.json()
         project_id = project["id"]
         assert "approval_status" not in project
 
         print("=== 5. Create task ===")
-        r = client.post("/tasks", json={
-            "title": "Test Task",
-            "project_id": project_id
-        }, headers={"x-entity-id": str(human_id)})
+        r = client.post(
+            "/tasks", json={"title": "Test Task", "project_id": project_id}, headers={"x-entity-id": str(human_id)}
+        )
         task = r.json()
         task_id = task["id"]
         assert task["created_by"] == human_id
@@ -44,11 +46,11 @@ def test_integration():
         print("=== 6. Agent heartbeat ===")
         agent = agents[0]
         agent_headers = {"x-entity-id": str(agent["id"])}
-        r = client.post(f"/agents/{agent['id']}/status", json={
-            "status_type": "working",
-            "message": "On it",
-            "task_id": task_id
-        }, headers=agent_headers)
+        r = client.post(
+            f"/agents/{agent['id']}/status",
+            json={"status_type": "working", "message": "On it", "task_id": task_id},
+            headers=agent_headers,
+        )
         assert r.status_code == 200
 
         print("=== 7. Get agent statuses ===")
@@ -57,11 +59,11 @@ def test_integration():
         assert status["status_type"] == "working"
 
         print("=== 8. Log activity ===")
-        r = client.post(f"/agents/{agent['id']}/activity", json={
-            "message": "Analyzed the task",
-            "activity_type": "thought",
-            "task_id": task_id
-        }, headers=agent_headers)
+        r = client.post(
+            f"/agents/{agent['id']}/activity",
+            json={"message": "Analyzed the task", "activity_type": "thought", "task_id": task_id},
+            headers=agent_headers,
+        )
         assert r.status_code == 201
 
         print("=== 9. Get activity feed ===")
@@ -76,6 +78,7 @@ def test_integration():
         assert "manager" in settings
 
         print("\n=== ALL INTEGRATION TESTS PASSED ===")
+
 
 if __name__ == "__main__":
     test_integration()

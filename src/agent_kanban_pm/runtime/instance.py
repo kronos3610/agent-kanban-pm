@@ -37,7 +37,6 @@ import os
 import socket
 import subprocess
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -58,12 +57,14 @@ def get_data_home() -> Path:
     return Path.home() / ".kanban"
 
 
-def _git_worktree_root() -> Optional[str]:
+def _git_worktree_root() -> str | None:
     """Return the git worktree root for CWD, or None if not a git repo."""
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"],
-            capture_output=True, text=True, timeout=5,
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
         if result.returncode == 0 and result.stdout.strip():
             return result.stdout.strip()
@@ -107,7 +108,7 @@ def _derive_instance_id(project_root: str) -> str:
         return env_id
 
     abs_path = os.path.abspath(project_root)
-    short_hash = hashlib.sha1(abs_path.encode()).hexdigest()[:4]
+    short_hash = hashlib.sha1(abs_path.encode(), usedforsecurity=False).hexdigest()[:4]
     basename = os.path.basename(abs_path)
     safe = "".join(c if c.isalnum() or c == "-" else "-" for c in basename)
     safe = safe.strip("-")[:16]
@@ -129,11 +130,16 @@ def _is_primary_worktree() -> bool:
     root = Path(_project_root()).resolve()
     try:
         result = subprocess.run(
-            ["git", "worktree", "list", "--porcelain"], cwd=root,
-            capture_output=True, text=True, timeout=5,
+            ["git", "worktree", "list", "--porcelain"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=5,
         )
-        first = next((line.removeprefix("worktree ") for line in result.stdout.splitlines()
-                      if line.startswith("worktree ")), None)
+        first = next(
+            (line.removeprefix("worktree ") for line in result.stdout.splitlines() if line.startswith("worktree ")),
+            None,
+        )
         is_primary = result.returncode == 0 and first is not None and Path(first).resolve() == root
     except Exception:
         is_primary = True
@@ -148,11 +154,11 @@ def _port_is_available(port: int, host: str = "127.0.0.1") -> bool:
             s.settimeout(0.3)
             result = s.connect_ex((host, port))
             return result != 0
-    except (OSError, socket.error):
+    except OSError:
         return True
 
 
-def _find_available_port(start: int, host: str = "127.0.0.1") -> Optional[int]:
+def _find_available_port(start: int, host: str = "127.0.0.1") -> int | None:
     """Scan from *start* upward, up to _MAX_PORT_PROBES, for a free port.
 
     Returns the first available port, or None if all are occupied.
@@ -185,20 +191,22 @@ def get_port(host: str = "127.0.0.1") -> int:
         start = _DEFAULT_PORT
     else:
         instance_id = _derive_instance_id(_project_root())
-        h = hashlib.sha1(instance_id.encode()).hexdigest()
+        h = hashlib.sha1(instance_id.encode(), usedforsecurity=False).hexdigest()
         start = _DEFAULT_PORT + (int(h[:4], 16) % 100)
 
-    available = _find_available_port(start, host if host != "0.0.0.0" else "127.0.0.1")
+    available = _find_available_port(start, host if host != "0.0.0.0" else "127.0.0.1")  # noqa: S104  (compared, not bound)
     if available is not None:
         if available != start:
             logger.info("Port %d occupied, using port %d instead.", start, available)
         return available
 
-    logger.warning("No available port found in %d-%d range. Falling back to %d.", start, start + _MAX_PORT_PROBES, start)
+    logger.warning(
+        "No available port found in %d-%d range. Falling back to %d.", start, start + _MAX_PORT_PROBES, start
+    )
     return start
 
 
-def get_api_base(port: Optional[int] = None) -> str:
+def get_api_base(port: int | None = None) -> str:
     """Return the API base URL for this instance.
 
     Priority:
@@ -323,6 +331,7 @@ def get_auth_token() -> str:
 
     token_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     import secrets
+
     token = secrets.token_hex(32)
     try:
         # Create with 0600 up front so the secret never sits on disk with
@@ -346,7 +355,7 @@ def _chmod_owner_only(path: Path) -> None:
         logger.warning("Could not tighten permissions on %s: %s", path, exc)
 
 
-def tokens_match(candidate: Optional[str], expected: str) -> bool:
+def tokens_match(candidate: str | None, expected: str) -> bool:
     """Constant-time comparison of a client-supplied token against *expected*.
 
     Encodes to bytes first: hmac.compare_digest raises TypeError on str
@@ -357,9 +366,7 @@ def tokens_match(candidate: Optional[str], expected: str) -> bool:
     if not candidate:
         return False
     try:
-        return hmac.compare_digest(
-            candidate.encode("utf-8"), expected.encode("utf-8")
-        )
+        return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
     except (AttributeError, UnicodeError):
         return False
 
@@ -372,9 +379,7 @@ def get_csrf_token() -> str:
     authenticated by the kanban-token cookie must also present this value in
     the X-CSRF-Token header; it is embedded in UI pages as a meta tag.
     """
-    return hmac.new(
-        get_auth_token().encode("utf-8"), b"kanban-csrf-v1", hashlib.sha256
-    ).hexdigest()
+    return hmac.new(get_auth_token().encode("utf-8"), b"kanban-csrf-v1", hashlib.sha256).hexdigest()
 
 
 def get_browser_cookie_token() -> str:
@@ -384,6 +389,4 @@ def get_browser_cookie_token() -> str:
     headers so local HTTP callers cannot scrape the master token from ``GET /``
     and replay it via ``X-Kanban-Token`` to bypass CSRF.
     """
-    return hmac.new(
-        get_auth_token().encode("utf-8"), b"kanban-browser-v1", hashlib.sha256
-    ).hexdigest()
+    return hmac.new(get_auth_token().encode("utf-8"), b"kanban-browser-v1", hashlib.sha256).hexdigest()

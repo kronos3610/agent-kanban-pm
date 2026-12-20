@@ -2,16 +2,19 @@
 
 import logging
 from datetime import UTC, datetime
+
 from sqlalchemy import select
 
-from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.models import (
-    Role,
-    AgentSession, AgentSessionStatus, AgentApproval, AgentApprovalStatus, ApprovalType
-)
-from agent_kanban_pm.events import event_bus, EventType
-
 from agent_kanban_pm.auth import is_supervisor
+from agent_kanban_pm.db import async_session_maker
+from agent_kanban_pm.events import EventType, event_bus
+from agent_kanban_pm.models import (
+    AgentApproval,
+    AgentApprovalStatus,
+    AgentSession,
+    AgentSessionStatus,
+    ApprovalType,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +31,10 @@ class ApprovalHandlers:
             approval_type = ApprovalType.OTHER
         async with async_session_maker() as db:
             from agent_kanban_pm.services.coordination import validate_approval_scope
-            task_id = await validate_approval_scope(db, project_id, args.get("task_id"), args.get("session_id"), self.caller_entity.id)
+
+            task_id = await validate_approval_scope(
+                db, project_id, args.get("task_id"), args.get("session_id"), self.caller_entity.id
+            )
             approval = AgentApproval(
                 project_id=project_id,
                 task_id=task_id,
@@ -54,7 +60,8 @@ class ApprovalHandlers:
                     session_row.status = AgentSessionStatus.BLOCKED
                     session_row.last_seen_at = datetime.now(UTC)
 
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.AGENT_APPROVAL_REQUESTED.value,
                 {
                     "approval_id": approval.id,
@@ -68,7 +75,7 @@ class ApprovalHandlers:
                     "command": approval.command,
                 },
                 project_id=project_id,
-                entity_id=approval.agent_id
+                entity_id=approval.agent_id,
             )
             await db.commit()
             await db.refresh(approval)
@@ -139,11 +146,14 @@ class ApprovalHandlers:
                 return {"error": f"Approval already {approval.status.value}"}
 
             if decision != AgentApprovalStatus.CANCELLED and not is_supervisor(self.caller_entity):
-                return {"error": "An agent cannot approve or reject an approval request; the human or orchestrator decides"}
+                return {
+                    "error": "An agent cannot approve or reject an approval request; the human or orchestrator decides"
+                }
 
             # Optimistic concurrency: CAS on update_version
             expected_version = approval.update_version
             from sqlalchemy import update as sa_update
+
             cas_result = await db.execute(
                 sa_update(AgentApproval)
                 .where(AgentApproval.id == approval_id, AgentApproval.update_version == expected_version)
@@ -175,7 +185,8 @@ class ApprovalHandlers:
                         session_row.status = AgentSessionStatus.ACTIVE
                         session_row.last_seen_at = datetime.now(UTC)
 
-            event_bus.enqueue(db,
+            event_bus.enqueue(
+                db,
                 EventType.AGENT_APPROVAL_RESOLVED.value,
                 {
                     "approval_id": approval.id,
@@ -189,7 +200,7 @@ class ApprovalHandlers:
                     "response_message": args.get("response_message"),
                 },
                 project_id=approval.project_id,
-                entity_id=approval.agent_id
+                entity_id=approval.agent_id,
             )
             await db.commit()
             await db.refresh(approval)

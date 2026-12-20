@@ -11,8 +11,6 @@ question, "who should this action be attributed to?":
 permission level.
 """
 
-from typing import Optional
-
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,17 +19,19 @@ from agent_kanban_pm.db import get_db
 from agent_kanban_pm.models import Entity, EntityType, Role
 
 
-async def local_owner(db: AsyncSession) -> Optional[Entity]:
+async def local_owner(db: AsyncSession) -> Entity | None:
     """Return the human who runs this install."""
-    return (await db.execute(
-        select(Entity)
-        .filter(
-            Entity.is_active == True,  # noqa: E712
-            Entity.entity_type == EntityType.HUMAN,
+    return (
+        await db.execute(
+            select(Entity)
+            .filter(
+                Entity.is_active == True,  # noqa: E712  (SQLAlchemy column comparison)
+                Entity.entity_type == EntityType.HUMAN,
+            )
+            .order_by((Entity.role != Role.OWNER), Entity.id.asc())
+            .limit(1)
         )
-        .order_by((Entity.role != Role.OWNER), Entity.id.asc())
-        .limit(1)
-    )).scalar_one_or_none()
+    ).scalar_one_or_none()
 
 
 async def get_current_entity(
@@ -59,13 +59,10 @@ async def get_current_entity(
 current_actor = get_current_entity
 
 
-def is_supervisor(entity: Optional[Entity]) -> bool:
+def is_supervisor(entity: Entity | None) -> bool:
     """True for the human and for the agent labelled as orchestrator.
 
     Not a permission level. The workflow keeps one separation of duties: an
     agent cannot sign off on its own approval request or its own review.
     """
-    return entity is not None and (
-        entity.entity_type == EntityType.HUMAN
-        or entity.role in (Role.OWNER, Role.MANAGER)
-    )
+    return entity is not None and (entity.entity_type == EntityType.HUMAN or entity.role in (Role.OWNER, Role.MANAGER))

@@ -1,19 +1,26 @@
-from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
-from typing import List, Optional
-from datetime import UTC, datetime
 import json
 import logging
+from datetime import UTC, datetime
 
+from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.db import get_db
+from agent_kanban_pm.events import EventType
 from agent_kanban_pm.models import (
-    Entity, EntityType, AgentConnection, ProtocolType, ConnectionStatus, Role,
-    Project, Task, Comment,
+    AgentConnection,
+    Comment,
+    ConnectionStatus,
+    Entity,
+    EntityType,
+    Project,
+    ProtocolType,
+    Role,
+    Task,
 )
 from agent_kanban_pm.schemas import EntityCreate, EntityResponse
-from agent_kanban_pm.auth import get_current_entity
-from agent_kanban_pm.events import EventType
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/entities", tags=["entities"])
@@ -41,7 +48,7 @@ async def register_agent(
         email=entity.email,
         skills=entity.skills,
         role=requested_role,
-        is_active=True
+        is_active=True,
     )
     db.add(db_entity)
     await db.flush()
@@ -55,7 +62,7 @@ async def register_agent(
         subscribed_events=json.dumps(all_events),
         subscribed_projects=None,
         status=ConnectionStatus.OFFLINE,
-        last_seen=datetime.now(UTC)
+        last_seen=datetime.now(UTC),
     )
     db.add(connection)
     await db.commit()
@@ -67,32 +74,29 @@ async def register_agent(
         "id": db_entity.id,
         "name": db_entity.name,
         "entity_type": db_entity.entity_type,
-        "message": "Agent registered successfully."
+        "message": "Agent registered successfully.",
     }
 
 
 @router.get("/me", response_model=EntityResponse)
-async def get_current_entity_info(
-    current_entity: Entity = Depends(get_current_entity)
-):
-    """Get current default entity info"""
+async def get_current_entity_info(current_entity: Entity = Depends(get_current_entity)):
+    """Get current default entity info."""
     return current_entity
 
 
-@router.get("", response_model=List[EntityResponse])
+@router.get("", response_model=list[EntityResponse])
 async def list_entities(
-    entity_type: Optional[EntityType] = None,
+    entity_type: EntityType | None = None,
     db: AsyncSession = Depends(get_db),
     current_entity: Entity = Depends(get_current_entity),
 ):
-    """List all entities, optionally filtered by type"""
-    query = select(Entity).filter(Entity.is_active == True)
+    """List all entities, optionally filtered by type."""
+    query = select(Entity).filter(Entity.is_active == True)  # noqa: E712  (SQLAlchemy column comparison)
     if entity_type:
         query = query.filter(Entity.entity_type == entity_type)
-    
+
     result = await db.execute(query)
-    entities = result.scalars().all()
-    return entities
+    return result.scalars().all()
 
 
 @router.patch("/{entity_id}", response_model=EntityResponse)
@@ -100,7 +104,7 @@ async def update_entity(
     entity_id: int,
     updates: dict,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Update an entity. Only OWNER can change roles."""
     result = await db.execute(select(Entity).filter(Entity.id == entity_id))
@@ -129,9 +133,7 @@ async def update_entity(
 
 @router.delete("/{entity_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_entity(
-    entity_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    entity_id: int, db: AsyncSession = Depends(get_db), current_entity: Entity = Depends(get_current_entity)
 ):
     """Delete an entity. Only OWNER can delete entities."""
     if entity_id == current_entity.id:

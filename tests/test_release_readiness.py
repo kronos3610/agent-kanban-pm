@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def _workflow(name: str) -> dict:
     return yaml.load(
         (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8"),
-        Loader=yaml.BaseLoader,
+        Loader=yaml.BaseLoader,  # noqa: S506  (BaseLoader builds only strings, lists and dicts)
     )
 
 
@@ -18,10 +18,7 @@ def test_release_workflow_uses_tag_trigger_and_isolated_oidc_publish_job():
     publish = workflow["jobs"]["publish"]
     assert publish["environment"]["name"] == "pypi"
     assert publish["permissions"] == {"id-token": "write"}
-    assert (
-        publish["steps"][-1]["uses"]
-        == "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33"
-    )
+    assert publish["steps"][-1]["uses"] == "pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33"
     assert workflow["permissions"] == {"contents": "read"}
 
 

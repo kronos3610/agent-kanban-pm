@@ -10,14 +10,6 @@ from sqlalchemy.orm import selectinload
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agent_kanban_pm.db import async_session_maker, init_db
-from agent_kanban_pm.runtime.handoff_protocol import update_status_file
-from agent_kanban_pm.runtime.preferences import RoleAssignment
-from agent_kanban_pm.runtime.process_launcher import RunnerState
-from agent_kanban_pm.runtime.session_streamer import (
-    _completion_for_session,
-    _stream_one_session,
-    _finalize_completed_session,
-)
 from agent_kanban_pm.models import (
     AgentSession,
     AgentSessionStatus,
@@ -31,6 +23,14 @@ from agent_kanban_pm.models import (
     Task,
     TaskStatus,
     task_assignments,
+)
+from agent_kanban_pm.runtime.handoff_protocol import update_status_file
+from agent_kanban_pm.runtime.preferences import RoleAssignment
+from agent_kanban_pm.runtime.process_launcher import RunnerState
+from agent_kanban_pm.runtime.session_streamer import (
+    _completion_for_session,
+    _finalize_completed_session,
+    _stream_one_session,
 )
 
 
@@ -52,25 +52,32 @@ async def test_worker_completion_moves_task_to_review_and_assigns_review_roles(t
     monkeypatch.setattr("agent_kanban_pm.runtime.session_streamer.event_bus.publish", _publish_noop)
     monkeypatch.setattr(
         "agent_kanban_pm.runtime.preferences.load_preferences",
-        lambda: _FakePrefs({
-            "test": RoleAssignment(agent="handoff-test-agent"),
-            "diff_review": RoleAssignment(agent="handoff-review-agent"),
-        }),
+        lambda: _FakePrefs(
+            {
+                "test": RoleAssignment(agent="handoff-test-agent"),
+                "diff_review": RoleAssignment(agent="handoff-review-agent"),
+            }
+        ),
     )
 
     workspace = tmp_path / "worker"
     workspace.mkdir()
-    update_status_file(workspace, {
-        "state": "done",
-        "handoff_ready": True,
-        "assigned_role": "worker",
-        "summary": "Implementation complete and ready for review.",
-    })
+    update_status_file(
+        workspace,
+        {
+            "state": "done",
+            "handoff_ready": True,
+            "assigned_role": "worker",
+            "summary": "Implementation complete and ready for review.",
+        },
+    )
 
     async with async_session_maker() as db:
         worker = Entity(name="handoff-worker-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
         test_agent = Entity(name="handoff-test-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
-        review_agent = Entity(name="handoff-review-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
+        review_agent = Entity(
+            name="handoff-review-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True
+        )
         owner = Entity(name="handoff-owner", entity_type=EntityType.HUMAN, role=Role.OWNER, is_active=True)
         db.add_all([worker, test_agent, review_agent, owner])
         await db.flush()
@@ -90,14 +97,16 @@ async def test_worker_completion_moves_task_to_review_and_assigns_review_roles(t
         done = Stage(project_id=project.id, name="Done", order=5)
         db.add_all([backlog, todo, progress, review, done])
         await db.flush()
-        db.add(StagePolicy(
-            project_id=project.id,
-            stage_id=review.id,
-            stage_key="review",
-            on_enter_roles_json='["test", "diff_review"]',
-            required_outputs_json="[]",
-            requires_orchestrator_move=False,
-        ))
+        db.add(
+            StagePolicy(
+                project_id=project.id,
+                stage_id=review.id,
+                stage_key="review",
+                on_enter_roles_json='["test", "diff_review"]',
+                required_outputs_json="[]",
+                requires_orchestrator_move=False,
+            )
+        )
         task = Task(
             title="Implement handoff",
             project_id=project.id,
@@ -133,11 +142,9 @@ async def test_worker_completion_moves_task_to_review_and_assigns_review_roles(t
     assert await _finalize_completed_session(session, pane="", summary="ready") is False
 
     async with async_session_maker() as db:
-        task = (await db.execute(
-            select(Task)
-            .filter(Task.id == task_id)
-            .options(selectinload(Task.assignees))
-        )).scalar_one()
+        task = (
+            await db.execute(select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees)))
+        ).scalar_one()
         session = (await db.execute(select(AgentSession).filter(AgentSession.id == session_id))).scalar_one()
 
     assert task.stage_id == review_stage_id
@@ -163,15 +170,20 @@ async def test_review_completion_moves_task_to_done_and_assigns_git_pr(tmp_path,
 
     workspace = tmp_path / "review"
     workspace.mkdir()
-    update_status_file(workspace, {
-        "state": "done",
-        "handoff_ready": True,
-        "assigned_role": "diff_review",
-        "summary": "Review complete; ready for git handoff.",
-    })
+    update_status_file(
+        workspace,
+        {
+            "state": "done",
+            "handoff_ready": True,
+            "assigned_role": "diff_review",
+            "summary": "Review complete; ready for git handoff.",
+        },
+    )
 
     async with async_session_maker() as db:
-        reviewer = Entity(name="handoff-diff-review-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
+        reviewer = Entity(
+            name="handoff-diff-review-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True
+        )
         git_agent = Entity(name="handoff-git-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
         owner = Entity(name="handoff-review-owner", entity_type=EntityType.HUMAN, role=Role.OWNER, is_active=True)
         db.add_all([reviewer, git_agent, owner])
@@ -188,14 +200,16 @@ async def test_review_completion_moves_task_to_done_and_assigns_git_pr(tmp_path,
         done = Stage(project_id=project.id, name="Done", order=5)
         db.add_all([review, done])
         await db.flush()
-        db.add(StagePolicy(
-            project_id=project.id,
-            stage_id=done.id,
-            stage_key="done",
-            on_enter_roles_json='["git_pr"]',
-            required_outputs_json="[]",
-            requires_orchestrator_move=False,
-        ))
+        db.add(
+            StagePolicy(
+                project_id=project.id,
+                stage_id=done.id,
+                stage_key="done",
+                on_enter_roles_json='["git_pr"]',
+                required_outputs_json="[]",
+                requires_orchestrator_move=False,
+            )
+        )
         task = Task(
             title="Review handoff",
             project_id=project.id,
@@ -206,10 +220,16 @@ async def test_review_completion_moves_task_to_done_and_assigns_git_pr(tmp_path,
         db.add(task)
         await db.flush()
         await db.execute(task_assignments.insert().values(task_id=task.id, entity_id=reviewer.id))
-        source = AgentSession(agent_id=reviewer.id, project_id=project.id, task_id=task.id,
-                              workspace_path=str(workspace), assigned_role="worker",
-                              status=AgentSessionStatus.DONE, ended_at=datetime.now(UTC),
-                              handoff_received_at=datetime.now(UTC))
+        source = AgentSession(
+            agent_id=reviewer.id,
+            project_id=project.id,
+            task_id=task.id,
+            workspace_path=str(workspace),
+            assigned_role="worker",
+            status=AgentSessionStatus.DONE,
+            ended_at=datetime.now(UTC),
+            handoff_received_at=datetime.now(UTC),
+        )
         db.add(source)
         await db.flush()
         session = AgentSession(
@@ -237,11 +257,9 @@ async def test_review_completion_moves_task_to_done_and_assigns_git_pr(tmp_path,
     assert await _finalize_completed_session(session, pane="", summary="approved") is True
 
     async with async_session_maker() as db:
-        task = (await db.execute(
-            select(Task)
-            .filter(Task.id == task_id)
-            .options(selectinload(Task.assignees))
-        )).scalar_one()
+        task = (
+            await db.execute(select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees)))
+        ).scalar_one()
 
     assert task.stage_id == done_stage_id
     assert task.status == TaskStatus.COMPLETED
@@ -252,8 +270,10 @@ async def test_review_completion_moves_task_to_done_and_assigns_git_pr(tmp_path,
 @pytest.mark.asyncio
 async def test_completion_import_requires_exact_run_and_survives_runner_exit(tmp_path, monkeypatch):
     await init_db()
+
     async def _publish_noop(*args, **kwargs):
         return None
+
     monkeypatch.setattr("agent_kanban_pm.runtime.session_streamer.event_bus.publish", _publish_noop)
     monkeypatch.setattr("agent_kanban_pm.runtime.session_streamer._tmux_has_session", lambda _: False)
     workspace = tmp_path / "scoped"
@@ -263,7 +283,12 @@ async def test_completion_import_requires_exact_run_and_survives_runner_exit(tmp
         agent = Entity(name="scoped-handoff-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
         db.add_all([owner, agent])
         await db.flush()
-        project = Project(name="scoped handoff project", creator_id=owner.id, approval_status=ApprovalStatus.APPROVED, path=str(workspace))
+        project = Project(
+            name="scoped handoff project",
+            creator_id=owner.id,
+            approval_status=ApprovalStatus.APPROVED,
+            path=str(workspace),
+        )
         db.add(project)
         await db.flush()
         stage = Stage(project_id=project.id, name="In Progress", order=3)
@@ -271,22 +296,54 @@ async def test_completion_import_requires_exact_run_and_survives_runner_exit(tmp
         db.add_all([stage, review])
         await db.flush()
         review_stage_id = review.id
-        task = Task(title="Scoped task", project_id=project.id, stage_id=stage.id, status=TaskStatus.IN_PROGRESS, created_by=owner.id)
+        task = Task(
+            title="Scoped task",
+            project_id=project.id,
+            stage_id=stage.id,
+            status=TaskStatus.IN_PROGRESS,
+            created_by=owner.id,
+        )
         db.add(task)
         await db.flush()
-        session = AgentSession(agent_id=agent.id, project_id=project.id, task_id=task.id, workspace_path=str(workspace), assigned_role="worker", run_token="active-run", status=AgentSessionStatus.ACTIVE, command="worker")
+        session = AgentSession(
+            agent_id=agent.id,
+            project_id=project.id,
+            task_id=task.id,
+            workspace_path=str(workspace),
+            assigned_role="worker",
+            run_token="active-run",
+            status=AgentSessionStatus.ACTIVE,
+            command="worker",
+        )
         db.add(session)
         await db.commit()
         session_id, task_id, project_id = session.id, task.id, project.id
 
     from agent_kanban_pm.runtime.handoff_protocol import initialize_status_file
-    initialize_status_file(workspace, task_id=task_id, project_id=project_id, session_id=session_id, run_token="old-run", current_agent="agent", assigned_role="worker")
+
+    initialize_status_file(
+        workspace,
+        task_id=task_id,
+        project_id=project_id,
+        session_id=session_id,
+        run_token="old-run",
+        current_agent="agent",
+        assigned_role="worker",
+    )
     update_status_file(workspace, {"state": "done", "handoff_ready": True, "summary": "Old run"})
     async with async_session_maker() as db:
         session = await db.get(AgentSession, session_id)
     assert await _completion_for_session(session) is None
 
-    initialize_status_file(workspace, task_id=task_id, project_id=project_id, session_id=session_id, run_token="active-run", current_agent="agent", assigned_role="worker")
+    initialize_status_file(
+        workspace,
+        task_id=task_id,
+        project_id=project_id,
+        session_id=session_id,
+        run_token="active-run",
+        current_agent="agent",
+        assigned_role="worker",
+    )
     update_status_file(workspace, {"state": "done", "handoff_ready": True, "summary": "Current run"})
     assert await _completion_for_session(session) == "Current run"
     (workspace / "STATUS.md").unlink()
@@ -309,33 +366,56 @@ async def test_handoff_submission_rejects_wrong_run_and_is_idempotent(tmp_path):
         agent = Entity(name="api-handoff-agent", entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
         db.add_all([owner, agent])
         await db.flush()
-        project = Project(name="api handoff project", creator_id=owner.id, approval_status=ApprovalStatus.APPROVED, path=str(tmp_path))
+        project = Project(
+            name="api handoff project", creator_id=owner.id, approval_status=ApprovalStatus.APPROVED, path=str(tmp_path)
+        )
         db.add(project)
         await db.flush()
         progress = Stage(project_id=project.id, name="In Progress", order=3)
         db.add(progress)
         await db.flush()
-        task = Task(title="API handoff task", project_id=project.id, stage_id=progress.id, status=TaskStatus.IN_PROGRESS, created_by=owner.id)
+        task = Task(
+            title="API handoff task",
+            project_id=project.id,
+            stage_id=progress.id,
+            status=TaskStatus.IN_PROGRESS,
+            created_by=owner.id,
+        )
         db.add(task)
         await db.flush()
-        session = AgentSession(agent_id=agent.id, project_id=project.id, task_id=task.id, workspace_path=str(tmp_path), assigned_role="worker", run_token="current-run", status=AgentSessionStatus.ACTIVE, command="worker")
+        session = AgentSession(
+            agent_id=agent.id,
+            project_id=project.id,
+            task_id=task.id,
+            workspace_path=str(tmp_path),
+            assigned_role="worker",
+            run_token="current-run",
+            status=AgentSessionStatus.ACTIVE,
+            command="worker",
+        )
         db.add(session)
         await db.commit()
         session_id, project_id, task_id, agent_id = session.id, project.id, task.id, agent.id
 
     async with async_session_maker() as db:
         agent = await db.get(Entity, agent_id)
-        wrong = SessionHandoffSubmit(project_id=project_id, task_id=task_id, run_token="stale-run", state="done", summary="Ready")
+        wrong = SessionHandoffSubmit(
+            project_id=project_id, task_id=task_id, run_token="stale-run", state="done", summary="Ready"
+        )
         with pytest.raises(HTTPException) as exc:
             await submit_agent_session_handoff(session_id, wrong, db=db, current_entity=agent)
         assert exc.value.status_code == 409
-        good = SessionHandoffSubmit(project_id=project_id, task_id=task_id, run_token="current-run", state="done", summary="Ready")
+        good = SessionHandoffSubmit(
+            project_id=project_id, task_id=task_id, run_token="current-run", state="done", summary="Ready"
+        )
         assert (await submit_agent_session_handoff(session_id, good, db=db, current_entity=agent))["accepted"]
         assert (await submit_agent_session_handoff(session_id, good, db=db, current_entity=agent))["accepted"]
         with pytest.raises(HTTPException) as exc:
             await submit_agent_session_handoff(
-                session_id, good.model_copy(update={"summary": "Different"}),
-                db=db, current_entity=agent,
+                session_id,
+                good.model_copy(update={"summary": "Different"}),
+                db=db,
+                current_entity=agent,
             )
         assert exc.value.status_code == 409
 
@@ -353,18 +433,24 @@ async def _create_exit_driven_session(tmp_path, suffix):
     workspace.mkdir()
     async with async_session_maker() as db:
         owner = Entity(
-            name=f"exit-owner-{suffix}", entity_type=EntityType.HUMAN,
-            role=Role.OWNER, is_active=True,
+            name=f"exit-owner-{suffix}",
+            entity_type=EntityType.HUMAN,
+            role=Role.OWNER,
+            is_active=True,
         )
         agent = Entity(
-            name=f"exit-agent-{suffix}", entity_type=EntityType.AGENT,
-            role=Role.WORKER, is_active=True,
+            name=f"exit-agent-{suffix}",
+            entity_type=EntityType.AGENT,
+            role=Role.WORKER,
+            is_active=True,
         )
         db.add_all([owner, agent])
         await db.flush()
         project = Project(
-            name=f"exit-project-{suffix}", creator_id=owner.id,
-            approval_status=ApprovalStatus.APPROVED, path=str(workspace),
+            name=f"exit-project-{suffix}",
+            creator_id=owner.id,
+            approval_status=ApprovalStatus.APPROVED,
+            path=str(workspace),
         )
         db.add(project)
         await db.flush()
@@ -373,16 +459,22 @@ async def _create_exit_driven_session(tmp_path, suffix):
         db.add_all([progress, review])
         await db.flush()
         task = Task(
-            title=f"Exit task {suffix}", project_id=project.id,
-            stage_id=progress.id, status=TaskStatus.IN_PROGRESS,
+            title=f"Exit task {suffix}",
+            project_id=project.id,
+            stage_id=progress.id,
+            status=TaskStatus.IN_PROGRESS,
             created_by=owner.id,
         )
         db.add(task)
         await db.flush()
         session = AgentSession(
-            agent_id=agent.id, project_id=project.id, task_id=task.id,
-            workspace_path=str(workspace), assigned_role="worker",
-            run_token=f"run-{suffix}", status=AgentSessionStatus.ACTIVE,
+            agent_id=agent.id,
+            project_id=project.id,
+            task_id=task.id,
+            workspace_path=str(workspace),
+            assigned_role="worker",
+            run_token=f"run-{suffix}",
+            status=AgentSessionStatus.ACTIVE,
             command="agent-cli",
         )
         db.add(session)
@@ -401,9 +493,7 @@ async def test_zero_exit_without_handoff_is_error_and_does_not_advance(tmp_path,
     async def publish_noop(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(
-        "agent_kanban_pm.runtime.session_streamer.event_bus.publish", publish_noop
-    )
+    monkeypatch.setattr("agent_kanban_pm.runtime.session_streamer.event_bus.publish", publish_noop)
     monkeypatch.setattr(
         "agent_kanban_pm.runtime.session_streamer._runner_state",
         lambda _: RunnerState("exited", 0),
@@ -412,9 +502,7 @@ async def test_zero_exit_without_handoff_is_error_and_does_not_advance(tmp_path,
         "agent_kanban_pm.runtime.session_streamer.capture_pane",
         lambda *args, **kwargs: "Tests passed\nImplementation ready",
     )
-    monkeypatch.setattr(
-        "agent_kanban_pm.runtime.session_streamer.kill_session", lambda _: True
-    )
+    monkeypatch.setattr("agent_kanban_pm.runtime.session_streamer.kill_session", lambda _: True)
 
     await _stream_one_session(session, "exit-agent-success")
 
@@ -430,16 +518,12 @@ async def test_zero_exit_without_handoff_is_error_and_does_not_advance(tmp_path,
 
 @pytest.mark.asyncio
 async def test_nonzero_exit_is_error_and_does_not_advance_task(tmp_path, monkeypatch):
-    session, task_id, progress_stage_id = await _create_exit_driven_session(
-        tmp_path, "failure"
-    )
+    session, task_id, progress_stage_id = await _create_exit_driven_session(tmp_path, "failure")
 
     async def publish_noop(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(
-        "agent_kanban_pm.runtime.session_streamer.event_bus.publish", publish_noop
-    )
+    monkeypatch.setattr("agent_kanban_pm.runtime.session_streamer.event_bus.publish", publish_noop)
     monkeypatch.setattr(
         "agent_kanban_pm.runtime.session_streamer._runner_state",
         lambda _: RunnerState("exited", 9),
@@ -448,9 +532,7 @@ async def test_nonzero_exit_is_error_and_does_not_advance_task(tmp_path, monkeyp
         "agent_kanban_pm.runtime.session_streamer.capture_pane",
         lambda *args, **kwargs: "fatal error",
     )
-    monkeypatch.setattr(
-        "agent_kanban_pm.runtime.session_streamer.kill_session", lambda _: True
-    )
+    monkeypatch.setattr("agent_kanban_pm.runtime.session_streamer.kill_session", lambda _: True)
 
     await _stream_one_session(session, "exit-agent-failure")
 

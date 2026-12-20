@@ -8,9 +8,10 @@ import shlex
 import shutil
 import subprocess
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Mapping, Optional
+from typing import Literal
 
 from agent_kanban_pm.runtime.pty_manager import pty_manager
 
@@ -26,7 +27,7 @@ class RunnerState:
     """Observed process state, kept separate from task completion state."""
 
     status: Literal["running", "exited", "missing", "unknown"]
-    exit_code: Optional[int] = None
+    exit_code: int | None = None
 
     @property
     def running(self) -> bool:
@@ -56,7 +57,7 @@ def tmux_send_literal(
         return
     if _tmux_paste_text(session_name, text, check=check):
         return
-    chunks = [text[i:i + chunk_size] for i in range(0, len(text), chunk_size)]
+    chunks = [text[i : i + chunk_size] for i in range(0, len(text), chunk_size)]
     for chunk in chunks:
         result = subprocess.run(
             ["tmux", "send-keys", "-t", session_name, "-l", chunk],
@@ -87,7 +88,7 @@ def _tmux_paste_text(session_name: str, text: str, *, check: bool) -> bool:
             timeout=10,
         )
         if result.returncode != 0:
-            raise subprocess.CalledProcessError(
+            raise subprocess.CalledProcessError(  # noqa: TRY301
                 result.returncode, ["tmux", "load-buffer", "-b", buffer_name, "-"], stderr=result.stderr
             )
         subprocess.run(
@@ -118,7 +119,11 @@ def tmux_session_state(session_name: str) -> RunnerState:
     try:
         result = subprocess.run(
             [
-                "tmux", "display-message", "-p", "-t", session_name,
+                "tmux",
+                "display-message",
+                "-p",
+                "-t",
+                session_name,
                 "#{pane_dead}:#{pane_dead_status}",
             ],
             capture_output=True,
@@ -165,11 +170,7 @@ def tmux_kill_session(session_name: str) -> bool:
 
 
 def shell_env_prefix(env: Mapping[str, str], prefix: str = "KANBAN_") -> str:
-    return " ".join(
-        f"{key}={shlex.quote(value)}"
-        for key, value in env.items()
-        if key.startswith(prefix)
-    )
+    return " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items() if key.startswith(prefix))
 
 
 def shell_command(args: list[str]) -> str:
@@ -181,7 +182,7 @@ def start_tmux_session(
     session_name: str,
     cwd: str | Path,
     args: list[str],
-    env: Optional[Mapping[str, str]] = None,
+    env: Mapping[str, str] | None = None,
     kill_existing: bool = True,
 ) -> None:
     """Start a detached tmux session and run a shell-escaped command in it."""
@@ -227,6 +228,7 @@ def start_tmux_session(
 # Unified Execution Runner APIs (tmux with PTY subprocess fallback)
 # ---------------------------------------------------------------------------
 
+
 def runner_available() -> bool:
     """Returns True if a runner is available (tmux or native PTY fallback)."""
     return tmux_available() or True
@@ -264,7 +266,7 @@ def start_session(
     session_name: str,
     cwd: str | Path,
     args: list[str],
-    env: Optional[Mapping[str, str]] = None,
+    env: Mapping[str, str] | None = None,
     kill_existing: bool = True,
 ) -> None:
     """Spawns a background process session (using tmux if available, else PTY)."""
@@ -323,9 +325,7 @@ def send_prompt_reply(session_name: str, reply: str) -> None:
         )
     else:
         sequences = {"Up": "\x1b[A", "Down": "\x1b[B", "Enter": "\r", "Escape": "\x1b"}
-        pty_manager.send_text(
-            session_name, "".join(sequences[key] for key in keys), press_enter=False
-        )
+        pty_manager.send_text(session_name, "".join(sequences[key] for key in keys), press_enter=False)
 
 
 def send_text(session_name: str, text: str, press_enter: bool = True) -> None:

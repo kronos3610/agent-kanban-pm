@@ -1,34 +1,46 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Request
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import func, select, update
-from sqlalchemy.orm import selectinload
-from typing import Optional
 import json
-from pydantic import ValidationError
 
-from agent_kanban_pm.db import get_db
-from agent_kanban_pm.models import (
-    Project, Task, Entity, Stage, Comment, TaskStatus, TaskLog, OrchestrationDecision, DecisionType,
-    AgentSession, AgentSessionStatus, LaunchRequest, OutboxEvent,
-)
-from agent_kanban_pm.schemas import ChatPlanRequest, TaskCreate, TaskUpdate
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import ValidationError
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+
 from agent_kanban_pm.auth import get_current_entity
-from agent_kanban_pm.events import event_bus, EventType
+from agent_kanban_pm.db import get_db
+from agent_kanban_pm.events import EventType, event_bus
+from agent_kanban_pm.models import (
+    AgentSession,
+    AgentSessionStatus,
+    Comment,
+    DecisionType,
+    Entity,
+    LaunchRequest,
+    OrchestrationDecision,
+    OutboxEvent,
+    Project,
+    Stage,
+    Task,
+    TaskLog,
+    TaskStatus,
+)
+from agent_kanban_pm.runtime.stage_identity import STAGE_STATUSES
 from agent_kanban_pm.runtime.task_transitions import coerce_task_status, validate_task_transition
+from agent_kanban_pm.schemas import ChatPlanRequest, TaskCreate, TaskUpdate
 from agent_kanban_pm.services.tasks import (
     TaskReferenceError,
     TaskTransitionError,
     create_task_record,
     update_task_record,
 )
-from agent_kanban_pm.runtime.stage_identity import STAGE_STATUSES
+
+from . import roles
 from ._common import (
-    _stage_name_matches,
     _notify_stage_policy_for_todo,
     _plan_items_from_chat,
+    _stage_name_matches,
     logger,
 )
-from . import roles
 
 router = APIRouter(include_in_schema=False)
 
@@ -55,6 +67,7 @@ async def ui_task_completion_gates(
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
     from agent_kanban_pm.runtime.review_gate import completion_gate_status
+
     return await completion_gate_status(db, task)
 
 
@@ -63,10 +76,9 @@ async def ui_move_task(
     task_id: int,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    """Move a task to a different stage (UI drag-and-drop)"""
-
+    """Move a task to a different stage (UI drag-and-drop)."""
     body = await _parse_json_dict(request)
     new_stage_id = body.get("stage_id")
     if new_stage_id is None:
@@ -74,16 +86,10 @@ async def ui_move_task(
     expected_version = body.get("version")
     new_status = body.get("status")
     override_reason = (body.get("override_reason") or "").strip()
-    move_summary = (
-        (body.get("summary") or "").strip()
-        or override_reason
-        or "Manual move"
-    )
+    move_summary = (body.get("summary") or "").strip() or override_reason or "Manual move"
 
     result = await db.execute(
-        select(Task)
-        .filter(Task.id == task_id)
-        .options(selectinload(Task.assignees), selectinload(Task.stage))
+        select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees), selectinload(Task.stage))
     )
     task = result.scalar_one_or_none()
 
@@ -118,29 +124,32 @@ async def ui_move_task(
         raise HTTPException(status_code=422, detail=str(exc))
     except TaskTransitionError as exc:
         raise HTTPException(status_code=409, detail=str(exc))
-    transition_state = mutation.transition
     transition_warning = mutation.warning
 
-    db.add(TaskLog(
-        task_id=task.id,
-        message=(
-            f"Moved from {old_stage_name} to {task.stage.name if task.stage else new_stage_id} "
-            f"by {current_entity.name}. Handoff summary: {move_summary}"
-        ),
-        log_type="handoff",
-    ))
-    db.add(Comment(
-        task_id=task.id,
-        author_id=current_entity.id,
-        content=(
-            f"Handoff summary after move to {task.stage.name if task.stage else new_stage_id}:\n"
-            f"{move_summary}"
-        ),
-    ))
+    db.add(
+        TaskLog(
+            task_id=task.id,
+            message=(
+                f"Moved from {old_stage_name} to {task.stage.name if task.stage else new_stage_id} "
+                f"by {current_entity.name}. Handoff summary: {move_summary}"
+            ),
+            log_type="handoff",
+        )
+    )
+    db.add(
+        Comment(
+            task_id=task.id,
+            author_id=current_entity.id,
+            content=(
+                f"Handoff summary after move to {task.stage.name if task.stage else new_stage_id}:\n{move_summary}"
+            ),
+        )
+    )
     auto_policy_hint = await _notify_stage_policy_for_todo(task, current_entity, db)
 
     if auto_policy_hint:
-        event_bus.enqueue(db,
+        event_bus.enqueue(
+            db,
             EventType.STAGE_POLICY_CREATED.value,
             {
                 "task_id": task_id,
@@ -166,28 +175,21 @@ async def ui_move_task(
 
 @router.post("/ui/tasks/create")
 async def ui_create_task(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    request: Request, db: AsyncSession = Depends(get_db), current_entity: Entity = Depends(get_current_entity)
 ):
-    """Create a task from the UI"""
+    """Create a task from the UI."""
     body = await _parse_json_dict(request)
 
     try:
         task_data = TaskCreate.model_validate(body)
-        task_status = coerce_task_status(
-            body.get("status", TaskStatus.PENDING)
-        )
+        task_status = coerce_task_status(body.get("status", TaskStatus.PENDING))
     except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"Invalid task: {exc}")
 
-    result = await db.execute(
-        select(Project).filter(Project.id == task_data.project_id)
-    )
+    result = await db.execute(select(Project).filter(Project.id == task_data.project_id))
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-
 
     if task_data.stage_id is None:
         raise HTTPException(status_code=422, detail="stage_id is required")
@@ -212,8 +214,8 @@ async def ui_create_task(
             "status": task.status,
             "priority": task.priority,
             "required_skills": task.required_skills,
-            "assignees": []
-        }
+            "assignees": [],
+        },
     }
 
 
@@ -237,9 +239,7 @@ def _render_dependencies(description: str, dep_task_ids: list[int]) -> str:
 
 @router.post("/ui/tasks/chat-plan/preview")
 async def ui_preview_chat_plan(
-    request: Request,
-    db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    request: Request, db: AsyncSession = Depends(get_db), current_entity: Entity = Depends(get_current_entity)
 ):
     """Prepare task proposals without creating tasks or writing workspace files."""
     try:
@@ -249,9 +249,7 @@ async def ui_preview_chat_plan(
     message = (chat_req.message or "").strip()
     if not message:
         raise HTTPException(status_code=422, detail="message is required")
-    project = (await db.execute(select(Project).where(
-        Project.id == chat_req.project_id
-    ))).scalar_one_or_none()
+    project = (await db.execute(select(Project).where(Project.id == chat_req.project_id))).scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     return {"items": _plan_items_from_chat(message)}
@@ -281,15 +279,10 @@ async def ui_create_chat_plan(
     if not message:
         raise HTTPException(status_code=422, detail="message is required")
 
-    result = await db.execute(
-        select(Project)
-        .filter(Project.id == project_id)
-        .options(selectinload(Project.stages))
-    )
+    result = await db.execute(select(Project).filter(Project.id == project_id).options(selectinload(Project.stages)))
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-
 
     backlog_stage = next((stage for stage in project.stages if _stage_name_matches(stage, "backlog")), None)
     if not backlog_stage:
@@ -332,7 +325,7 @@ async def ui_create_chat_plan(
     await db.flush()
 
     if from_designer:
-        for idx, (item, task) in enumerate(zip(plan_items, created_tasks)):
+        for idx, (item, task) in enumerate(zip(plan_items, created_tasks, strict=False)):
             dep_indices = item.get("depends_on") or []
             dep_task_ids = [
                 created_tasks[d].id
@@ -343,12 +336,13 @@ async def ui_create_chat_plan(
                 task.description = _render_dependencies(task.description, dep_task_ids)
 
     for task in created_tasks:
-        db.add(TaskLog(
-            task_id=task.id,
-            message=f"Created from chat plan by {current_entity.name}"
-                     + (" (designer)" if from_designer else ""),
-            log_type="action",
-        ))
+        db.add(
+            TaskLog(
+                task_id=task.id,
+                message=f"Created from chat plan by {current_entity.name}" + (" (designer)" if from_designer else ""),
+                log_type="action",
+            )
+        )
 
     rationale = (
         f"Created {len(created_tasks)} backlog cards from chat request: "
@@ -357,17 +351,20 @@ async def ui_create_chat_plan(
     )
     if chat_req.transcript:
         rationale = f"{rationale}\n\n--- transcript ---\n{chat_req.transcript[:8000]}"
-    db.add(OrchestrationDecision(
-        project_id=project.id,
-        manager_agent_id=current_entity.id,
-        decision_type=DecisionType.TASK_SPLIT,
-        input_summary=message[:1000],
-        rationale=rationale,
-        affected_task_ids=",".join(str(task.id) for task in created_tasks),
-    ))
+    db.add(
+        OrchestrationDecision(
+            project_id=project.id,
+            manager_agent_id=current_entity.id,
+            decision_type=DecisionType.TASK_SPLIT,
+            input_summary=message[:1000],
+            rationale=rationale,
+            affected_task_ids=",".join(str(task.id) for task in created_tasks),
+        )
+    )
 
     for task in created_tasks:
-        event_bus.enqueue(db,
+        event_bus.enqueue(
+            db,
             EventType.TASK_CREATED.value,
             {
                 "task_id": task.id,
@@ -378,7 +375,8 @@ async def ui_create_chat_plan(
             project_id=project.id,
             entity_id=current_entity.id,
         )
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.CHAT_TASK_CREATED.value,
         {
             "project_id": project.id,
@@ -393,23 +391,20 @@ async def ui_create_chat_plan(
 
     return {
         "project_id": project.id,
-        "tasks": [
-            {"id": t.id, "title": t.title, "priority": t.priority}
-            for t in created_tasks
-        ],
+        "tasks": [{"id": t.id, "title": t.title, "priority": t.priority} for t in created_tasks],
         "status_path": None,
         "from_designer": from_designer,
     }
+
 
 @router.patch("/ui/tasks/{task_id}/edit")
 async def ui_edit_task(
     task_id: int,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    """Edit a task from the UI"""
-
+    """Edit a task from the UI."""
     body = await _parse_json_dict(request)
     try:
         task_update = TaskUpdate.model_validate(body)
@@ -419,9 +414,7 @@ async def ui_edit_task(
     expected_version = update_data.pop("version", None)
     override_reason = update_data.pop("override_reason", None)
 
-    result = await db.execute(
-        select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees))
-    )
+    result = await db.execute(select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees)))
     task = result.scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -455,30 +448,26 @@ async def ui_edit_task(
 
 @router.delete("/ui/tasks/{task_id}")
 async def ui_delete_task(
-    task_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    task_id: int, db: AsyncSession = Depends(get_db), current_entity: Entity = Depends(get_current_entity)
 ):
-    """Delete a task from the UI"""
-
-    result = await db.execute(
-        select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees))
-    )
+    """Delete a task from the UI."""
+    result = await db.execute(select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees)))
     task = result.scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
-    project = await db.get(Project, task.project_id)
+    await db.get(Project, task.project_id)
 
     task_id_to_delete = task.id
     project_id = task.project_id
     await db.execute(update(Task).where(Task.parent_task_id == task_id_to_delete).values(parent_task_id=None))
     await db.delete(task)
-    event_bus.enqueue(db,
+    event_bus.enqueue(
+        db,
         EventType.TASK_DELETED.value,
         {"task_id": task_id_to_delete},
         project_id=project_id,
-        entity_id=current_entity.id
+        entity_id=current_entity.id,
     )
     await db.commit()
 
@@ -490,26 +479,23 @@ async def ui_assign_task(
     task_id: int,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    """Assign/unassign entities to a task from the UI"""
+    """Assign/unassign entities to a task from the UI."""
     body = await _parse_json_dict(request)
     if "entity_id" not in body:
         raise HTTPException(status_code=422, detail="entity_id is required")
     entity_id = body["entity_id"]
     action = body.get("action", "assign")
 
-    result = await db.execute(
-        select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees))
-    )
+    result = await db.execute(select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees)))
     task = result.scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
     # Enforce project approval
     project_result = await db.execute(select(Project).filter(Project.id == task.project_id))
-    project = project_result.scalar_one_or_none()
-
+    project_result.scalar_one_or_none()
 
     entity_result = await db.execute(select(Entity).filter(Entity.id == entity_id))
     entity = entity_result.scalar_one_or_none()
@@ -519,6 +505,7 @@ async def ui_assign_task(
     if action not in {"assign", "unassign"}:
         raise HTTPException(status_code=422, detail="action must be assign or unassign")
     from agent_kanban_pm.services.tasks import assign_task_record
+
     await assign_task_record(db, task, current_entity, entity, unassign=action == "unassign")
     await db.commit()
 
@@ -530,25 +517,22 @@ async def ui_assign_task_role(
     task_id: int,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Assign a task directly to a configured role's CLI agent."""
-
     body = await _parse_json_dict(request)
     role_name = body.get("role")
     override_reason = (body.get("override_reason") or "").strip()
     if not role_name:
         raise HTTPException(status_code=422, detail="role is required")
 
-    result = await db.execute(
-        select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees))
-    )
+    result = await db.execute(select(Task).filter(Task.id == task_id).options(selectinload(Task.assignees)))
     task = result.scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=404, detail="Task not found")
 
     project_result = await db.execute(select(Project).filter(Project.id == task.project_id))
-    project = project_result.scalar_one_or_none()
+    project_result.scalar_one_or_none()
 
     entity = await roles._ensure_role_entity(role_name, db)
     if not entity.is_active:
@@ -557,10 +541,12 @@ async def ui_assign_task_role(
     current_stage = await db.get(Stage, task.stage_id) if task.stage_id else None
     if current_stage and current_stage.key == "to_do":
         execution_stage = await db.scalar(
-            select(Stage).where(
+            select(Stage)
+            .where(
                 Stage.project_id == task.project_id,
                 Stage.workflow_key == "in_progress",
-            ).limit(1)
+            )
+            .limit(1)
         )
         if execution_stage:
             warning = await validate_task_transition(
@@ -577,6 +563,7 @@ async def ui_assign_task_role(
                 )
 
     from agent_kanban_pm.services.tasks import assign_task_record
+
     await assign_task_record(
         db,
         task,
@@ -596,18 +583,16 @@ async def ui_request_git_pr(
     current_entity: Entity = Depends(get_current_entity),
 ):
     """Request one durable Git/PR handoff for the current implementation."""
-
-    task = await db.scalar(
-        select(Task).where(Task.id == task_id).options(selectinload(Task.assignees))
-    )
+    task = await db.scalar(select(Task).where(Task.id == task_id).options(selectinload(Task.assignees)))
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    project = await db.get(Project, task.project_id)
+    await db.get(Project, task.project_id)
     stage = await db.get(Stage, task.stage_id) if task.stage_id else None
     if stage is None or stage.key != "review":
         raise HTTPException(status_code=409, detail="Git/PR work can only be requested from Review")
 
     from agent_kanban_pm.runtime.review_gate import implementation_for_task
+
     source = await implementation_for_task(db, task.id)
     if source is None or not source.work_revision:
         raise HTTPException(status_code=409, detail="A committed implementation handoff is required")
@@ -617,12 +602,15 @@ async def ui_request_git_pr(
         raise HTTPException(status_code=422, detail="CLI for role 'git_pr' is not installed")
 
     current_session = await db.scalar(
-        select(AgentSession).where(
+        select(AgentSession)
+        .where(
             AgentSession.task_id == task.id,
             AgentSession.assigned_role == "git_pr",
             AgentSession.source_session_id == source.id,
             AgentSession.work_revision == source.work_revision,
-        ).order_by(AgentSession.id.desc()).limit(1)
+        )
+        .order_by(AgentSession.id.desc())
+        .limit(1)
     )
     if current_session is not None and (
         current_session.ended_at is None or current_session.status == AgentSessionStatus.DONE
@@ -640,14 +628,17 @@ async def ui_request_git_pr(
 
     async def current_request():
         return await db.scalar(
-            select(LaunchRequest).where(
+            select(LaunchRequest)
+            .where(
                 LaunchRequest.task_id == task.id,
                 LaunchRequest.role == "git_pr",
                 LaunchRequest.stage_id == stage.id,
                 LaunchRequest.source_session_id == source.id,
                 LaunchRequest.archived_at.is_(None),
                 LaunchRequest.status.in_(open_statuses),
-            ).order_by(LaunchRequest.id.desc()).limit(1)
+            )
+            .order_by(LaunchRequest.id.desc())
+            .limit(1)
         )
 
     existing = await current_request()
@@ -665,10 +656,11 @@ async def ui_request_git_pr(
     # Entering Review may already have committed an automatic git_pr event,
     # while the scheduler has not converted it into a LaunchRequest yet.
     # Recognize that durable intent instead of creating a second request.
-    pending_events = (await db.execute(
-        select(OutboxEvent).where(OutboxEvent.delivered_at.is_(None))
-        .order_by(OutboxEvent.id.desc()).limit(500)
-    )).scalars()
+    pending_events = (
+        await db.execute(
+            select(OutboxEvent).where(OutboxEvent.delivered_at.is_(None)).order_by(OutboxEvent.id.desc()).limit(500)
+        )
+    ).scalars()
     for pending in pending_events:
         try:
             payload = json.loads(pending.payload)
@@ -709,11 +701,13 @@ async def ui_request_git_pr(
     if entity not in task.assignees:
         task.assignees.append(entity)
     task.version += 1
-    db.add(TaskLog(
-        task_id=task.id,
-        log_type="action",
-        message=f"Requested Git/PR handoff from {entity.name} by {current_entity.name}",
-    ))
+    db.add(
+        TaskLog(
+            task_id=task.id,
+            log_type="action",
+            message=f"Requested Git/PR handoff from {entity.name} by {current_entity.name}",
+        )
+    )
     event = event_bus.enqueue(
         db,
         EventType.TASK_ASSIGNED.value,
@@ -760,32 +754,39 @@ _REVIEW_ROLES = ("test", "diff_review", "git_pr")
 
 async def _implementation_session(db: AsyncSession, task_id: int):
     """The latest session that produced the task's work, with its agent."""
-    row = (await db.execute(
-        select(AgentSession, Entity)
-        .join(Entity, AgentSession.agent_id == Entity.id)
-        .where(
-            AgentSession.task_id == task_id,
-            func.coalesce(AgentSession.assigned_role, "worker").notin_(_REVIEW_ROLES),
+    row = (
+        await db.execute(
+            select(AgentSession, Entity)
+            .join(Entity, AgentSession.agent_id == Entity.id)
+            .where(
+                AgentSession.task_id == task_id,
+                func.coalesce(AgentSession.assigned_role, "worker").notin_(_REVIEW_ROLES),
+            )
+            .order_by(AgentSession.id.desc())
+            .limit(1)
         )
-        .order_by(AgentSession.id.desc())
-        .limit(1)
-    )).first()
+    ).first()
     return (row[0], row[1]) if row else (None, None)
 
 
 async def _load_task_for_decision(db: AsyncSession, task_id: int, actor: Entity):
     from agent_kanban_pm.models import EntityType
+
     if actor.entity_type != EntityType.HUMAN:
         raise HTTPException(status_code=403, detail="Only the human accepts or returns finished work")
     task = await db.scalar(
-        select(Task).where(Task.id == task_id)
-        .options(selectinload(Task.assignees), selectinload(Task.stage))
+        select(Task).where(Task.id == task_id).options(selectinload(Task.assignees), selectinload(Task.stage))
     )
     if task is None:
         raise HTTPException(status_code=404, detail="Task not found")
-    active = await db.scalar(select(AgentSession.id).where(
-        AgentSession.task_id == task_id, AgentSession.ended_at.is_(None),
-    ).limit(1))
+    active = await db.scalar(
+        select(AgentSession.id)
+        .where(
+            AgentSession.task_id == task_id,
+            AgentSession.ended_at.is_(None),
+        )
+        .limit(1)
+    )
     if active is not None:
         raise HTTPException(
             status_code=409,
@@ -796,17 +797,27 @@ async def _load_task_for_decision(db: AsyncSession, task_id: int, actor: Entity)
 
 async def _stage_with_key(db: AsyncSession, project_id: int, key: str):
     return await db.scalar(
-        select(Stage).where(Stage.project_id == project_id, Stage.workflow_key == key)
-        .order_by(Stage.order).limit(1)
+        select(Stage).where(Stage.project_id == project_id, Stage.workflow_key == key).order_by(Stage.order).limit(1)
     )
 
 
 async def _close_pending_reviews(db: AsyncSession, task_id: int, actor: Entity, decision, notes: str):
     from datetime import UTC, datetime
+
     from agent_kanban_pm.models import DiffReview, DiffReviewStatus
-    pending = (await db.execute(select(DiffReview).where(
-        DiffReview.task_id == task_id, DiffReview.status == DiffReviewStatus.PENDING,
-    ))).scalars().all()
+
+    pending = (
+        (
+            await db.execute(
+                select(DiffReview).where(
+                    DiffReview.task_id == task_id,
+                    DiffReview.status == DiffReviewStatus.PENDING,
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
     for review in pending:
         review.status = decision
         review.review_notes = notes or review.review_notes
@@ -824,6 +835,7 @@ async def ui_accept_task(
 ):
     """Accept finished work: merge the task branch, mark the task Done, clean up."""
     import asyncio
+
     from agent_kanban_pm.models import DiffReviewStatus
     from agent_kanban_pm.runtime.assignment_launcher import _task_branch_name
     from agent_kanban_pm.services.task_review import TaskMergeError, describe_landing, land_task_branch
@@ -844,20 +856,30 @@ async def ui_accept_task(
     if merge and project and project.path and session is not None:
         try:
             landing = await asyncio.to_thread(
-                land_task_branch, project.path, session.workspace_path,
-                _task_branch_name(task, agent), task_id=task.id, title=task.title,
+                land_task_branch,
+                project.path,
+                session.workspace_path,
+                _task_branch_name(task, agent),
+                task_id=task.id,
+                title=task.title,
             )
         except TaskMergeError as exc:
             raise HTTPException(status_code=409, detail=str(exc))
-    summary = describe_landing(landing) if landing else (
-        "Marked done without merging." if not merge else "No agent work to merge."
+    summary = (
+        describe_landing(landing)
+        if landing
+        else ("Marked done without merging." if not merge else "No agent work to merge.")
     )
 
     await _close_pending_reviews(db, task_id, current_entity, DiffReviewStatus.APPROVED, note)
     reason = f"Accepted by {current_entity.name}. {summary}" + (f" Note: {note}" if note else "")
     try:
         await update_task_record(
-            db, task, current_entity, changes={}, stage_id=done.id,
+            db,
+            task,
+            current_entity,
+            changes={},
+            stage_id=done.id,
             override_reason=reason,
         )
     except (TaskReferenceError, TaskTransitionError) as exc:
@@ -888,14 +910,21 @@ async def ui_send_task_back(
     session, agent = await _implementation_session(db, task_id)
 
     await _close_pending_reviews(db, task_id, current_entity, DiffReviewStatus.CHANGES_REQUESTED, notes)
-    db.add(Comment(
-        task_id=task.id, author_id=current_entity.id,
-        content=f"Changes requested by {current_entity.name}:\n{notes}",
-    ))
+    db.add(
+        Comment(
+            task_id=task.id,
+            author_id=current_entity.id,
+            content=f"Changes requested by {current_entity.name}:\n{notes}",
+        )
+    )
     if task.stage_id != working.id:
         try:
             await update_task_record(
-                db, task, current_entity, changes={}, stage_id=working.id,
+                db,
+                task,
+                current_entity,
+                changes={},
+                stage_id=working.id,
                 override_reason=f"Sent back by {current_entity.name}",
             )
         except (TaskReferenceError, TaskTransitionError) as exc:
@@ -906,18 +935,25 @@ async def ui_send_task_back(
         if agent not in task.assignees:
             task.assignees.append(agent)
         event_bus.enqueue(
-            db, EventType.TASK_ASSIGNED.value,
+            db,
+            EventType.TASK_ASSIGNED.value,
             {
-                "task_id": task.id, "entity_id": agent.id, "stage_id": working.id,
+                "task_id": task.id,
+                "entity_id": agent.id,
+                "stage_id": working.id,
                 "role": session.assigned_role if session else None,
                 "override_reason": "Changes requested after review",
             },
-            project_id=task.project_id, entity_id=current_entity.id,
+            project_id=task.project_id,
+            entity_id=current_entity.id,
         )
         relaunched = agent.name
-    db.add(TaskLog(
-        task_id=task.id, log_type="handoff",
-        message=f"Sent back by {current_entity.name}" + (f"; restarting {relaunched}" if relaunched else ""),
-    ))
+    db.add(
+        TaskLog(
+            task_id=task.id,
+            log_type="handoff",
+            message=f"Sent back by {current_entity.name}" + (f"; restarting {relaunched}" if relaunched else ""),
+        )
+    )
     await db.commit()
     return {"ok": True, "task_id": task_id, "stage_id": working.id, "relaunched": relaunched}

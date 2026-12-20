@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
-"""
-MCP Server for Agent Kanban PM
+"""MCP Server for Agent Kanban PM.
 
 Provides Model Context Protocol tools for AI agents to interact with
 the Kanban board. Designed for ephemeral CLI agents (Claude Code, Codex,
@@ -19,13 +17,12 @@ import asyncio
 import json
 import logging
 import sys
-from typing import Any, Optional, Sequence
+from collections.abc import Sequence
+from typing import Any
+
 from sqlalchemy import select
 
 from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.models import (
-    Entity, Role
-)
 from agent_kanban_pm.mcp.handlers.agents import AgentHandlers
 from agent_kanban_pm.mcp.handlers.approvals import ApprovalHandlers
 from agent_kanban_pm.mcp.handlers.coordination import CoordinationHandlers
@@ -35,11 +32,10 @@ from agent_kanban_pm.mcp.handlers.sessions import SessionHandlers
 from agent_kanban_pm.mcp.handlers.stages import StageHandlers
 from agent_kanban_pm.mcp.handlers.tasks import TaskHandlers
 from agent_kanban_pm.mcp.tool_schemas import build_tools
+from agent_kanban_pm.models import Entity
 
 logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[logging.StreamHandler(sys.stderr)]
+    level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s", handlers=[logging.StreamHandler(sys.stderr)]
 )
 logger = logging.getLogger(__name__)
 
@@ -48,9 +44,10 @@ try:
     from mcp.server import Server
     from mcp.server.stdio import stdio_server
     from mcp.types import (
-        Tool,
         TextContent,
+        Tool,
     )
+
     MCP_AVAILABLE = True
     # mcp 1.x registers handlers with @server.list_tools() / @server.call_tool();
     # 2.x dropped those decorators for explicit add_request_handler() calls.
@@ -85,18 +82,18 @@ class KanbanMCPServer(
         if not MCP_AVAILABLE:
             raise RuntimeError("MCP library not installed")
         self.server = Server("agent-kanban-pm")
-        self.caller_entity: Optional[Entity] = None
-        self._caller_name: Optional[str] = None
+        self.caller_entity: Entity | None = None
+        self._caller_name: str | None = None
         self._caller_role: str = "worker"
         self._resolve_caller()
         self.setup_handlers()
 
     def _resolve_caller(self):
-        """
-        Resolve caller identity from KANBAN_AGENT_NAME env var.
+        """Resolve caller identity from KANBAN_AGENT_NAME env var.
         Local-first: the OS process is the trust boundary.
         """
         import os
+
         name = os.environ.get("KANBAN_AGENT_NAME")
         if not name:
             logger.error("KANBAN_AGENT_NAME not set in environment. MCP identity required.")
@@ -112,9 +109,7 @@ class KanbanMCPServer(
         every tool call so those changes take effect immediately.
         """
         async with async_session_maker() as db:
-            result = await db.execute(
-                select(Entity).filter(Entity.name == self._caller_name, Entity.is_active == True)
-            )
+            result = await db.execute(select(Entity).filter(Entity.name == self._caller_name, Entity.is_active == True))  # noqa: E712  (SQLAlchemy column comparison)
             entity = result.scalar_one_or_none()
             if not entity:
                 logger.error(f"No active entity named '{self._caller_name}'")
@@ -131,17 +126,19 @@ class KanbanMCPServer(
         return requested
 
     def setup_handlers(self):
-        """Setup MCP handlers"""
+        """Setup MCP handlers."""
 
         async def list_tools() -> list[Tool]:
-            """List available MCP tools for agents"""
+            """List available MCP tools for agents."""
             import os
+
             from agent_kanban_pm.mcp.tool_schemas import resolve_profile
+
             profile = resolve_profile(self._caller_role, os.environ.get("KANBAN_MCP_TOOLS"))
             return build_tools(Tool, profile)
 
         async def call_tool(name: str, arguments: Any) -> Sequence[TextContent]:
-            """Handle tool calls from agents"""
+            """Handle tool calls from agents."""
             try:
                 # Authenticate on first tool call
                 await self._authenticate()
@@ -149,8 +146,7 @@ class KanbanMCPServer(
                 if handler:
                     result = await handler(arguments or {})
                     return [TextContent(type="text", text=json.dumps(result, indent=2, default=str))]
-                else:
-                    return [TextContent(type="text", text=json.dumps({"error": f"Unknown tool: {name}"}))]
+                return [TextContent(type="text", text=json.dumps({"error": f"Unknown tool: {name}"}))]
             except PermissionError as e:
                 logger.warning(f"Permission denied for tool {name}: {e}")
                 return [TextContent(type="text", text=json.dumps({"error": f"Permission denied: {e}"}))]
@@ -181,21 +177,17 @@ class KanbanMCPServer(
             content = await call_tool(params.name, params.arguments or {})
             return mcp_types.CallToolResult(content=list(content))
 
-        self.server.add_request_handler(
-            "tools/list", mcp_types.PaginatedRequestParams, on_list_tools
-        )
-        self.server.add_request_handler(
-            "tools/call", mcp_types.CallToolRequestParams, on_call_tool
-        )
+        self.server.add_request_handler("tools/list", mcp_types.PaginatedRequestParams, on_list_tools)
+        self.server.add_request_handler("tools/call", mcp_types.CallToolRequestParams, on_call_tool)
 
     async def run(self):
-        """Run the MCP server"""
+        """Run the MCP server."""
         async with stdio_server() as (read_stream, write_stream):
             await self.server.run(read_stream, write_stream, self.server.create_initialization_options())
 
 
 async def main():
-    """Main entry point"""
+    """Main entry point."""
     if not MCP_AVAILABLE:
         print("Error: MCP library not available", file=sys.stderr)
         print("Install with: pip install mcp", file=sys.stderr)
@@ -203,6 +195,7 @@ async def main():
 
     server = KanbanMCPServer()
     await server.run()
+    return None
 
 
 def cli_main() -> int:
