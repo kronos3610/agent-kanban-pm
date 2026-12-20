@@ -32,9 +32,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Plan work with Codex: the adapter passed the prompt with `-p`, which Codex
+  reads as `--profile`, so the planning chat failed. It now runs `codex exec`.
+- The Antigravity adapter accepts a model: set any id from `agy models` as
+  the role's model and it is passed with `--model`.
 - Pull request verification asked `gh pr view` for a `baseRepository` field it
   does not have, so every Git/PR handoff failed with `Unknown JSON field`. The
   lookup now reads the pull request through `gh api`.
+
+### Removed
+
+- The `crush` and `continue` adapters. They were stubs with no task command
+  and were never verified. An unmodified copy in `~/.kanban/agents` is renamed
+  to `.yaml.bak-retired` on the next start; one you completed and gave a newer
+  version keeps loading. CLI discovery also no longer lists Amp.
+
+### Added
+
+- Adapters for Qwen Code (`qwen`), Goose (`goose`, replacing the old stub) and
+  Factory's Droid (`droid`). Their flags come from each tool's published CLI
+  reference and have not been run against a live install. Droid is supervised
+  only, and Goose takes its approval mode from `GOOSE_MODE`.
 
 ## [0.9.0] — 2026-12-19
 

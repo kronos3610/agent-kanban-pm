@@ -1,0 +1,50 @@
+name: droid
+display_name: "Droid (Factory)"
+version: "1.0"
+
+# Flags are taken from Factory's published CLI reference and the Droid Exec
+# and Autonomy Level guides, not from a local install. The reference
+# documents --model, --auto and --skip-permissions-unsafe only for
+# `droid exec`, so none of them is passed to the interactive CLI here.
+invoke:
+  command: droid
+  info_flag: "--version"
+
+capabilities: [code, review, debugging, testing, refactoring]
+
+models:
+  - id: droid-default
+    context_window: 200000
+
+protocol: stdio
+
+auth:
+  type: none
+roles: [worker, test, diff_review]
+# No documented launch flag raises autonomy for the interactive CLI: the
+# level comes from Droid's own /settings (or Ctrl+L in the session).
+modes: [supervised]
+
+reporting:
+  heartbeat_interval: 30
+
+chat_designer:
+  # `droid exec <prompt>` is the headless form and is read-only by default,
+  # which is what planning needs.
+  prompt_flag: ""
+  extra_args: ["exec"]
+  stdin: false
+  output_format: "stdout"
+  timeout_seconds: 300
+
+role_command:
+  args: []
+  auto_args: []
+
+task_command:
+  # `droid "<prompt>"` starts the interactive CLI with an initial prompt.
+  args: ["{prompt}"]
+  auto_args: []
+
+owns: ['*']
+review_only: false
