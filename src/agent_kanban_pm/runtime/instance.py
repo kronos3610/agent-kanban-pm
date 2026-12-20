@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_PORT = 8000
 _MAX_PORT_PROBES = 9000
+_WORKTREE_CACHE: dict[tuple[str, str], tuple[str, bool]] = {}
+_AUTH_TOKEN_CACHE: dict[str, tuple[int, int, str]] = {}
 
 
 def get_data_home() -> Path:
@@ -118,6 +120,12 @@ def _is_primary_worktree() -> bool:
     The primary worktree keeps the default port and tmux prefix. Git itself,
     rather than the installed package path, identifies the primary worktree.
     """
+    env_root = os.getenv("KANBAN_PROJECT_ROOT", "")
+    cwd = os.getcwd()
+    cache_key = (env_root, cwd)
+    cached = _WORKTREE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached[1]
     root = Path(_project_root()).resolve()
     try:
         result = subprocess.run(
@@ -126,9 +134,11 @@ def _is_primary_worktree() -> bool:
         )
         first = next((line.removeprefix("worktree ") for line in result.stdout.splitlines()
                       if line.startswith("worktree ")), None)
-        return result.returncode == 0 and first is not None and Path(first).resolve() == root
+        is_primary = result.returncode == 0 and first is not None and Path(first).resolve() == root
     except Exception:
-        return True
+        is_primary = True
+    _WORKTREE_CACHE[cache_key] = (str(root), is_primary)
+    return is_primary
 
 
 def _port_is_available(port: int, host: str = "127.0.0.1") -> bool:
@@ -211,7 +221,11 @@ def get_tmux_prefix() -> str:
     """
     if _is_primary_worktree():
         return "kanban"
-    instance_id = _derive_instance_id(_project_root())
+    env_root = os.getenv("KANBAN_PROJECT_ROOT", "")
+    cwd = os.getcwd()
+    cached = _WORKTREE_CACHE.get((env_root, cwd))
+    root = cached[0] if cached is not None else _project_root()
+    instance_id = _derive_instance_id(root)
     return f"kanban-{instance_id}"
 
 
@@ -288,18 +302,26 @@ def get_auth_token() -> str:
     pre-existing files with looser permissions are tightened on read.
     """
     token_dir = Path.home() / ".kanban"
-    token_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     token_file = token_dir / "token"
+    cache_key = str(token_file)
 
-    if token_file.exists():
-        try:
-            token = token_file.read_text(encoding="utf-8").strip()
-            if token:
-                _chmod_owner_only(token_file)
-                return token
-        except Exception:
-            pass
+    try:
+        st = token_file.stat()
+        cached = _AUTH_TOKEN_CACHE.get(cache_key)
+        if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size and not (st.st_mode & 0o077):
+            return cached[2]
+        token = token_file.read_text(encoding="utf-8").strip()
+        if token:
+            _chmod_owner_only(token_file)
+            st_after = token_file.stat()
+            _AUTH_TOKEN_CACHE[cache_key] = (st_after.st_mtime_ns, st_after.st_size, token)
+            return token
+    except FileNotFoundError:
+        pass
+    except Exception:
+        pass
 
+    token_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     import secrets
     token = secrets.token_hex(32)
     try:
@@ -308,6 +330,8 @@ def get_auth_token() -> str:
         fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(token)
+        st_after = token_file.stat()
+        _AUTH_TOKEN_CACHE[cache_key] = (st_after.st_mtime_ns, st_after.st_size, token)
     except Exception as e:
         logger.warning("Could not write auth token file: %s", e)
     return token
@@ -350,4 +374,16 @@ def get_csrf_token() -> str:
     """
     return hmac.new(
         get_auth_token().encode("utf-8"), b"kanban-csrf-v1", hashlib.sha256
+    ).hexdigest()
+
+
+def get_browser_cookie_token() -> str:
+    """Return a derived cookie credential for browser sessions.
+
+    This keeps the raw master token out of unauthenticated HTML GET Set-Cookie
+    headers so local HTTP callers cannot scrape the master token from ``GET /``
+    and replay it via ``X-Kanban-Token`` to bypass CSRF.
+    """
+    return hmac.new(
+        get_auth_token().encode("utf-8"), b"kanban-browser-v1", hashlib.sha256
     ).hexdigest()

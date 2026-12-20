@@ -1,13 +1,6 @@
 let allContributions = [];
     let currentFilter = 'all';
 
-    function escapeHtml(text) {
-        if (!text) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    }
-
     function timeAgo(dateString) {
         const date = new Date(dateString);
         const now = new Date();
@@ -166,21 +159,12 @@ let allContributions = [];
         btnIcon.innerHTML = `<svg class="spinner" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="3" stroke-dasharray="30 60"></circle></svg>`;
 
         try {
-            const response = await fetch(`/agents/projects/${PROJECT_ID}/contributions/sync/github`, {
+            const data = await window.apiFetch(`/agents/projects/${PROJECT_ID}/contributions/sync/github`, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'X-Entity-ID': CURRENT_ENTITY_ID || ''
-                }
-            });
-            const data = await response.json();
-
-            if (response.ok) {
-                showToast(`Synced ${data.synced} contributions`, 'success');
-                await fetchContributions();
-            } else {
-                throw new Error(data.detail || 'Sync failed');
-            }
+                headers: window.entityHeaders({ 'Content-Type': 'application/json' })
+            }, 'Sync failed');
+            showToast(`Synced ${data.created || 0} new (${data.seen || 0} total) contributions`, 'success');
+            await fetchContributions();
         } catch (error) {
             showToast(error.message, 'error');
         } finally {

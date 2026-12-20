@@ -13,6 +13,7 @@ from agent_kanban_pm.models import (
 )
 from agent_kanban_pm.events import event_bus, EventType
 from agent_kanban_pm.runtime.default_stages import DEFAULT_STAGES
+from agent_kanban_pm.services.projects import create_project_record
 
 logger = logging.getLogger(__name__)
 
@@ -22,27 +23,14 @@ class ProjectHandlers:
 
     async def _handle_create_project(self, args: dict) -> dict:
         """Create a new project using ORM"""
-        self._require_role(Role.MANAGER)
         creator_id = self.caller_entity.id
         async with async_session_maker() as db:
-            project = Project(
+            project = await create_project_record(
+                db,
                 name=args["name"],
                 description=args.get("description", ""),
+                path=args.get("path"),
                 creator_id=creator_id,
-                approval_status=ApprovalStatus.PENDING
-            )
-            db.add(project)
-            await db.flush()
-
-            # Create default stages
-            for stage_data in DEFAULT_STAGES:
-                stage = Stage(project_id=project.id, **stage_data)
-                db.add(stage)
-
-            event_bus.enqueue(db,
-                EventType.PROJECT_CREATED.value,
-                {"project_id": project.id, "name": project.name},
-                project_id=project.id
             )
             await db.commit()
             await db.refresh(project)
@@ -58,8 +46,6 @@ class ProjectHandlers:
         """Get all projects using ORM"""
         async with async_session_maker() as db:
             query = select(Project)
-            if "status" in args:
-                query = query.filter(Project.approval_status == args["status"].upper())
 
             result = await db.execute(query.order_by(Project.created_at.desc()))
             projects = result.scalars().all()
@@ -69,7 +55,6 @@ class ProjectHandlers:
                     "id": p.id,
                     "name": p.name,
                     "description": p.description,
-                    "approval_status": str(p.approval_status),
                     "created_at": p.created_at.isoformat() if p.created_at else None
                 }
                 for p in projects
@@ -96,7 +81,6 @@ class ProjectHandlers:
                     "id": project.id,
                     "name": project.name,
                     "description": project.description,
-                    "approval_status": str(project.approval_status),
                 },
                 "stages": [
                     {"id": s.id, "name": s.name, "order": s.order}
@@ -114,28 +98,6 @@ class ProjectHandlers:
                     for t in project.tasks
                 ]
             }
-
-
-    async def _handle_approve_project(self, args: dict) -> dict:
-        """Approve a project using ORM and publish event"""
-        self._require_role(Role.MANAGER)
-        async with async_session_maker() as db:
-            result = await db.execute(select(Project).filter(Project.id == args["project_id"]))
-            project = result.scalar_one_or_none()
-            if not project:
-                return {"error": "Project not found"}
-
-            project.approval_status = ApprovalStatus.APPROVED
-            project.updated_at = datetime.now(UTC)
-            event_bus.enqueue(db,
-                EventType.PROJECT_UPDATED.value,
-                {"project_id": project.id, "status": "approved"},
-                project_id=project.id
-            )
-            await db.commit()
-
-            return {"success": True, "project_id": args["project_id"], "status": "approved"}
-
 
     async def _handle_get_project_context(self, args: dict) -> dict:
         """Get the coordination context the manager and UI need."""

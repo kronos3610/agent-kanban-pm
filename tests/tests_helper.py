@@ -95,7 +95,8 @@ async def _delete_tracked_async() -> None:
         Entity, Project, Task, AgentApproval, DiffReview, AgentActivity,
         AgentSession, AgentHeartbeat, AgentConnection, Comment,
         TaskLease, ActivitySummary, OrchestrationDecision, UserContribution,
-        ProjectWorkspace, TaskLog, Stage,
+        ProjectWorkspace, TaskLog, Stage, LaunchRequest, StagePolicy,
+        UsageRecord, AgentCheckpoint, PendingEvent,
     )
     from agent_kanban_pm.models import task_assignments
 
@@ -103,9 +104,8 @@ async def _delete_tracked_async() -> None:
     project_ids = list(_created_project_ids)
 
     async with async_session_maker() as db:
-        # SQLite defaults to FKs OFF (matches production). We manage delete
-        # order explicitly so that "foreign key off" + ordered deletes leaves
-        # no dangling references.
+        # Foreign keys are enabled in SQLite, so delete child rows before
+        # deleting their parent Entity and Project rows.
         if entity_ids:
             # Dependent rows the test agents own.
             await db.execute(delete(AgentApproval).where(
@@ -125,6 +125,21 @@ async def _delete_tracked_async() -> None:
             await db.execute(delete(UserContribution).where(
                 UserContribution.entity_id.in_(entity_ids)
             ))
+            await db.execute(delete(UsageRecord).where(
+                UsageRecord.agent_id.in_(entity_ids)
+            ))
+            await db.execute(delete(AgentCheckpoint).where(
+                AgentCheckpoint.agent_id.in_(entity_ids)
+            ))
+            await db.execute(delete(PendingEvent).where(
+                PendingEvent.agent_id.in_(entity_ids)
+            ))
+            await db.execute(delete(LaunchRequest).where(
+                LaunchRequest.agent_id.in_(entity_ids)
+            ))
+            await db.execute(update(LaunchRequest).where(
+                LaunchRequest.actor_id.in_(entity_ids)
+            ).values(actor_id=None))
             await db.execute(delete(TaskLease).where(
                 TaskLease.agent_id.in_(entity_ids)
             ))
@@ -171,7 +186,16 @@ async def _delete_tracked_async() -> None:
                 OrchestrationDecision.project_id.in_(project_ids)
             ))
             await db.execute(delete(UserContribution).where(
-                UserContribution.entity_id.in_(project_ids)
+                UserContribution.project_id.in_(project_ids)
+            ))
+            await db.execute(delete(UsageRecord).where(
+                UsageRecord.project_id.in_(project_ids)
+            ))
+            await db.execute(delete(AgentCheckpoint).where(
+                AgentCheckpoint.project_id.in_(project_ids)
+            ))
+            await db.execute(delete(PendingEvent).where(
+                PendingEvent.project_id.in_(project_ids)
             ))
             await db.execute(delete(ProjectWorkspace).where(
                 ProjectWorkspace.project_id.in_(project_ids)
@@ -183,6 +207,9 @@ async def _delete_tracked_async() -> None:
                 AgentActivity.project_id.in_(project_ids)
             ))
             task_ids = select(Task.id).where(Task.project_id.in_(project_ids))
+            await db.execute(delete(LaunchRequest).where(
+                LaunchRequest.task_id.in_(task_ids)
+            ))
             await db.execute(delete(TaskLease).where(
                 TaskLease.task_id.in_(task_ids)
             ))
@@ -195,6 +222,9 @@ async def _delete_tracked_async() -> None:
             ))
             await db.execute(delete(TaskLog).where(
                 TaskLog.task_id.in_(task_ids)
+            ))
+            await db.execute(delete(StagePolicy).where(
+                StagePolicy.project_id.in_(project_ids)
             ))
             await db.execute(delete(Task).where(
                 Task.project_id.in_(project_ids)

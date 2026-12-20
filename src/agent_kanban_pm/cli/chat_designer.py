@@ -215,7 +215,7 @@ def resolve_invocation(
     env["KANBAN_AGENT_NAME"] = adapter_name
     env["KANBAN_AGENT_ROLE"] = "orchestrator"
     env["KANBAN_CHAT_MODE"] = "1"
-    env["KANBAN_API_BASE"] = env.get("KANBAN_API_BASE", api_base)
+    env["KANBAN_API_BASE"] = api_base or env.get("KANBAN_API_BASE") or "http://localhost:8000"
 
     return DesignerInvocation(
         command=command,
@@ -265,13 +265,27 @@ def parse_plan_block(text: str) -> PlanV1:
         raise DesignerError(f"plan failed validation: {exc}")
     if len(plan.tasks) > MAX_TASKS:
         plan.tasks = plan.tasks[:MAX_TASKS]
-    # Validate depends_on indices reference earlier tasks and skip self-refs.
+    # Validate depends_on indices reference valid tasks and form a DAG.
     for idx, task in enumerate(plan.tasks):
         cleaned: List[int] = []
         for dep in task.depends_on:
             if isinstance(dep, int) and 0 <= dep < len(plan.tasks) and dep != idx:
                 cleaned.append(dep)
         task.depends_on = cleaned
+    state = [0] * len(plan.tasks)  # 0=unvisited, 1=visiting, 2=visited
+
+    def _visit(node: int) -> None:
+        state[node] = 1
+        for dep in plan.tasks[node].depends_on:
+            if state[dep] == 1:
+                raise DesignerError("plan task dependencies contain a cycle")
+            if state[dep] == 0:
+                _visit(dep)
+        state[node] = 2
+
+    for i in range(len(plan.tasks)):
+        if state[i] == 0:
+            _visit(i)
     return plan
 
 
@@ -299,7 +313,7 @@ def _run_on_pty(cmd: List[str], env: dict, timeout_seconds: int) -> str:
             env=env,
             close_fds=True,
         )
-    except FileNotFoundError:
+    except Exception:
         os.close(master_fd)
         os.close(slave_fd)
         raise

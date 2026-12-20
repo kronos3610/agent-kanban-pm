@@ -167,24 +167,30 @@ def _load_user_patterns() -> List[PromptPattern]:
         return []
 
 
-def _load_adapter_patterns() -> List[PromptPattern]:
+_PATTERNS_CACHE_KEY: Optional[tuple] = None
+_PATTERNS_CACHE: List[PromptPattern] = []
+
+
+def _load_adapter_patterns() -> tuple[tuple, List[PromptPattern]]:
     """Load prompt patterns declared in adapter YAML files."""
     try:
         from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
         adapters = load_all_adapters()
     except Exception:
-        return []
+        return (), []
 
+    key_items = []
     patterns = []
     for adapter in adapters:
         if not adapter.prompt_patterns:
             continue
         for spec in adapter.prompt_patterns:
+            key_items.append((adapter.name, spec.regex, spec.type, spec.approve, spec.reject))
             entry = {"regex": spec.regex, "type": spec.type, "approve": spec.approve, "reject": spec.reject}
             pattern = _parse_yaml_pattern(entry, f"adapter:{adapter.name}")
             if pattern:
                 patterns.append(pattern)
-    return patterns
+    return tuple(key_items), patterns
 
 
 def load_patterns() -> List[PromptPattern]:
@@ -196,10 +202,32 @@ def load_patterns() -> List[PromptPattern]:
     win — but for now, adapter and user patterns are appended so they
     catch prompts that builtins miss).
     """
+    global _PATTERNS_CACHE_KEY, _PATTERNS_CACHE
+    try:
+        from agent_kanban_pm.runtime.adapter_loader import load_all_adapters
+        adapters = load_all_adapters()
+        adapter_sig = tuple(
+            (a.name, tuple((p.regex, p.type, p.approve, p.reject) for p in a.prompt_patterns))
+            for a in adapters
+        )
+    except Exception:
+        adapter_sig = ()
+    try:
+        st = USER_PATTERNS_PATH.stat()
+        user_sig = (str(USER_PATTERNS_PATH), st.st_mtime_ns, st.st_size)
+    except OSError:
+        user_sig = (str(USER_PATTERNS_PATH), 0, 0)
+    cache_key = (adapter_sig, user_sig)
+    if _PATTERNS_CACHE_KEY == cache_key:
+        return list(_PATTERNS_CACHE)
+
     patterns: List[PromptPattern] = list(BUILTIN_PATTERNS)
-    patterns.extend(_load_adapter_patterns())
+    _, adapter_patterns = _load_adapter_patterns()
+    patterns.extend(adapter_patterns)
     patterns.extend(_load_user_patterns())
-    return patterns
+    _PATTERNS_CACHE_KEY = cache_key
+    _PATTERNS_CACHE = patterns
+    return list(patterns)
 
 
 def prompt_identity(prompt_line: str) -> str:
@@ -265,17 +293,25 @@ def detect_prompt(pane_text: str) -> Optional[Tuple[str, str, str, str]]:
             return tail[-1000:], pattern.approval_type, approve_reply, reject_reply
 
     # Catch new CLI menus with a highlighted choice even if the wording is
-    # unknown. A plain, empty input prompt (❯) is deliberately excluded.
-    for index, line in enumerate(lines[-12:]):
+    # unknown. An idle input box also shows "❯ text" (a placeholder or a draft),
+    # so a menu must have other options directly above or below the highlighted
+    # one, and the highlighted line must not sit inside the box's rule lines.
+    window = lines[-12:]
+
+    def is_rule(text: str) -> bool:
+        return sum(text.count(ch) for ch in "─━═") >= 10
+
+    def is_choice(text: str) -> bool:
+        return bool(re.match(r"^\s{2,}[^\s─━═●⎿⏵❯]", text)) and len(text.strip()) < 140 and not is_rule(text)
+
+    for index, line in enumerate(window):
         if not re.match(r"^\s*❯\s+\S", line):
             continue
-        nearby = lines[-12:][max(0, index - 2):index + 3]
-        choices = [
-            item for item in nearby
-            if re.match(r"^\s{2,}(?:❯\s+)?[^\s─●⎿]", item)
-            and len(item.strip()) < 140
-        ]
-        if len(choices) >= 2:
+        before = window[index - 1] if index > 0 else ""
+        after = window[index + 1] if index + 1 < len(window) else ""
+        if is_rule(before) or is_rule(after):
+            continue
+        if is_choice(before) or is_choice(after):
             return tail[-1000:], "other", "keys:Enter", "keys:Escape"
     return None
 

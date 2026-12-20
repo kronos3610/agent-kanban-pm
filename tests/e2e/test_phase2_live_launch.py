@@ -97,7 +97,6 @@ def test_first_task_launches_from_setup_checklist(tmp_path: Path):
                 )
                 project.raise_for_status()
                 project_id = project.json()["id"]
-                api.post(f"/projects/{project_id}/approve", json={}, headers=headers).raise_for_status()
 
                 with sync_playwright() as playwright:
                     browser = playwright.chromium.launch()

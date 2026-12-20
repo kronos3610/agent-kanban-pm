@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Any, Iterable, List, Optional
 
 import yaml
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from agent_kanban_pm.runtime.adapter_loader import AdapterSpec, BUNDLED_ADAPTERS_DIR, discover_popular_clis, load_adapter
 from agent_kanban_pm.runtime.preferences import Preferences, load_preferences
@@ -77,6 +78,51 @@ class StatusFrontmatter(BaseModel):
     blockers: str = "none"
     updated_at: Optional[str] = None
     task_title: Optional[str] = None
+
+    @field_validator("state", mode="before")
+    @classmethod
+    def _coerce_state(cls, value: Any) -> str:
+        if value is None:
+            return "assigned"
+        return str(value)
+
+    @field_validator("handoff_ready", mode="before")
+    @classmethod
+    def _coerce_handoff_ready(cls, value: Any) -> bool:
+        if value is None:
+            return False
+        return bool(value)
+
+    @field_validator("summary", "signals_to_next", "blockers", mode="before")
+    @classmethod
+    def _coerce_text_fields(cls, value: Any, info) -> str:
+        if value is None:
+            return "none" if info.field_name == "blockers" else ""
+        if isinstance(value, list):
+            if not value:
+                return "none" if info.field_name == "blockers" else ""
+            return "\n".join(str(item) for item in value if item is not None)
+        return str(value)
+
+    @field_validator("outputs", mode="before")
+    @classmethod
+    def _coerce_outputs(cls, value: Any) -> List[str]:
+        if value is None:
+            return []
+        if isinstance(value, str):
+            return [value] if value.strip() else []
+        if isinstance(value, list):
+            return [str(item) for item in value if item is not None]
+        return []
+
+    @field_validator("artifacts", mode="before")
+    @classmethod
+    def _coerce_artifacts(cls, value: Any) -> List[dict[str, Any]]:
+        if value is None:
+            return []
+        if isinstance(value, list):
+            return [item for item in value if isinstance(item, dict)]
+        return []
 
 
 def _validate_frontmatter(data: dict) -> StatusFrontmatter:
@@ -161,16 +207,17 @@ def agents_path_for_workspace(workspace_path: str | Path) -> Path:
     return Path(workspace_path) / "AGENTS.md"
 
 
+_FRONTMATTER_RE = re.compile(r"\A---\r?\n(.*?)\r?\n---(?:\r?\n|\Z)", re.DOTALL)
+
+
 def parse_status_frontmatter(status_text: str) -> dict[str, Any]:
     """Return STATUS.md YAML frontmatter as a dict."""
-    stripped = status_text.strip()
-    if not stripped.startswith("---"):
-        return {}
-    parts = stripped.split("---", 2)
-    if len(parts) < 3:
+    stripped = status_text.lstrip()
+    match = _FRONTMATTER_RE.match(stripped)
+    if not match:
         return {}
     try:
-        data = yaml.safe_load(parts[1]) or {}
+        data = yaml.safe_load(match.group(1)) or {}
     except yaml.YAMLError:
         return {}
     return data if isinstance(data, dict) else {}
@@ -188,8 +235,11 @@ def render_status_frontmatter(data: dict[str, Any]) -> str:
 
 
 def _status_body(content: str) -> str:
-    parts = content.split("---", 2)
-    return parts[2] if len(parts) == 3 and content.startswith("---") else ""
+    stripped = content.lstrip()
+    match = _FRONTMATTER_RE.match(stripped)
+    if not match:
+        return ""
+    return stripped[match.end():]
 
 
 def _write_status(path: Path, data: dict[str, Any], body: str = "") -> None:
@@ -222,18 +272,28 @@ def read_status_file(workspace_path: str | Path) -> dict[str, Any]:
     Returns a dict with keys: exists, path, frontmatter (raw dict),
     validated (StatusFrontmatter model), content, state, handoff_ready.
     """
-    path = status_path_for_workspace(workspace_path)
-    if not path.exists():
-        return {
-            "exists": False,
-            "path": str(path),
-            "frontmatter": {},
-            "validated": StatusFrontmatter(),
-            "content": "",
-            "state": None,
-            "handoff_ready": False,
-        }
-    content = path.read_text(encoding="utf-8")
+    workspace = Path(workspace_path)
+    path = status_path_for_workspace(workspace)
+    empty = {
+        "exists": False,
+        "path": str(path),
+        "frontmatter": {},
+        "validated": StatusFrontmatter(),
+        "content": "",
+        "state": None,
+        "handoff_ready": False,
+    }
+    try:
+        resolved_workspace = workspace.resolve()
+        if not path.exists():
+            return empty
+        if not path.resolve().is_relative_to(resolved_workspace):
+            logger.warning("Refusing to read STATUS.md outside workspace: %s", path)
+            return empty
+        content = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        logger.warning("Failed reading STATUS.md at %s: %s", path, exc)
+        return empty
     frontmatter = parse_status_frontmatter(content)
     validated = _validate_frontmatter(frontmatter)
     return {

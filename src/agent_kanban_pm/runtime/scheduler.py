@@ -11,6 +11,10 @@ from agent_kanban_pm.models import LaunchRequest, Task, Entity, AgentSession, ta
 
 logger = logging.getLogger(__name__)
 
+MAX_ERROR_ATTEMPTS = 5          # launch raised each time
+MAX_UNEXPLAINED_ATTEMPTS = 20   # nothing started and the launcher gave no reason
+MAX_WAIT_SECONDS = 120          # backoff ceiling while waiting for capacity
+
 
 async def request_launch(payload):
     data = payload['data']
@@ -58,81 +62,120 @@ async def _claim_launches():
 async def _renew_launch_claim(request_ids: list[int], token: str):
     while True:
         await asyncio.sleep(20)
+        try:
+            async with async_session_maker() as db:
+                await db.execute(update(LaunchRequest).where(
+                    LaunchRequest.id.in_(request_ids),
+                    LaunchRequest.claim_token == token,
+                ).values(claimed_at=datetime.now(UTC)))
+                await db.commit()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Launch claim renewal failed; continuing", exc_info=True)
+
+
+async def _release_unprocessed_launch_claims(request_ids: list[int], token: str):
+    if not request_ids:
+        return
+    try:
         async with async_session_maker() as db:
             await db.execute(update(LaunchRequest).where(
                 LaunchRequest.id.in_(request_ids),
                 LaunchRequest.claim_token == token,
-            ).values(claimed_at=datetime.now(UTC)))
+            ).values(claimed_at=None, claim_token=None))
             await db.commit()
+    except Exception:
+        logger.warning("Failed releasing launch claims during shutdown", exc_info=True)
 
 
 async def dispatch_launches(launcher):
     request_ids, token = await _claim_launches()
-    for request_id in request_ids:
-        async with async_session_maker() as db:
-            request = await db.get(LaunchRequest, request_id)
-            if (request is None or request.claim_token != token
-                    or request.status not in {'queued', 'blocked', 'reserved', 'starting'}):
-                continue
-        async with async_session_maker() as db:
-            task = await db.get(Task, request.task_id)
-            assigned = await db.scalar(select(task_assignments.c.entity_id).where(
-                task_assignments.c.task_id == request.task_id,
-                task_assignments.c.entity_id == request.agent_id))
-            existing = await db.scalar(select(AgentSession).where(AgentSession.launch_request_id == request.id))
-            if not existing and (not task or not assigned or task.stage_id != request.stage_id):
-                row = await db.get(LaunchRequest, request.id)
-                if row:
-                    row.status = 'cancelled'
-                    row.last_error = 'Assignment removed or stage changed'
-                    row.claimed_at = None
-                    row.claim_token = None
-                    await db.commit()
-                continue
-        error = None
-        renewal = asyncio.create_task(_renew_launch_claim(request_ids, token))
+    for idx, request_id in enumerate(request_ids):
         try:
-            session_id = await launcher.recover_launch(existing.id) if existing else await launcher.launch_for_assignment(
-                request.task_id, request.agent_id, request.role,
-                launch_request_id=request.id)
-        except BaseException as exc:
-            if not isinstance(exc, Exception):
-                async with async_session_maker() as db:
+            async with async_session_maker() as db:
+                request = await db.get(LaunchRequest, request_id)
+                if (request is None or request.claim_token != token
+                        or request.status not in {'queued', 'blocked', 'reserved', 'starting'}):
+                    continue
+            async with async_session_maker() as db:
+                task = await db.get(Task, request.task_id)
+                assigned = await db.scalar(select(task_assignments.c.entity_id).where(
+                    task_assignments.c.task_id == request.task_id,
+                    task_assignments.c.entity_id == request.agent_id))
+                existing = await db.scalar(select(AgentSession).where(AgentSession.launch_request_id == request.id))
+                if not existing and (not task or not assigned or task.stage_id != request.stage_id):
                     row = await db.get(LaunchRequest, request.id)
-                    if row and row.claim_token == token:
+                    if row:
+                        row.status = 'cancelled'
+                        row.last_error = 'Assignment removed or stage changed'
                         row.claimed_at = None
                         row.claim_token = None
                         await db.commit()
-                raise
-            session_id = None
-            error = str(exc)
-            logger.warning('Launch request %s blocked: %s', request.id, error)
-        finally:
-            renewal.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await renewal
-        async with async_session_maker() as db:
-            row = await db.get(LaunchRequest, request.id)
-            if not row or row.claim_token != token:
-                continue
-            row.attempts += 1
-            # Recovery failures must not detach an already-reserved session.
-            # Queue controls use this link to cancel or retry the reservation
-            # without leaving an open STARTING session behind.
-            if session_id is not None:
-                row.session_id = session_id
-            row.status = 'started' if session_id else ('blocked' if error else 'queued')
-            if session_id:
-                session = await db.get(AgentSession, session_id)
-                if session and session.ended_at:
-                    row.status = 'completed' if session.status.value == 'done' else 'failed'
-                    if row.status == 'failed':
-                        error = f'Session #{session_id} ended with an error; inspect its recorded outcome'
-            row.last_error = error or (None if session_id else 'Waiting for capacity or runnable assignment')
-            row.claimed_at = None
-            row.claim_token = None
-            row.retry_at = datetime.now(UTC) + timedelta(seconds=30 if error else 2)
-            await db.commit()
+                    continue
+            error = None
+            renewal = asyncio.create_task(_renew_launch_claim(request_ids[idx:], token))
+            try:
+                session_id = await launcher.recover_launch(existing.id) if existing else await launcher.launch_for_assignment(
+                    request.task_id, request.agent_id, request.role,
+                    launch_request_id=request.id)
+            except BaseException as exc:
+                if not isinstance(exc, Exception):
+                    raise
+                session_id = None
+                error = str(exc)
+                logger.warning('Launch request %s blocked: %s', request.id, error)
+            finally:
+                renewal.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await renewal
+            async with async_session_maker() as db:
+                row = await db.get(LaunchRequest, request.id)
+                if not row or row.claim_token != token:
+                    continue
+                row.attempts += 1
+                # Recovery failures must not detach an already-reserved session.
+                # Queue controls use this link to cancel or retry the reservation
+                # without leaving an open STARTING session behind.
+                if session_id is not None:
+                    row.session_id = session_id
+                row.status = 'started' if session_id else ('blocked' if error else 'queued')
+                skip_reason, skip_is_wait = getattr(launcher, 'last_skip', None) or (None, True)
+                if session_id:
+                    session = await db.get(AgentSession, session_id)
+                    if session and session.ended_at:
+                        row.status = 'completed' if session.status.value == 'done' else 'failed'
+                        if row.status == 'failed':
+                            error = f'Session #{session_id} ended with an error; inspect its recorded outcome'
+                row.last_error = error or (None if session_id else (skip_reason or 'Waiting for capacity or runnable assignment'))
+                row.claimed_at = None
+                row.claim_token = None
+                delay = 30 if error else min(MAX_WAIT_SECONDS, max(2, row.attempts * 2))
+                row.retry_at = datetime.now(UTC) + timedelta(seconds=delay)
+                # A request that cannot start must stop and say why, not spin.
+                # Requests that already reserved a session keep their own recovery path.
+                reserved_now = None if session_id or existing else await db.scalar(
+                    select(AgentSession.id).where(
+                        AgentSession.launch_request_id == row.id, AgentSession.ended_at.is_(None),
+                    ).limit(1))
+                if not session_id and existing is None and reserved_now is None:
+                    give_up = None
+                    if error and row.attempts >= MAX_ERROR_ATTEMPTS:
+                        give_up = f'Gave up after {row.attempts} attempts: {error}'
+                    elif not error and skip_reason and not skip_is_wait:
+                        give_up = skip_reason
+                    elif not error and not skip_reason and row.attempts >= MAX_UNEXPLAINED_ATTEMPTS:
+                        give_up = f'Gave up after {row.attempts} attempts: nothing could be started for this assignment'
+                    if give_up:
+                        row.status = 'failed'
+                        row.last_error = give_up
+                        row.retry_at = None
+                        logger.warning('Launch request %s failed: %s', row.id, give_up)
+                await db.commit()
+        except BaseException as exc:
+            if not isinstance(exc, Exception):
+                await _release_unprocessed_launch_claims(request_ids[idx:], token)
+            raise
 
 
 async def scheduler_loop(launcher):
@@ -175,7 +218,6 @@ async def recover_legacy_assignments(workspace_path):
             task_assignments, Task.id == task_assignments.c.task_id
         ).join(Project, Project.id == Task.project_id).join(Stage, Stage.id == Task.stage_id).where(
             Project.path == workspace_path,
-            Project.approval_status == ApprovalStatus.APPROVED,
             Task.status.in_([TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED]),
             Stage.workflow_key.in_(['to_do', 'in_progress']),
         ))).all()

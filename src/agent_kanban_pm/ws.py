@@ -1,8 +1,6 @@
 from fastapi import WebSocket
-from typing import Dict, Set, List
-import json
+from typing import Dict, Set
 import logging
-from datetime import UTC, datetime
 
 logger = logging.getLogger(__name__)
 
@@ -29,12 +27,17 @@ class ConnectionManager:
     def disconnect(self, websocket: WebSocket, project_id: int = None):
         """Remove a WebSocket connection"""
         self.all_connections.discard(websocket)
-        
+
         if project_id and project_id in self.active_connections:
             self.active_connections[project_id].discard(websocket)
             # Clean up empty project rooms
             if not self.active_connections[project_id]:
                 del self.active_connections[project_id]
+        elif project_id is None:
+            for pid in list(self.active_connections):
+                self.active_connections[pid].discard(websocket)
+                if not self.active_connections[pid]:
+                    del self.active_connections[pid]
     
     async def send_personal_message(self, message: dict, websocket: WebSocket):
         """Send a message to a specific connection"""
@@ -77,13 +80,3 @@ class ConnectionManager:
 
 # Global instance
 manager = ConnectionManager()
-
-
-def create_notification(event_type: str, data: dict, project_id: int = None):
-    """Create a standardized notification message"""
-    return {
-        "event_type": event_type,
-        "timestamp": datetime.now(UTC).isoformat(),
-        "project_id": project_id,
-        "data": data
-    }

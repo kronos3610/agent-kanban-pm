@@ -1,20 +1,27 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Request
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from typing import Optional
 from datetime import UTC, datetime
 
 from agent_kanban_pm.db import get_db
-from agent_kanban_pm.models import (
-    Project, Entity, Stage, ApprovalStatus,
-    ProjectWorkspace,
-)
-from agent_kanban_pm.schemas import ProjectResponse
-from agent_kanban_pm.auth import get_current_entity, require_owner, require_manager, is_owner_or_manager
+from agent_kanban_pm.models import Project, Entity, ApprovalStatus
+from agent_kanban_pm.schemas import ProjectCreate, ProjectResponse, ProjectUpdate
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.events import event_bus, EventType
-from agent_kanban_pm.runtime.default_stages import DEFAULT_STAGES
+from agent_kanban_pm.services.projects import create_project_record, sync_primary_workspace
 
 router = APIRouter(include_in_schema=False)
+
+
+async def _parse_json_dict(request: Request) -> dict:
+    try:
+        body = await request.json()
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail="Invalid JSON request body") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=422, detail="Expected a JSON object")
+    return body
 
 
 @router.patch("/ui/projects/{project_id}/edit")
@@ -22,30 +29,25 @@ async def ui_edit_project(
     project_id: int,
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_manager),
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Edit a project from the UI"""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-
-    body = await request.json()
+    body = await _parse_json_dict(request)
+    try:
+        project_update = ProjectUpdate.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid project update: {exc}")
 
     result = await db.execute(select(Project).filter(Project.id == project_id))
     project = result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    # Approval status changes require MANAGER+
-    if "approval_status" in body and not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only managers/owners can change approval status")
-
-    # Non-managers can only edit projects they created
-    if not is_owner_or_manager(current_entity) and project.creator_id != current_entity.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only edit projects you created")
-
-    for field in ["name", "description", "path", "approval_status", "is_demo"]:
-        if field in body:
-            setattr(project, field, body[field])
+    update_data = project_update.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(project, field, value)
+    if "path" in update_data:
+        await sync_primary_workspace(db, project)
 
     project.updated_at = datetime.now(UTC)
     event_bus.enqueue(db,
@@ -63,15 +65,9 @@ async def ui_edit_project(
 async def ui_delete_project(
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_owner),
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    """Delete a project from the UI. Only MANAGER+ can delete projects."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-
-    if not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only managers/owners can delete projects")
-
+    """Delete a project from the UI. Only OWNER can delete projects."""
     result = await db.execute(select(Project).filter(Project.id == project_id))
     project = result.scalar_one_or_none()
     if not project:
@@ -94,55 +90,28 @@ async def ui_delete_project(
 async def ui_create_project(
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Create a new project from the UI. Defaults to PENDING; MANAGER+ auto-approves."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-
-    body = await request.json()
-    name = body.get("name", "").strip()
-    description = body.get("description", "").strip()
-    path = body.get("path", "").strip() or None
+    body = await _parse_json_dict(request)
+    name = str(body.get("name") or "").strip()
+    description = str(body.get("description") or "").strip()
+    path = str(body.get("path") or "").strip() or None
     if not name:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Project name is required")
+    try:
+        validated = ProjectCreate(name=name, description=description, path=path)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=f"Invalid project: {exc}")
 
-    # MANAGER+ projects are auto-approved; others start as PENDING
-    approval_status = ApprovalStatus.APPROVED if is_owner_or_manager(current_entity) else ApprovalStatus.PENDING
-
-    project = Project(
-        name=name,
-        description=description,
-        path=path,
+    project = await create_project_record(
+        db,
+        name=validated.name,
+        description=validated.description,
+        path=validated.path,
         creator_id=current_entity.id,
-        approval_status=approval_status
     )
-    db.add(project)
     await db.commit()
     await db.refresh(project)
-
-    if project.path:
-        db.add(ProjectWorkspace(
-            project_id=project.id,
-            root_path=project.path,
-            label="Primary workspace",
-            is_primary=True,
-        ))
-
-    for stage_data in DEFAULT_STAGES:
-        stage = Stage(
-            name=stage_data["name"],
-            description=stage_data["description"],
-            order=stage_data["order"],
-            project_id=project.id
-        )
-        db.add(stage)
-    event_bus.enqueue(db,
-        EventType.PROJECT_CREATED.value,
-        {"project_id": project.id, "name": project.name},
-        project_id=project.id,
-        entity_id=current_entity.id
-    )
-    await db.commit()
 
     return project

@@ -31,7 +31,6 @@
           {% endif %}
         </div>
         <div class="board-project-meta">
-          <span class="badge {% if project.approval_status and project.approval_status.value == 'APPROVED' %}badge-success{% elif project.approval_status and project.approval_status.value == 'REJECTED' %}badge-blocked{% else %}badge-pending{% endif %}" title="Project approval status">{{ (project.approval_status.value | lower) if project.approval_status else 'pending' }}</span>
           <span title="Project workspace folder"><code id="project-path-label">{{ project.path or 'No folder selected' }}</code></span>
         </div>
       </div>
@@ -352,6 +351,15 @@
                 {% endif %}
               </div>
               {% endif %}
+              {% set launch_problem = launch_problem_by_task.get(task.id) %}
+              {% if launch_problem and stage.key != 'done' %}
+              <div class="task-launch-problem" role="status" onclick="event.stopPropagation()">
+                <span class="task-launch-problem-text" title="{{ launch_problem.error }}">&#9888; Agent not started: {{ launch_problem.error }}</span>
+                <button class="btn btn-sm btn-secondary" type="button"
+                  onclick="event.stopPropagation();retryLaunch({{ launch_problem.request_id }}, this)"
+                  aria-label="Retry starting the agent for task {{ task.title }}">Retry</button>
+              </div>
+              {% endif %}
               {% if git_pr_state %}
               <div class="task-git-pr-row">
                 {% if git_pr_state.state == 'request' %}
@@ -421,8 +429,19 @@
                   <button type="button" class="btn-link" onclick="refreshTaskGitDiff({{ task.id }})">Refresh diff</button>
                 </div>
                 <div id="task-git-diff-{{ task.id }}" class="task-git-diff" aria-live="polite"></div>
-                <h4 class="task-review-heading">Review decisions</h4>
-                <p class="task-review-guidance">Approve or reject the saved patch. Agent runs finish separately; this does not move the task or merge code.</p>
+                {% if stage.key in ['review', 'in_progress'] %}
+                <div class="task-decision" id="task-decision-{{ task.id }}">
+                  <h4 class="task-review-heading">Your decision</h4>
+                  <p class="task-review-guidance"><strong>Accept</strong> commits any uncommitted agent changes, merges the task branch into the branch checked out in your project folder, marks the task Done and removes the worktree. <strong>Send back</strong> returns the task to the agent with your notes.</p>
+                  <textarea class="task-review-note task-decision-note" aria-label="Notes for task {{ task.title }}" placeholder="Notes (required to send back)"></textarea>
+                  <div class="task-review-actions">
+                    <button type="button" class="btn btn-sm btn-primary" onclick="acceptTask({{ task.id }}, this)">Accept and merge</button>
+                    <button type="button" class="btn btn-sm task-review-reject" onclick="sendTaskBack({{ task.id }}, this)">Send back</button>
+                  </div>
+                </div>
+                {% endif %}
+                <h4 class="task-review-heading">Saved review snapshots</h4>
+                <p class="task-review-guidance">Approving or rejecting a snapshot records an opinion on that patch only.</p>
                 <div id="task-reviews-list-{{ task.id }}">
                   <p class="text-secondary" style="font-size:0.8rem;">Loading&hellip;</p>
                 </div>

@@ -117,9 +117,6 @@ def test_git_pr_request_is_review_only_current_revision_and_idempotent(monkeypat
         )
         assert project_response.status_code == 201, project_response.text
         project_id = project_response.json()["id"]
-        assert client.post(
-            f"/projects/{project_id}/approve", json={}, headers=headers
-        ).status_code == 200
         stages = {
             stage["name"]: stage["id"]
             for stage in client.get(f"/projects/{project_id}").json()["stages"]
@@ -159,13 +156,6 @@ def test_git_pr_request_is_review_only_current_revision_and_idempotent(monkeypat
         board = client.get(f"/ui/projects/{project_id}/board")
         assert board.status_code == 200
         assert 'aria-label="Request Git/PR handoff for task Ship current revision"' in board.text
-
-        worker_request = client.post(
-            f"/ui/tasks/{review['id']}/request-git-pr",
-            json={},
-            headers={"X-Entity-ID": str(agent_id)},
-        )
-        assert worker_request.status_code == 403
 
         first = client.post(
             f"/ui/tasks/{review['id']}/request-git-pr", json={}, headers=headers

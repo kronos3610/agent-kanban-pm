@@ -13,7 +13,7 @@ from agent_kanban_pm.models import (
 from agent_kanban_pm.schemas import (
     StagePolicyUpdate, StagePolicyResponse,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
@@ -24,7 +24,7 @@ router = APIRouter()
 async def list_stage_policies(
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
     result = await db.execute(select(StagePolicy).filter(StagePolicy.project_id == project_id))
     policies = result.scalars().all()
@@ -37,10 +37,8 @@ async def update_stage_policy(
     stage_id: int,
     update: StagePolicyUpdate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity or not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only managers can update stage policies")
 
     result = await db.execute(
         select(StagePolicy).filter(StagePolicy.project_id == project_id, StagePolicy.stage_id == stage_id)
@@ -102,10 +100,8 @@ async def update_stage_policy(
 async def seed_default_policies(
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity or not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only managers can seed stage policies")
 
     from agent_kanban_pm.runtime.stage_policy import seed_default_policies as _seed
     policies = await _seed(db, project_id)

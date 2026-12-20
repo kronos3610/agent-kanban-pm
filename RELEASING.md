@@ -26,7 +26,7 @@ enabled by the official publishing action.
    ```bash
    uv lock --check
    uv run --locked --extra dev pytest --timeout=60 --timeout-method=thread
-   uv run --locked --extra dev flake8 src tests --count --select=E9,F63,F7,F82
+   uv run --locked --extra dev flake8 src tests
    uv run --locked --extra dev python -m build
    uv run --locked --extra dev twine check dist/*
    ```

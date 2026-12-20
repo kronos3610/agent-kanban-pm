@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from sqlalchemy import select
 from agent_kanban_pm.db import init_db, async_session_maker, engine
 from agent_kanban_pm.models import Entity, EntityType, Role
-from agent_kanban_pm.routers import auth, entities, projects, tasks, stages, websockets, ui, agent_activity
+from agent_kanban_pm.routers import entities, projects, tasks, stages, websockets, ui, agent_activity
 from agent_kanban_pm.adapters import register_adapters
 from agent_kanban_pm.events import event_bus, EventType
 from agent_kanban_pm.runtime.adapter_loader import init_adapter_registry
@@ -19,6 +19,7 @@ from agent_kanban_pm.runtime.instance import get_port, get_api_base
 from agent_kanban_pm.runtime._version import __version__
 import logging
 import os
+import re
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +67,42 @@ async def _ensure_local_owner():
         db.add(owner)
         await db.commit()
         logger.info("Bootstrapped local owner: %s", name)
+
+
+async def _expire_orphaned_approvals() -> int:
+    """Close approval requests nobody can answer any more.
+
+    A prompt whose session has ended, or a role-level prompt left over from an
+    earlier run, would otherwise sit in "Needs me" forever.
+    """
+    from datetime import UTC, datetime, timedelta
+    from sqlalchemy import or_, update
+    from agent_kanban_pm.models import AgentApproval, AgentApprovalStatus, AgentSession
+
+    now = datetime.now(UTC)
+    ended_sessions = select(AgentSession.id).where(AgentSession.ended_at.is_not(None))
+    async with async_session_maker() as db:
+        result = await db.execute(
+            update(AgentApproval)
+            .where(
+                AgentApproval.status == AgentApprovalStatus.PENDING,
+                or_(
+                    AgentApproval.session_id.in_(ended_sessions),
+                    (AgentApproval.session_id.is_(None))
+                    & (AgentApproval.requested_at < now - timedelta(hours=24)),
+                ),
+            )
+            .values(
+                status=AgentApprovalStatus.EXPIRED,
+                resolved_at=now,
+                response_message="Expired: the session that asked is no longer running",
+            )
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
+    if result.rowcount:
+        logger.info("Expired %s approval request(s) with no live session", result.rowcount)
+    return result.rowcount or 0
 
 
 async def _heartbeat_sweeper():
@@ -125,15 +162,20 @@ async def _heartbeat_sweeper():
                 )
                 rows = result.all()
 
+                stale_agent_ids = []
                 for heartbeat, agent_name in rows:
                     threshold = adapter_thresholds.get(agent_name, global_default)
                     stale_time = (datetime.now(UTC) - timedelta(seconds=threshold)).replace(tzinfo=None)
-
                     if heartbeat.updated_at and heartbeat.updated_at < stale_time:
-                        active_session_result = await db.execute(
+                        stale_agent_ids.append(heartbeat.agent_id)
+
+                latest_active_by_agent = {}
+                if stale_agent_ids:
+                    active_sessions = (
+                        await db.execute(
                             select(AgentSession)
                             .filter(
-                                AgentSession.agent_id == heartbeat.agent_id,
+                                AgentSession.agent_id.in_(stale_agent_ids),
                                 AgentSession.ended_at.is_(None),
                                 AgentSession.status.in_([
                                     AgentSessionStatus.ACTIVE,
@@ -141,9 +183,18 @@ async def _heartbeat_sweeper():
                                     AgentSessionStatus.STARTING,
                                 ]),
                             )
-                            .order_by(AgentSession.last_seen_at.desc())
+                            .order_by(AgentSession.agent_id, AgentSession.last_seen_at.desc())
                         )
-                        active_session = active_session_result.scalars().first()
+                    ).scalars().all()
+                    for sess in active_sessions:
+                        latest_active_by_agent.setdefault(sess.agent_id, sess)
+
+                for heartbeat, agent_name in rows:
+                    threshold = adapter_thresholds.get(agent_name, global_default)
+                    stale_time = (datetime.now(UTC) - timedelta(seconds=threshold)).replace(tzinfo=None)
+
+                    if heartbeat.updated_at and heartbeat.updated_at < stale_time:
+                        active_session = latest_active_by_agent.get(heartbeat.agent_id)
                         if active_session:
                             status_type = (
                                 AgentStatusType.WAITING
@@ -232,7 +283,9 @@ async def _orphaned_session_sweeper(staleness_seconds: int = 300, interval_secon
       - Its runner no longer exists (if command was set)
     """
     from agent_kanban_pm.runtime.assignment_launcher import _tmux_session_name
-    from agent_kanban_pm.runtime.process_launcher import session_state
+    from agent_kanban_pm.runtime.process_launcher import kill_session, session_state
+    from agent_kanban_pm.runtime.session_streamer import _finalize_failed_session
+    from agent_kanban_pm.runtime.task_runner import receipt_state, runner_name
     from datetime import UTC, datetime, timedelta
     from agent_kanban_pm.models import AgentSession, AgentSessionStatus, Entity
 
@@ -242,40 +295,74 @@ async def _orphaned_session_sweeper(staleness_seconds: int = 300, interval_secon
             cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(seconds=staleness_seconds)
             async with async_session_maker() as db:
                 result = await db.execute(
-                    select(AgentSession).filter(
+                    select(AgentSession, Entity.name)
+                    .outerjoin(Entity, AgentSession.agent_id == Entity.id)
+                    .filter(
                         AgentSession.ended_at.is_(None),
                         AgentSession.last_seen_at < cutoff,
                     )
                 )
-                stale_sessions = result.scalars().all()
-                cleaned = 0
-                for session in stale_sessions:
-                    # Never infer success from a missing process. A live, exited, or
-                    # temporarily unobservable runner belongs to the streamer.
-                    if session.command and session.task_id:
-                        agent = await db.get(Entity, session.agent_id)
-                        if agent:
-                            from agent_kanban_pm.runtime.task_runner import runner_name, receipt_state
-                            if session.launch_spec_json and session.status == AgentSessionStatus.STARTING:
-                                continue
-                            tmux_name = runner_name(session, _tmux_session_name(agent.name, session.task_id))
-                            state = await asyncio.to_thread(receipt_state, session)
-                            if state is None or state.status == "missing":
-                                state = await asyncio.to_thread(session_state, tmux_name)
-                            if state.status != "missing":
-                                continue
+                candidates = result.all()
 
-                    session.status = AgentSessionStatus.ERROR
-                    session.ended_at = datetime.now(UTC).replace(tzinfo=None)
+            cleaned = 0
+            for session, agent_name in candidates:
+                if session.task_id is None and session.launch_spec_json:
+                    tmux_name = runner_name(session, "")
+                    if tmux_name:
+                        await asyncio.to_thread(kill_session, tmux_name)
+                    if await _finalize_failed_session(
+                        session, "", None, "Task was deleted while session was active."
+                    ):
+                        cleaned += 1
+                    continue
+
+                if session.command and session.task_id and agent_name:
+                    if session.launch_spec_json and session.status == AgentSessionStatus.STARTING:
+                        continue
+                    tmux_name = runner_name(session, _tmux_session_name(agent_name, session.task_id))
+                    state = await asyncio.to_thread(receipt_state, session)
+                    if state is None or state.status == "missing":
+                        state = await asyncio.to_thread(session_state, tmux_name)
+                    if state.status != "missing":
+                        continue
+
+                if await _finalize_failed_session(
+                    session, "", None, "Orphaned session timed out with no active runner."
+                ):
                     cleaned += 1
 
-                if cleaned:
-                    await db.commit()
-                    logger.info("Marked %d vanished orphaned sessions as ERROR (stale >%ds)", cleaned, staleness_seconds)
+            if cleaned:
+                logger.info("Marked %d vanished orphaned sessions as ERROR (stale >%ds)", cleaned, staleness_seconds)
         except asyncio.CancelledError:
             break
         except Exception as e:
             logger.error(f"Orphaned session sweeper error: {e}")
+
+
+async def _outbox_sweeper(ttl_hours: int = 24, interval_seconds: int = 3600):
+    """Background task: purge delivered OutboxEvent rows older than ttl_hours."""
+    from datetime import UTC, datetime, timedelta
+    from sqlalchemy import delete
+    from agent_kanban_pm.models import OutboxEvent
+
+    while True:
+        try:
+            await asyncio.sleep(interval_seconds)
+            cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=ttl_hours)
+            async with async_session_maker() as db:
+                result = await db.execute(
+                    delete(OutboxEvent).where(
+                        OutboxEvent.delivered_at.is_not(None),
+                        OutboxEvent.delivered_at < cutoff,
+                    )
+                )
+                if result.rowcount:
+                    await db.commit()
+                    logger.info("Purged %d delivered OutboxEvent rows", result.rowcount)
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"Outbox sweeper error: {e}")
 
 
 @asynccontextmanager
@@ -288,6 +375,7 @@ async def lifespan(app: FastAPI):
         pass
     # Bootstrap the single local human owner
     await _ensure_local_owner()
+    await _expire_orphaned_approvals()
     # Sync adapter registry to DB entities
     await init_adapter_registry()
     # Start event bus background worker
@@ -305,11 +393,12 @@ async def lifespan(app: FastAPI):
     streamer_task = asyncio.create_task(session_streamer_loop())
     # Purge stale PendingEvent rows for offline MCP agents
     event_sweeper_task = asyncio.create_task(_pending_event_sweeper())
-    # Mark orphaned sessions as DONE when tmux session is gone
+    # Mark orphaned sessions as ERROR when runner is gone
     session_sweeper_task = asyncio.create_task(_orphaned_session_sweeper())
+    outbox_sweeper_task = asyncio.create_task(_outbox_sweeper())
     yield
     # Shutdown
-    for t in (scheduler_task, sweeper_task, streamer_task, event_sweeper_task, session_sweeper_task):
+    for t in (scheduler_task, sweeper_task, streamer_task, event_sweeper_task, session_sweeper_task, outbox_sweeper_task):
         t.cancel()
         try:
             await t
@@ -317,6 +406,8 @@ async def lifespan(app: FastAPI):
             pass
     await event_bus.stop_async()
     event_bus.unsubscribe(EventType.TASK_ASSIGNED.value, request_launch)
+    from agent_kanban_pm.adapters import webhook_adapter
+    await webhook_adapter.close()
     await engine.dispose()
 
 app = FastAPI(
@@ -350,24 +441,10 @@ async def reference_handler(request, exc):
 # Mount static files
 app.mount("/static", StaticFiles(directory=str(static_dir())), name="static")
 
-# CORS middleware
-_port = get_port()
-_allowed_origins = [
-    f"http://localhost:{_port}",
-    f"http://127.0.0.1:{_port}",
-]
-if _port != 8000:
-    _allowed_origins.extend(["http://localhost:8000", "http://127.0.0.1:8000"])
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_allowed_origins,
-    allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization", "X-Entity-ID", "X-CSRF-Token"],
-)
-
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+_HTML_PAGE_RE = re.compile(
+    r"^/(?:$|ui/(?:projects(?:/\d+/(?:board|workbench|git|settings))?|users)/?$)"
+)
 
 
 def _unauthorized(detail: str = "Unauthorized: Invalid or missing Kanban Auth Token") -> JSONResponse:
@@ -377,7 +454,10 @@ def _unauthorized(detail: str = "Unauthorized: Invalid or missing Kanban Auth To
 @app.middleware("http")
 async def token_auth_middleware(request: Request, call_next):
     if os.getenv("KANBAN_TESTING") == "1":
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        return response
 
     path = request.url.path
     method = request.method.upper()
@@ -385,29 +465,31 @@ async def token_auth_middleware(request: Request, call_next):
     # Exempt public, static, and websocket endpoints. WebSocket routes verify
     # the Kanban token themselves before subscribing (see routers/websockets.py).
     if path == "/health" or path.startswith("/static") or path.startswith("/ws"):
-        return await call_next(request)
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        return response
 
     from agent_kanban_pm.runtime.instance import (
         get_auth_token,
+        get_browser_cookie_token,
         get_csrf_token,
         tokens_match,
     )
 
-    # /ui/api/* are JSON endpoints, not pages: they always require the token.
-    # HTML page GETs are exempt so a browser can load the UI and receive the
-    # auth cookie; every other request — including /ui/* mutations — requires
-    # the token.
-    is_ui_api = path.startswith("/ui/api")
-    is_html_route = (path == "/" or path.startswith("/ui")) and not is_ui_api
+    # Only explicit HTML page routes are exempt on safe GETs (so browser loads
+    # receive the derived cookie). All JSON APIs — including /ui/api/* and
+    # /ui/tasks/* — always require credentials.
+    is_html_route = bool(_HTML_PAGE_RE.match(path))
     is_safe = method in _SAFE_METHODS
-    token_required = is_ui_api or not (is_html_route and is_safe)
+    token_required = not (is_html_route and is_safe)
 
     if token_required:
         expected_token = get_auth_token()
 
         # Header credentials (X-Kanban-Token / Authorization) cannot be set by
         # a cross-origin webpage without passing CORS preflight, so they do
-        # not need CSRF protection.
+        # not need CSRF protection. Only the master token is accepted here.
         header_token = request.headers.get("x-kanban-token")
         auth_header = request.headers.get("authorization")
         if not header_token and auth_header:
@@ -416,15 +498,13 @@ async def token_auth_middleware(request: Request, call_next):
             else:
                 header_token = auth_header
 
-        # compare_digest keeps the comparison time independent of how many
-        # leading characters matched, so a caller cannot recover the token one
-        # byte at a time.
         if header_token:
             if not tokens_match(header_token, expected_token):
                 return _unauthorized()
         else:
             cookie_token = request.cookies.get("kanban-token")
-            if not tokens_match(cookie_token, expected_token):
+            browser_token = get_browser_cookie_token()
+            if not (tokens_match(cookie_token, browser_token) or tokens_match(cookie_token, expected_token)):
                 return _unauthorized()
             # Cookie-only auth is ambient (browsers attach cookies to any
             # same-site request, including forged form posts), so mutations
@@ -438,21 +518,39 @@ async def token_auth_middleware(request: Request, call_next):
                     )
 
     response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
 
-    # Set the auth cookie on HTML page loads so same-origin browser calls
-    # authenticate automatically. HttpOnly keeps it out of JS reach (the CSRF
-    # token travels via a meta tag instead); SameSite=strict blocks cross-site
-    # sending entirely.
+    # Set the derived browser auth cookie on HTML page loads so same-origin
+    # browser calls authenticate automatically without exposing the raw master
+    # token in Set-Cookie.
     if is_html_route and is_safe:
         response.set_cookie(
             key="kanban-token",
-            value=get_auth_token(),
+            value=get_browser_cookie_token(),
             path="/",
             samesite="strict",
             httponly=True,
         )
 
     return response
+
+
+# CORS middleware runs outside token_auth_middleware so preflight OPTIONS
+# requests are handled cleanly before auth checks.
+_port = get_port()
+_allowed_origins = [
+    f"http://localhost:{_port}",
+    f"http://127.0.0.1:{_port}",
+]
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "Authorization", "X-Entity-ID", "X-CSRF-Token"],
+)
 
 
 # Reject requests with a non-loopback Host header before routing. Browsers
@@ -474,7 +572,6 @@ if os.getenv("KANBAN_TESTING") != "1":
 
 # Include routers
 app.include_router(ui.router)
-app.include_router(auth.router)
 app.include_router(entities.router)
 app.include_router(projects.router)
 app.include_router(tasks.router)

@@ -4,6 +4,7 @@ import json
 import logging
 from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
 from agent_kanban_pm.db import async_session_maker
@@ -22,7 +23,6 @@ class CoordinationHandlers:
 
     async def _handle_record_decision(self, args: dict) -> dict:
         """Record a durable manager decision and rationale."""
-        self._require_role(Role.MANAGER)
         project_id = args["project_id"]
         affected_task_ids = args.get("affected_task_ids")
         affected_agent_ids = args.get("affected_agent_ids")
@@ -57,7 +57,6 @@ class CoordinationHandlers:
 
     async def _handle_claim_task(self, args: dict) -> dict:
         """Claim an active task lease."""
-        self._require_role(Role.WORKER)
         agent_id = self._target_agent_id(args)
         task_id = args["task_id"]
         now = datetime.now(UTC)
@@ -73,9 +72,9 @@ class CoordinationHandlers:
                     TaskLease.status == LeaseStatus.ACTIVE,
                     TaskLease.expires_at > now,
                     TaskLease.agent_id != agent_id,
-                )
+                ).order_by(TaskLease.id.asc()).limit(1)
             )
-            active = active_result.scalar_one_or_none()
+            active = active_result.scalars().first()
             if active:
                 return {"error": f"Task is already leased by agent {active.agent_id}", "lease_id": active.id}
 
@@ -99,7 +98,11 @@ class CoordinationHandlers:
                 expires_at=now + timedelta(seconds=max(60, args.get("ttl_seconds", 1800))),
             )
             db.add(lease)
-            await db.flush()
+            try:
+                await db.flush()
+            except IntegrityError:
+                await db.rollback()
+                return {"error": "Task lease was claimed concurrently"}
             event_bus.enqueue(db,
                 EventType.TASK_LEASE_UPDATED.value,
                 {
@@ -124,8 +127,6 @@ class CoordinationHandlers:
             lease = result.scalar_one_or_none()
             if not lease:
                 return {"error": "Lease not found"}
-            if lease.agent_id != self.caller_entity.id:
-                self._require_role(Role.MANAGER)
             lease.status = LeaseStatus.RELEASED
             lease.released_at = datetime.now(UTC)
             event_bus.enqueue(db,
@@ -140,8 +141,6 @@ class CoordinationHandlers:
     async def _handle_summarize_activity(self, args: dict) -> dict:
         """Store a summarized activity timeline entry."""
         agent_id = args.get("agent_id") or self.caller_entity.id
-        if agent_id != self.caller_entity.id:
-            self._require_role(Role.MANAGER)
         async with async_session_maker() as db:
             summary = ActivitySummary(
                 project_id=args["project_id"],
@@ -166,8 +165,6 @@ class CoordinationHandlers:
     async def _handle_log_contribution(self, args: dict) -> dict:
         """Record a GitHub/SCM contribution."""
         entity_id = args.get("entity_id") or self.caller_entity.id
-        if entity_id != self.caller_entity.id:
-            self._require_role(Role.MANAGER)
         async with async_session_maker() as db:
             contribution = UserContribution(
                 project_id=args["project_id"],

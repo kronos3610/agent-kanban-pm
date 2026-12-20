@@ -89,3 +89,21 @@ def test_an_unparseable_local_file_is_treated_as_oldest(dirs):
     adapter_loader.copy_bundled_adapters()
 
     assert yaml.safe_load((user / "demo.yaml").read_text(encoding="utf-8"))["version"] == "1.0"
+
+
+def test_doctor_reports_flags_the_cli_no_longer_lists(tmp_path, monkeypatch):
+    from agent_kanban_pm.runtime import doctor
+
+    cli = tmp_path / "fakeagent"
+    cli.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo "fakeagent 2.0"; exit 0; fi\n'
+        'echo "Usage: fakeagent [--prompt TEXT] [--auto-approve]"\n'
+    )
+    cli.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    doctor._help_text.cache_clear()
+
+    assert doctor.unknown_flags("fakeagent", ["--prompt={prompt}", "--full-auto", "{workspace}"]) == ["--full-auto"]
+    assert doctor.unknown_flags("fakeagent", ["--auto-approve"]) == []
+    assert doctor.unknown_flags("not-installed-cli", ["--anything"]) == []

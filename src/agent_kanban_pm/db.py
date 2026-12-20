@@ -3,10 +3,13 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy import select, text, event
 from sqlalchemy.pool import NullPool
 from agent_kanban_pm.models import Base
+import asyncio
+import contextlib
 import os
 import json
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
@@ -36,17 +39,23 @@ if DATABASE_URL.startswith("sqlite+aiosqlite:"):
 
 engine = create_async_engine(DATABASE_URL, **_ENGINE_KWARGS)
 
-@event.listens_for(engine.sync_engine, "connect")
-def set_sqlite_pragma(dbapi_connection, connection_record):
-    try:
-        cursor = dbapi_connection.cursor()
-        cursor.execute("PRAGMA foreign_keys=ON")
-        cursor.execute("PRAGMA journal_mode=WAL")
-        cursor.execute("PRAGMA synchronous=NORMAL")
-        cursor.execute("PRAGMA busy_timeout=10000")
-        cursor.close()
-    except Exception as e:
-        logger.debug("Failed to set SQLite PRAGMAs: %s", e)
+if DATABASE_URL.startswith("sqlite"):
+    @event.listens_for(engine.sync_engine, "connect")
+    def set_sqlite_pragma(dbapi_connection, connection_record):
+        cursor = None
+        try:
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA busy_timeout=10000")
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+        except Exception as e:
+            logger.debug("Failed to set SQLite PRAGMAs: %s", e)
+        finally:
+            if cursor is not None:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
 
 async_session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
@@ -60,37 +69,63 @@ async def get_db():
             await session.close()
 
 
+@contextlib.asynccontextmanager
+async def _sqlite_init_lock():
+    db_file = engine.url.database
+    if not DATABASE_URL.startswith("sqlite") or not db_file or db_file == ":memory:":
+        yield
+        return
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    lock_path = Path(db_file).with_name(f"{Path(db_file).name}.init.lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(lock_path, "a+", encoding="utf-8")
+    try:
+        await asyncio.to_thread(fcntl.flock, handle.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        handle.close()
+
+
 async def init_db():
     """Create or upgrade the database schema (see ``agent_kanban_pm.db_migrations``)."""
     from agent_kanban_pm import db_migrations
     from agent_kanban_pm.db_migrations.legacy import run_legacy_migrations
 
-    async with engine.begin() as conn:
-        if DATABASE_URL.startswith("sqlite"):
-            await conn.execute(text("PRAGMA journal_mode=WAL"))
-            await conn.execute(text("PRAGMA busy_timeout=5000"))
-            await conn.execute(text("PRAGMA foreign_keys=ON"))
-        state = await conn.run_sync(db_migrations.detect_state)
+    async with _sqlite_init_lock():
+        async with engine.begin() as conn:
+            if DATABASE_URL.startswith("sqlite"):
+                await conn.execute(text("PRAGMA busy_timeout=10000"))
+                await conn.execute(text("PRAGMA journal_mode=WAL"))
+                await conn.execute(text("PRAGMA foreign_keys=ON"))
+            state = await conn.run_sync(db_migrations.detect_state)
 
-    if state == "empty":
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-            await conn.run_sync(db_migrations.stamp, "head")
-    elif state == "legacy":
-        # Pre-Alembic database: add any new tables, run the frozen chain, then
-        # adopt Alembic at the baseline and apply anything newer.
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
-        await run_legacy_migrations(engine, async_session_maker)
-        async with engine.begin() as conn:
-            await conn.run_sync(db_migrations.stamp, db_migrations.BASELINE_REVISION)
-            await conn.run_sync(db_migrations.upgrade)
-    else:
-        async with engine.begin() as conn:
-            await conn.run_sync(db_migrations.upgrade)
+        if state == "empty":
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+                await conn.run_sync(db_migrations.stamp, "head")
+        elif state == "legacy":
+            # Pre-Alembic database: add any new tables, run the frozen chain, then
+            # adopt Alembic at the baseline and apply anything newer.
+            async with engine.begin() as conn:
+                await conn.run_sync(Base.metadata.create_all)
+            await run_legacy_migrations(engine, async_session_maker)
+            async with engine.begin() as conn:
+                await conn.run_sync(db_migrations.stamp, db_migrations.BASELINE_REVISION)
+                await conn.run_sync(db_migrations.upgrade)
+        else:
+            async with engine.begin() as conn:
+                await conn.run_sync(db_migrations.upgrade)
 
-    # Backfill: ensure every agent has at least one AgentConnection
-    await backfill_agent_connections()
+        # Backfill: ensure every agent has at least one AgentConnection
+        await backfill_agent_connections()
 
 
 async def backfill_agent_connections():

@@ -12,6 +12,7 @@ import logging
 from typing import Dict, List, Optional, Any
 
 from sqlalchemy import select, desc, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_kanban_pm.models import StagePolicy, ReviewMode, Stage, Project
@@ -89,7 +90,16 @@ async def seed_default_policies(db: AsyncSession, project_id: int) -> List[Stage
         db.add(policy)
         policies.append(policy)
 
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        existing_retry = (await db.execute(
+            select(StagePolicy).filter(StagePolicy.project_id == project_id)
+        )).scalars().all()
+        if existing_retry:
+            return list(existing_retry)
+        raise
     return policies
 
 
@@ -109,9 +119,9 @@ async def get_stage_policy_for_stage(
         select(StagePolicy).filter(
             StagePolicy.project_id == project_id,
             StagePolicy.stage_id == stage_id,
-        )
+        ).order_by(StagePolicy.id.asc()).limit(1)
     )
-    return result.scalar_one_or_none()
+    return result.scalars().first()
 
 
 def policy_roles(policy: Optional[StagePolicy]) -> List[str]:

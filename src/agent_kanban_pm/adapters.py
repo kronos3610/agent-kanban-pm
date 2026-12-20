@@ -14,10 +14,14 @@ listeners that CLI processes cannot maintain.
 """
 
 import asyncio
+import ipaddress
 import json
 import logging
+import os
+import socket
 from typing import Dict, Set, Optional, Any
 from datetime import UTC, datetime
+from urllib.parse import urlparse
 
 import httpx
 
@@ -73,7 +77,7 @@ class WebSocketAdapter:
 
         disconnected = set()
         failures = []
-        for ws in self._connections[entity_id]:
+        for ws in tuple(self._connections.get(entity_id, ())):
             try:
                 await ws.send_json(message)
             except Exception as exc:
@@ -98,8 +102,34 @@ class WebhookAdapter:
             self._client = httpx.AsyncClient(timeout=10.0)
         return self._client
 
+    async def _validate_webhook_url(self, webhook_url: str) -> None:
+        parsed = urlparse((webhook_url or "").strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("Invalid webhook URL scheme or hostname")
+        if os.getenv("KANBAN_ALLOW_PRIVATE_WEBHOOKS") == "1":
+            return
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        try:
+            infos = await asyncio.to_thread(
+                socket.getaddrinfo, parsed.hostname, port, type=socket.SOCK_STREAM
+            )
+        except OSError as exc:
+            raise ValueError(f"Could not resolve webhook host: {exc}") from exc
+        for _fam, _kind, _proto, _canon, sockaddr in infos:
+            ip = ipaddress.ip_address(sockaddr[0])
+            if (
+                ip.is_private
+                or ip.is_loopback
+                or ip.is_link_local
+                or ip.is_multicast
+                or ip.is_reserved
+                or ip.is_unspecified
+            ):
+                raise ValueError(f"Webhook target resolves to disallowed address: {ip}")
+
     async def send_webhook(self, webhook_url: str, payload: dict):
         """Send a POST request and fail the delivery until the receiver accepts it."""
+        await self._validate_webhook_url(webhook_url)
         client = await self._get_client()
         response = await client.post(
             webhook_url,

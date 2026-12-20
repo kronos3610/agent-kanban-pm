@@ -196,48 +196,71 @@ class EventBus:
     async def _renew_claim(self, event_ids: list[int], token: str):
         while True:
             await asyncio.sleep(10)
+            try:
+                async with async_session_maker() as db:
+                    await db.execute(update(OutboxEvent).where(
+                        OutboxEvent.id.in_(event_ids),
+                        OutboxEvent.claim_token == token,
+                        OutboxEvent.delivered_at.is_(None),
+                    ).values(claimed_at=datetime.now(UTC)))
+                    await db.commit()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Outbox claim renewal failed; continuing", exc_info=True)
+
+    async def _release_unprocessed_claims(self, event_ids: list[int], token: str):
+        if not event_ids:
+            return
+        try:
             async with async_session_maker() as db:
                 await db.execute(update(OutboxEvent).where(
                     OutboxEvent.id.in_(event_ids),
                     OutboxEvent.claim_token == token,
                     OutboxEvent.delivered_at.is_(None),
-                ).values(claimed_at=datetime.now(UTC)))
+                ).values(claimed_at=None, claim_token=None))
                 await db.commit()
+        except Exception:
+            logger.warning("Failed releasing outbox claims during shutdown", exc_info=True)
 
     async def dispatch_pending(self):
         event_ids, token = await self._claim_pending()
-        for event_id in event_ids:
-            async with async_session_maker() as db:
-                row = await db.get(OutboxEvent, event_id)
-                if row is None or row.claim_token != token or row.delivered_at is not None:
-                    continue
-                payload = json.loads(row.payload)
-            payload["event_id"] = event_id
-            error = None
-            renewal = asyncio.create_task(self._renew_claim(event_ids, token))
+        for idx, event_id in enumerate(event_ids):
             try:
-                await self._handle_event(payload)
-            except Exception as exc:
-                error = str(exc)
-                logger.exception("Event %s delivery failed", event_id)
-            finally:
-                renewal.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await renewal
-            async with async_session_maker() as db:
-                saved = await db.get(OutboxEvent, event_id)
-                if saved is None or saved.claim_token != token:
-                    continue
-                saved.attempts += 1
-                saved.last_error = error
-                saved.claimed_at = None
-                saved.claim_token = None
-                if error:
-                    saved.retry_at = datetime.now(UTC) + timedelta(seconds=min(60, 2 ** min(saved.attempts, 6)))
-                else:
-                    saved.retry_at = None
-                    saved.delivered_at = datetime.now(UTC)
-                await db.commit()
+                async with async_session_maker() as db:
+                    row = await db.get(OutboxEvent, event_id)
+                    if row is None or row.claim_token != token or row.delivered_at is not None:
+                        continue
+                    payload = json.loads(row.payload)
+                payload["event_id"] = event_id
+                error = None
+                renewal = asyncio.create_task(self._renew_claim(event_ids[idx:], token))
+                try:
+                    await self._handle_event(payload)
+                except Exception as exc:
+                    error = str(exc)
+                    logger.exception("Event %s delivery failed", event_id)
+                finally:
+                    renewal.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await renewal
+                async with async_session_maker() as db:
+                    saved = await db.get(OutboxEvent, event_id)
+                    if saved is None or saved.claim_token != token:
+                        continue
+                    saved.attempts += 1
+                    saved.last_error = error
+                    saved.claimed_at = None
+                    saved.claim_token = None
+                    if error:
+                        saved.retry_at = datetime.now(UTC) + timedelta(seconds=min(60, 2 ** min(saved.attempts, 6)))
+                    else:
+                        saved.retry_at = None
+                        saved.delivered_at = datetime.now(UTC)
+                    await db.commit()
+            except asyncio.CancelledError:
+                await self._release_unprocessed_claims(event_ids[idx:], token)
+                raise
         return len(event_ids)
 
     async def _process_events(self):

@@ -1104,3 +1104,7 @@ body.task-panel-open { overflow: hidden; }
     font-size: 0.82rem;
 }
 .done-override-audit-note { font-size: 0.8rem; }
+
+.task-launch-problem { display: flex; align-items: center; gap: 0.5rem; margin-top: 0.5rem; padding: 0.4rem 0.55rem; border: 1px solid #f59e0b; border-radius: var(--radius-sm); background: rgba(245, 158, 11, 0.1); font-size: 0.75rem; }
+.task-launch-problem-text { flex: 1; min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.task-decision { margin: 0.9rem 0; padding: 0.75rem; border: 1px solid var(--border-color); border-radius: var(--radius-sm); }

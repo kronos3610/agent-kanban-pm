@@ -40,7 +40,6 @@ def test_setup_queues_then_assigns_and_requires_a_real_session(monkeypatch, tmp_
         created = client.post("/projects", json={"name": "Phase 2 setup"}, headers=headers)
         assert created.status_code == 201, created.text
         project_id = created.json()["id"]
-        assert client.post(f"/projects/{project_id}/approve", json={}, headers=headers).status_code == 200
         updated = client.patch(
             f"/ui/projects/{project_id}/edit",
             json={"path": str(tmp_path)},

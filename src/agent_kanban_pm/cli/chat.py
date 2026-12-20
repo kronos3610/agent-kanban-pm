@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import List, Optional
 
+from pydantic import ValidationError
 import yaml
 
 from agent_kanban_pm.cli.chat_designer import (
@@ -157,7 +159,7 @@ def render_plan(plan: PlanV1) -> str:
 def _editor_cmd() -> List[str]:
     editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or ""
     if editor:
-        return editor.split()
+        return shlex.split(editor)
     for candidate in ("nano", "vi", "vim"):
         if shutil.which(candidate):
             return [candidate]
@@ -180,7 +182,12 @@ def edit_task(task: PlanTask) -> PlanTask:
         cmd = _editor_cmd() + [tmp_path]
         subprocess.run(cmd, check=False)
         with open(tmp_path, "r", encoding="utf-8") as fh:
-            updated = yaml.safe_load(fh) or {}
+            try:
+                updated = yaml.safe_load(fh) or {}
+            except yaml.YAMLError as exc:
+                raise DesignerError(f"invalid YAML in edited task: {exc}") from exc
+            if not isinstance(updated, dict):
+                raise DesignerError("edited task YAML must be a mapping")
     finally:
         try:
             os.unlink(tmp_path)
@@ -195,7 +202,10 @@ def edit_task(task: PlanTask) -> PlanTask:
         "acceptance": list(updated.get("acceptance", task.acceptance) or []),
         "depends_on": list(task.depends_on or []),
     }
-    return PlanTask(**merged)
+    try:
+        return PlanTask(**merged)
+    except ValidationError as exc:
+        raise DesignerError(f"invalid edited task fields: {exc}") from exc
 
 
 def drop_task(plan: PlanV1, drop_idx: int) -> PlanV1:
@@ -267,8 +277,8 @@ def commit_plan(
     if code == 200 and payload:
         return payload
     if code == 0:
-        raise SystemExit(f"Cannot reach server at {api_base}: {err}")
-    raise SystemExit(f"Commit failed: HTTP {code} {err[:500]}")
+        raise DesignerError(f"Cannot reach server at {api_base}: {err}")
+    raise DesignerError(f"Commit failed: HTTP {code} {err[:500]}")
 
 
 # ---------------------------------------------------------------------------
@@ -298,7 +308,16 @@ def _format_transcript(history: List[dict]) -> str:
     return "\n\n".join(out)
 
 
+def _resolve_owner_entity_id(api_base: str) -> Optional[int]:
+    code, payload, _ = _api_request(api_base, "GET", "/entities/me")
+    if code == 200 and isinstance(payload, dict) and payload.get("id"):
+        return int(payload["id"])
+    return None
+
+
 def run_chat(project_id: int, *, api_base: str, entity_id: Optional[int]) -> int:
+    if entity_id is None:
+        entity_id = _resolve_owner_entity_id(api_base)
     project = _fetch_project(api_base, project_id, entity_id)
     project_name = project.get("name") or f"project {project_id}"
     project_path = project.get("path") or "(no local path)"
@@ -381,11 +400,19 @@ def run_chat(project_id: int, *, api_base: str, entity_id: Optional[int]) -> int
                         "There are unanswered questions. Type 'r' to refine, "
                         "or type 'force' to commit anyway."
                     )
-                    confirm = input("> ").strip().lower()
+                    try:
+                        confirm = input("> ").strip().lower()
+                    except EOFError:
+                        confirm = ""
                     if confirm != "force":
                         continue
                 transcript = _format_transcript(history)
-                response = commit_plan(api_base, project_id, plan, transcript, entity_id)
+                try:
+                    response = commit_plan(api_base, project_id, plan, transcript, entity_id)
+                except DesignerError as exc:
+                    draft_path = save_draft(project_id, plan, history)
+                    print(f"\n[commit failed] {exc}\nDraft saved to {draft_path}", file=sys.stderr)
+                    continue
                 created = response.get("tasks", [])
                 print(f"\nCreated {len(created)} backlog cards:")
                 for t in created:
@@ -431,7 +458,7 @@ def run_chat(project_id: int, *, api_base: str, entity_id: Optional[int]) -> int
 
 
 def cmd_chat(args) -> None:
-    api_base = args.api_base or DEFAULT_API_BASE
+    api_base = args.api_base or _resolve_api_base()
     entity_id = args.entity_id
     if entity_id is None and os.environ.get("KANBAN_ENTITY_ID"):
         try:

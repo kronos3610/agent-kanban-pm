@@ -88,6 +88,8 @@ def read_task_git_diff(
         merge_base = _git(repo, "merge-base", base_ref, head)
         if merge_base.returncode == 0 and merge_base.stdout.strip():
             base = merge_base.stdout.strip()
+        else:
+            base = head
     else:
         base = head
     target = None if live_worktree else head

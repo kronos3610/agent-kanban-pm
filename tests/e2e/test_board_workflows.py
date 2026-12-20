@@ -121,7 +121,6 @@ def _prepare_board(api: httpx.Client) -> dict:
     )
     project_response.raise_for_status()
     project_id = project_response.json()["id"]
-    api.post(f"/projects/{project_id}/approve", json={}, headers=headers).raise_for_status()
 
     detail = api.get(f"/projects/{project_id}")
     detail.raise_for_status()
@@ -1383,7 +1382,8 @@ def test_phase5_plan_preview_cancel_and_selected_commit_once(
     page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
     page.locator("#plan-work-btn").click()
     input_box = page.locator("#chat-task-input")
-    input_box.fill("Build a small onboarding flow")
+    request = "Design the onboarding flow\nBuild the screens\nAdd tests\nWrite the docs"
+    input_box.fill(request)
     input_box.press("Enter")
     preview = page.locator("#plan-preview-modal")
     expect(preview).to_be_visible()
@@ -1392,7 +1392,7 @@ def test_phase5_plan_preview_cancel_and_selected_commit_once(
     preview.get_by_role("button", name="Cancel").click()
     expect(preview).to_be_hidden()
     expect(page.locator(".kanban-task-revamp")).to_have_count(1)
-    expect(input_box).to_have_value("Build a small onboarding flow")
+    expect(input_box).to_have_value(request)
 
     input_box.press("Enter")
     expect(preview).to_be_visible()
@@ -1689,3 +1689,39 @@ def test_launch_queue_controls_cancel_and_retry(page: Page, live_server: str, ap
     row.get_by_role("button", name="Retry").click()
     expect(row).to_contain_text("queued")
     assert actions == ["cancel", "retry"]
+
+
+def test_reviews_tab_can_send_a_task_back_and_accept_it(
+    page: Page, live_server: str, api: httpx.Client
+):
+    board = _prepare_board(api)
+    project_id = board["project_id"]
+    created = api.post(
+        "/tasks",
+        json={"title": "Finished work", "project_id": project_id, "stage_id": board["stages"]["Review"]},
+        headers=board["headers"],
+    )
+    created.raise_for_status()
+    task_id = created.json()["id"]
+
+    def stage_of_task() -> int:
+        return api.get(f"/tasks/{task_id}").json()["stage_id"]
+
+    page.goto(f"{live_server}/ui/projects/{project_id}/board?task={task_id}")
+    panel = page.locator("#task-detail-panel")
+    panel.get_by_role("tab", name="Reviews").click()
+    decision = panel.locator(f"#task-decision-{task_id}")
+    decision.get_by_role("button", name="Send back").click()
+    assert stage_of_task() == board["stages"]["Review"], "sending back without notes must do nothing"
+
+    decision.locator(".task-decision-note").fill("Cover the empty state")
+    decision.get_by_role("button", name="Send back").click()
+    expect(page.locator(".toast").filter(has_text="Sent back")).to_be_visible()
+    assert stage_of_task() == board["stages"]["In Progress"]
+
+    page.goto(f"{live_server}/ui/projects/{project_id}/board?task={task_id}")
+    panel = page.locator("#task-detail-panel")
+    panel.get_by_role("tab", name="Reviews").click()
+    panel.locator(f"#task-decision-{task_id}").get_by_role("button", name="Accept and merge").click()
+    expect(page.locator(".toast").filter(has_text="Task accepted")).to_be_visible()
+    assert stage_of_task() == board["stages"]["Done"]

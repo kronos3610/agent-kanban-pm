@@ -30,11 +30,7 @@ def test_integration():
         }, headers={"x-entity-id": str(human_id)})
         project = r.json()
         project_id = project["id"]
-        assert project["approval_status"] == "PENDING"
-
-        print("=== 4. Approve project ===")
-        r = client.post(f"/projects/{project_id}/approve", headers={"x-entity-id": str(human_id)})
-        assert r.json()["approval_status"] == "APPROVED"
+        assert "approval_status" not in project
 
         print("=== 5. Create task ===")
         r = client.post("/tasks", json={

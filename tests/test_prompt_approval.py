@@ -185,3 +185,17 @@ async def test_browser_menu_is_queued_once_and_decision_resumes_cli(
         assert approvals[-1].status == AgentApprovalStatus.PENDING
     assert len(sent) == 1
     session_streamer.reset_streamer()
+
+
+def test_idle_claude_input_box_is_not_a_menu():
+    idle = (
+        " ▐▛███▛█   Claude Code v2.1.278\n"
+        "▝▜██████▀  Opus 5 · Claude Pro\n"
+        "  ▝▝ ▝▝    ~/Desktop/project\n"
+        "  tmux detected · scroll with PgUp/PgDn\n"
+        "──────────────────────────────────────────────── ↯ ─\n"
+        "❯ Try \"fix typecheck errors\"\n"
+        "────────────────────────────────────────────────────\n"
+        "  ⏵⏵ auto mode on (shift+tab to cycle) · ← for agents\n"
+    )
+    assert detect_prompt(idle) is None

@@ -46,7 +46,7 @@ jobs:
     - name: Run release tests
       run: |
         pytest -q --timeout=60 --timeout-method=thread
-        flake8 src tests --count --select=E9,F63,F7,F82 --show-source --statistics
+        flake8 src tests
 
     - name: Build
       run: python -m build

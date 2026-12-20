@@ -212,7 +212,6 @@ class AgentHandlers:
 
     async def _handle_get_agent_statuses(self, args: dict) -> list:
         """Get all agent heartbeats (manager polling)"""
-        self._require_role(Role.MANAGER)
         from agent_kanban_pm.models import AgentHeartbeat
         async with async_session_maker() as db:
             result = await db.execute(

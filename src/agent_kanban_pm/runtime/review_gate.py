@@ -26,7 +26,19 @@ def is_reopening(current_stage, target_stage):
             and rank[target_stage.key] <= rank[current_stage.key])
 
 
-async def completion_blocker(db, session, task, current_stage, target_stage, *, actor=None):
+_UNSET = object()
+
+
+async def completion_blocker(
+    db,
+    session,
+    task,
+    current_stage,
+    target_stage,
+    *,
+    actor=None,
+    precomputed_evidence=_UNSET,
+):
     """Return a reason rather than silently treating configured gates as passed."""
     policies = list((await db.execute(select(StagePolicy).where(
         StagePolicy.project_id == task.project_id,
@@ -76,11 +88,16 @@ async def completion_blocker(db, session, task, current_stage, target_stage, *, 
         context = await gather_transition_context(db, task.id, task.project_id, work_revision=session.work_revision)
         if context['is_critical'] or not context['has_diff_review']:
             return 'A current diff review or human decision is required'
-        from agent_kanban_pm.services.coordination import review_evidence
-        try:
-            evidence = await review_evidence(db, task.project_id, task.id)
-        except Exception:
-            return 'The approved review snapshot can no longer be verified'
+        if precomputed_evidence is not _UNSET:
+            if isinstance(precomputed_evidence, Exception) or precomputed_evidence is None:
+                return 'The approved review snapshot can no longer be verified'
+            evidence = precomputed_evidence
+        else:
+            from agent_kanban_pm.services.coordination import review_evidence
+            try:
+                evidence = await review_evidence(db, task.project_id, task.id)
+            except Exception:
+                return 'The approved review snapshot can no longer be verified'
         if evidence["diff_sha256"] != context["diff_sha256"]:
             return 'The implementation diff changed after review approval'
     required = set(json.loads(source_policy.required_outputs_json or '[]')) if source_policy else set()
@@ -96,7 +113,17 @@ async def completion_blocker(db, session, task, current_stage, target_stage, *, 
         if "test_result" in claimed and role == "test" and row.status == AgentSessionStatus.DONE and row.exit_code in (None, 0):
             provided.add("test_result")
         if "final_summary" in claimed and role == "git_pr" and row.status == AgentSessionStatus.DONE and row.exit_code in (None, 0) and row.handoff_summary:
-            provided.add("final_summary")
+            artifacts = _json_list(row.handoff_artifacts_json)
+            if any(
+                isinstance(artifact, dict)
+                and artifact.get("kind") == "pull_request"
+                and artifact.get("state") == "merged"
+                and artifact.get("verified_at")
+                and row.work_revision
+                and artifact.get("head_revision") == row.work_revision
+                for artifact in artifacts
+            ):
+                provided.add("final_summary")
         if "diff_review_result" in claimed and role == "diff_review":
             if review_context is None:
                 from agent_kanban_pm.runtime.stage_policy import gather_transition_context

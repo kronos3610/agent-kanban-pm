@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, Mapping, Optional
@@ -77,25 +78,31 @@ def _tmux_paste_text(session_name: str, text: str, *, check: bool) -> bool:
     tmux cannot do stdin buffering, so the caller can fall back to
     send-keys chunks. Requires tmux >= 3.2 for `load-buffer -`.
     """
+    buffer_name = f"kanban-{uuid.uuid4().hex[:12]}"
     try:
         result = subprocess.run(
-            ["tmux", "load-buffer", "-"],
+            ["tmux", "load-buffer", "-b", buffer_name, "-"],
             input=text.encode("utf-8"),
             capture_output=True,
             timeout=10,
         )
         if result.returncode != 0:
             raise subprocess.CalledProcessError(
-                result.returncode, ["tmux", "load-buffer", "-"], stderr=result.stderr
+                result.returncode, ["tmux", "load-buffer", "-b", buffer_name, "-"], stderr=result.stderr
             )
         subprocess.run(
-            ["tmux", "paste-buffer", "-t", session_name, "-d"],
+            ["tmux", "paste-buffer", "-b", buffer_name, "-t", session_name, "-d"],
             capture_output=True,
             check=True,
             timeout=10,
         )
         return True
     except Exception as exc:
+        subprocess.run(
+            ["tmux", "delete-buffer", "-b", buffer_name],
+            capture_output=True,
+            timeout=3,
+        )
         if check:
             raise
         logger.debug("tmux paste-buffer fallback to send-keys for %s: %s", session_name, exc)
@@ -189,27 +196,31 @@ def start_tmux_session(
         check=True,
         timeout=10,
     )
-    # Keep the pane after the CLI exits so the streamer can capture its final
-    # output and read pane_dead_status. Set this before starting the CLI.
-    subprocess.run(
-        ["tmux", "set-option", "-t", session_name, "remain-on-exit", "on"],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
-    env_prefix = shell_env_prefix(env or os.environ)
-    command = shell_command(args)
-    # Replace the bootstrap shell so tmux observes the CLI process exit.
-    command = f"exec {command}"
-    if env_prefix:
-        command = f"{env_prefix} {command}"
-    tmux_send_literal(session_name, command, check=True)
-    subprocess.run(
-        ["tmux", "send-keys", "-t", session_name, "Enter"],
-        capture_output=True,
-        check=True,
-        timeout=10,
-    )
+    try:
+        # Keep the pane after the CLI exits so the streamer can capture its final
+        # output and read pane_dead_status. Set this before starting the CLI.
+        subprocess.run(
+            ["tmux", "set-option", "-t", session_name, "remain-on-exit", "on"],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        env_prefix = shell_env_prefix(env or os.environ)
+        command = shell_command(args)
+        # Replace the bootstrap shell so tmux observes the CLI process exit.
+        command = f"exec {command}"
+        if env_prefix:
+            command = f"{env_prefix} {command}"
+        tmux_send_literal(session_name, command, check=True)
+        subprocess.run(
+            ["tmux", "send-keys", "-t", session_name, "Enter"],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+    except Exception:
+        tmux_kill_session(session_name)
+        raise
 
 
 # ---------------------------------------------------------------------------
@@ -257,7 +268,7 @@ def start_session(
     kill_existing: bool = True,
 ) -> None:
     """Spawns a background process session (using tmux if available, else PTY)."""
-    if kill_existing and has_session(session_name):
+    if kill_existing and session_state(session_name).status != "missing":
         kill_session(session_name)
 
     if tmux_available():

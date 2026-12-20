@@ -2,12 +2,13 @@
 
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.models import (
-    Project, Role,
+    Project, ProjectWorkspace, Role,
     AgentSession, AgentSessionStatus, AgentActivity, ActivityType
 )
 from agent_kanban_pm.events import event_bus, EventType
@@ -32,6 +33,10 @@ class SessionHandlers:
             workspace_path = args.get("workspace_path") or project.path
             if not workspace_path:
                 return {"error": "workspace_path is required when the project has no path"}
+            if args.get("workspace_path"):
+                from agent_kanban_pm.routers.agent_activity.sessions import _workspace_is_allowed_for_project
+                if not await _workspace_is_allowed_for_project(db, project, workspace_path):
+                    return {"error": "workspace_path must reside inside a registered project workspace or worktree"}
 
             task_id = args.get("task_id")
             if task_id is not None:
@@ -115,10 +120,14 @@ class SessionHandlers:
             session = result.scalar_one_or_none()
             if not session:
                 return {"error": "Session not found"}
-            if session.agent_id != self.caller_entity.id:
-                self._require_role(Role.MANAGER)
 
-            session.status = AgentSessionStatus(status_value)
+            next_status = AgentSessionStatus(status_value)
+            if session.launch_spec_json and next_status == AgentSessionStatus.DONE:
+                return {
+                    "error": "Runtime-managed sessions must complete via verified handoff, not end_agent_session"
+                }
+
+            session.status = next_status
             session.last_seen_at = datetime.now(UTC)
             if session.status in (AgentSessionStatus.DONE, AgentSessionStatus.ERROR):
                 session.ended_at = datetime.now(UTC)

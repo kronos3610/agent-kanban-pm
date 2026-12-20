@@ -4,7 +4,7 @@
         if (!pre) return;
         try {
             var resp = await fetch('/agents/tasks/' + taskId + '/active-session', {
-                headers: {'X-Entity-ID': CURRENT_ENTITY_ID || ''}
+                headers: window.entityHeaders()
             });
             if (!resp.ok) throw new Error('Could not load task session');
             var session = await resp.json();
@@ -33,7 +33,7 @@
     async function fetchTaskApprovals(taskId) {
         try {
             var resp = await fetch('/agents/approvals?task_id=' + taskId + '&status_filter=pending&limit=20', {
-                headers: {'X-Entity-ID': CURRENT_ENTITY_ID || ''}
+                headers: window.entityHeaders()
             });
             if (!resp.ok) return;
             var approvals = await resp.json();
@@ -95,7 +95,7 @@
         return '<div class="insight-item">' +
             '<div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem;">' +
             '<span class="insight-title">' + escapeHtml(a.title) + '</span>' +
-            '<span style="background:' + color + ';color:#111;padding:0.1rem 0.5rem;border-radius:1rem;font-size:0.7rem;font-weight:700;">' + a.status + '</span></div>' +
+            '<span style="background:' + color + ';color:#111;padding:0.1rem 0.5rem;border-radius:1rem;font-size:0.7rem;font-weight:700;">' + escapeHtml(a.status) + '</span></div>' +
             '<div class="activity-detail">' + escapeHtml(a.approval_type) + ' · agent #' + a.agent_id + (a.task_id ? ' · task #' + a.task_id : '') + (a.session_id ? ' · session #' + a.session_id : '') + '</div>' +
             '<div style="margin-top:0.35rem;font-size:0.8rem;">' + escapeHtml(a.message) + '</div>' +
             '<div class="insight-meta">' + time + '</div>' +

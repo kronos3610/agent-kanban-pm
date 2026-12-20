@@ -338,7 +338,6 @@ async def test_conditional_review_requires_current_noncritical_approval(chain, e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('interface', ['rest', 'mcp'])
 async def test_review_request_records_implementation_revision(chain, interface):
-    from types import SimpleNamespace
     from agent_kanban_pm.models import DiffReview
     from agent_kanban_pm.routers.agent_activity import create_diff_review
     from agent_kanban_pm.schemas import DiffReviewCreate
@@ -352,7 +351,9 @@ async def test_review_request_records_implementation_revision(chain, interface):
             review = await create_diff_review(worker.project_id, DiffReviewCreate(**args), db=db, current_entity=agent)
             review_id = review.id
         else:
-            result = await KanbanMCPServer._handle_request_diff_review(SimpleNamespace(caller_entity=agent), args)
+            srv = KanbanMCPServer.__new__(KanbanMCPServer)
+            srv.caller_entity = agent
+            result = await srv._handle_request_diff_review(args)
             review_id = result['review_id']
     async with async_session_maker() as db:
         assert (await db.get(DiffReview, review_id)).work_revision == worker.work_revision

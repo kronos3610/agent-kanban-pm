@@ -11,7 +11,7 @@ from agent_kanban_pm.db import get_db
 from agent_kanban_pm.models import (
     AgentSession, Entity, Task, AgentSessionStatus, TaskLease, LeaseStatus, LaunchRequest,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
@@ -40,10 +40,8 @@ async def list_launch_requests(
     project_id: Optional[int] = None, status_filter: Optional[str] = None,
     include_archived: bool = False, limit: int = 100,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity or not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=403, detail="Manager access required")
     query = select(LaunchRequest).join(Task, Task.id == LaunchRequest.task_id)
     if project_id is not None:
         query = query.where(Task.project_id == project_id)
@@ -59,10 +57,8 @@ async def list_launch_requests(
 async def cancel_launch_request(
     request_id: int, action: LaunchQueueAction = LaunchQueueAction(),
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity or not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=403, detail="Manager access required")
     row = await db.get(LaunchRequest, request_id)
     if row is None:
         raise HTTPException(status_code=404, detail="Launch request not found")
@@ -75,7 +71,7 @@ async def cancel_launch_request(
     if session is not None and session.ended_at is None:
         from agent_kanban_pm.runtime.task_runner import receipt_state
         receipt = await asyncio.to_thread(receipt_state, session)
-        if session.status != AgentSessionStatus.STARTING or receipt.status != "missing":
+        if session.status != AgentSessionStatus.STARTING or (receipt is not None and receipt.status != "missing"):
             raise HTTPException(status_code=409, detail="A started session must be stopped through session controls")
         now = datetime.now(UTC)
         session.status = AgentSessionStatus.ERROR
@@ -105,10 +101,8 @@ async def cancel_launch_request(
 async def retry_launch_request(
     request_id: int, action: LaunchQueueAction = LaunchQueueAction(),
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity or not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=403, detail="Manager access required")
     old = await db.get(LaunchRequest, request_id)
     if old is None:
         raise HTTPException(status_code=404, detail="Launch request not found")
@@ -142,10 +136,8 @@ async def retry_launch_request(
 @router.post("/launch-requests/cleanup")
 async def cleanup_launch_requests(
     older_than_days: int = 30, db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity or not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=403, detail="Manager access required")
     cutoff = datetime.now(UTC) - timedelta(days=max(1, older_than_days))
     rows = list((await db.execute(select(LaunchRequest).where(
         LaunchRequest.status.in_(["completed", "failed", "cancelled"]),

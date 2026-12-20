@@ -26,7 +26,6 @@ from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.models import (
     Entity, Role
 )
-from agent_kanban_pm.auth import ROLE_LEVELS, get_effective_role
 from agent_kanban_pm.mcp.handlers.agents import AgentHandlers
 from agent_kanban_pm.mcp.handlers.approvals import ApprovalHandlers
 from agent_kanban_pm.mcp.handlers.coordination import CoordinationHandlers
@@ -124,21 +123,11 @@ class KanbanMCPServer(
             logger.info(f"MCP authenticated as {entity.name} (role={entity.role.value})")
             return entity
 
-    def _require_role(self, min_role: Role):
-        """Check if the authenticated caller has at least the required role."""
-        entity = self.caller_entity
-        if not entity:
-            raise PermissionError("Not authenticated")
-        effective = get_effective_role(entity)
-        if ROLE_LEVELS.get(effective, 0) < ROLE_LEVELS.get(min_role, 0):
-            raise PermissionError(f"Insufficient permissions. Required: {min_role.value}, have: {effective.value}")
-
     def _target_agent_id(self, args: dict) -> int:
         """Return the allowed agent target for a tool call."""
         requested = args.get("agent_id")
         if requested is None or requested == self.caller_entity.id:
             return self.caller_entity.id
-        self._require_role(Role.MANAGER)
         return requested
 
     def setup_handlers(self):
@@ -146,7 +135,10 @@ class KanbanMCPServer(
 
         async def list_tools() -> list[Tool]:
             """List available MCP tools for agents"""
-            return build_tools(Tool)
+            import os
+            from agent_kanban_pm.mcp.tool_schemas import resolve_profile
+            profile = resolve_profile(self._caller_role, os.environ.get("KANBAN_MCP_TOOLS"))
+            return build_tools(Tool, profile)
 
         async def call_tool(name: str, arguments: Any) -> Sequence[TextContent]:
             """Handle tool calls from agents"""

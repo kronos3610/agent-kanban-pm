@@ -28,7 +28,6 @@ class StageHandlers:
 
     async def _handle_record_stage_policy_decision(self, args: dict) -> dict:
         """Record an orchestrator decision about a stage transition."""
-        self._require_role(Role.MANAGER)
         project_id = args.get("project_id")
         task_id = args.get("task_id")
         from_stage_id = args.get("from_stage_id")

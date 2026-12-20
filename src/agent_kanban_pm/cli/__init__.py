@@ -64,9 +64,10 @@ def cmd_init(args):
     manager_candidates = []
     for i, a in enumerate(adapters, 1):
         roles = ", ".join(a.roles)
-        marker = " [can be manager]" if "manager" in a.roles else ""
+        is_mgr = bool({"manager", "orchestrator"} & set(a.roles))
+        marker = " [can be manager]" if is_mgr else ""
         print(f"  {i}. {a.display_name} (roles: {roles}){marker}")
-        if "manager" in a.roles:
+        if is_mgr:
             manager_candidates.append(a)
 
     if hidden:
@@ -75,7 +76,7 @@ def cmd_init(args):
         print("  Assign one explicitly with `kanban roles assign` if you still have access.")
 
     if not manager_candidates:
-        print("\nNo agent declares 'manager' role. Using first agent as fallback.")
+        print("\nNo agent declares 'manager' or 'orchestrator' role. Using first agent as fallback.")
         manager_candidates = adapters[:1]
 
     print(f"\nSelect orchestrator agent (default: {manager_candidates[0].display_name}):")
@@ -255,7 +256,7 @@ def cmd_daemon_stop(args):
 
 
 def cmd_run(args):
-    """Start the full local system: server + UI + role supervisor."""
+    """Start the server and UI. Agents start per task; standing role sessions are opt-in."""
     if sys.platform == "win32":
         raise SystemExit(
             "kanban run is supported on Linux and macOS. On Windows, run it inside WSL."
@@ -268,8 +269,9 @@ def cmd_run(args):
     default_api_base = info["api_base"]
 
     port = args.port or default_port
-    api_base = args.api_base or default_api_base
-    no_supervisor = args.no_supervisor
+    api_base = args.api_base or get_api_base(port)
+    with_supervisor = bool(getattr(args, "supervisor", False) or getattr(args, "all_roles", False))
+    all_roles = bool(getattr(args, "all_roles", False))
 
     from agent_kanban_pm.runtime.adapter_loader import copy_bundled_adapters
     copy_bundled_adapters()
@@ -289,16 +291,19 @@ def cmd_run(args):
     server_proc = None
     supervisor = None
 
-    def _shutdown(signum=None, frame=None):
-        print("\nShutting down...")
+    def _cleanup():
         if supervisor:
             supervisor.stop()
-        if server_proc:
+        if server_proc and server_proc.poll() is None:
             server_proc.terminate()
             try:
                 server_proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 server_proc.kill()
+
+    def _shutdown(signum=None, frame=None):
+        print("\nShutting down...")
+        _cleanup()
         sys.exit(0)
 
     signal.signal(signal.SIGINT, _shutdown)
@@ -327,10 +332,10 @@ def cmd_run(args):
     print(f"API: {api_base}")
     print(f"UI:  http://localhost:{port}")
 
-    if not no_supervisor:
+    if with_supervisor:
         from agent_kanban_pm.runtime.role_supervisor import RoleSupervisor
         supervisor = RoleSupervisor(api_base=api_base)
-        supervisor.start()
+        supervisor.start(only_roles=None if all_roles else ["orchestrator"])
 
         if supervisor.sessions:
             print(f"\nRole sessions started ({len(supervisor.sessions)}):")
@@ -339,7 +344,7 @@ def cmd_run(args):
                 print(f"  {role_name:16s} -> {session.agent} ({session_info})")
 
             if shutil.which("tmux"):
-                print("\nAttach to sessions with: tmux attach -t kanban-<role>")
+                print(f"\nAttach to sessions with: tmux attach -t {info['tmux_prefix']}-<role>")
                 print("List all sessions:      tmux list-sessions")
         else:
             print("\nNo role sessions configured. Run 'kanban init' for setup.")
@@ -347,7 +352,8 @@ def cmd_run(args):
         monitor_thread = threading.Thread(target=supervisor.wait, daemon=True)
         monitor_thread.start()
     else:
-        print("\nSupervisor skipped (--no-supervisor).")
+        print("\nAgents start when a task is assigned and started.")
+        print("For a standing orchestrator session, run: kanban run --supervisor")
 
     print(f"\n{'=' * 60}")
     print("Kanban runtime is ready.")
@@ -359,6 +365,8 @@ def cmd_run(args):
         server_proc.wait()
     except KeyboardInterrupt:
         _shutdown()
+    finally:
+        _cleanup()
 
 
 def cmd_roles_list(args):
@@ -482,9 +490,9 @@ def cmd_audit(args):
     import json as _json
     from datetime import datetime, timedelta, UTC
 
-    from sqlalchemy import select, desc
+    from sqlalchemy import select, desc, func
     from agent_kanban_pm.db import async_session_maker
-    from agent_kanban_pm.models import AgentActivity, Entity, ActivityType
+    from agent_kanban_pm.models import AgentActivity, Entity
 
     async def _run():
         from agent_kanban_pm import db
@@ -502,6 +510,17 @@ def cmd_audit(args):
         if args.since:
             cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=args.since)
             query = query.filter(AgentActivity.created_at >= cutoff)
+        if args.agent:
+            wanted = args.agent.lower()
+            query = query.filter(
+                AgentActivity.agent_id.in_(
+                    select(Entity.id).where(func.lower(Entity.name) == wanted)
+                )
+            )
+        if args.auto:
+            query = query.filter(
+                func.json_extract(AgentActivity.payload_json, "$.autonomy") == AUTONOMY_AUTO
+            )
 
         async with async_session_maker() as session:
             rows = (await session.execute(query.limit(args.limit))).scalars().all()
@@ -517,12 +536,6 @@ def cmd_audit(args):
                 return _json.loads(row.payload_json).get("autonomy", "") or ""
             except (ValueError, TypeError):
                 return ""
-
-        if args.agent:
-            wanted = args.agent.lower()
-            rows = [r for r in rows if agent_names.get(r.agent_id, "").lower() == wanted]
-        if args.auto:
-            rows = [r for r in rows if _autonomy(r) == AUTONOMY_AUTO]
 
         if args.json:
             print(_json.dumps([
@@ -581,6 +594,174 @@ def cmd_audit(args):
     asyncio.run(_run())
 
 
+
+def cmd_doctor(args):
+    """Check that every assigned agent CLI can be launched."""
+    from agent_kanban_pm.runtime.doctor import FAIL, OK, WARN, run_doctor
+    marks = {OK: "ok  ", WARN: "warn", FAIL: "FAIL"}
+    general, reports = run_doctor()
+    print("Environment")
+    for finding in general:
+        print(f"  [{marks[finding.level]}] {finding.message}")
+    if reports:
+        print("\nRoles")
+    for report in reports:
+        print(f"  {report.role} -> {report.agent} [{marks[report.level].strip()}]")
+        for finding in report.findings:
+            print(f"      [{marks[finding.level]}] {finding.message}")
+    levels = [f.level for f in general] + [r.level for r in reports]
+    failed = levels.count(FAIL)
+    warned = levels.count(WARN)
+    print(f"\n{failed} failing, {warned} with warnings, {levels.count(OK)} ok.")
+    if failed:
+        sys.exit(1)
+
+
+def _worktree_rows():
+    """Describe every task worktree under ~/.kanban/worktrees."""
+    import asyncio
+    import re
+    from pathlib import Path
+    from sqlalchemy import select
+    from agent_kanban_pm.db import async_session_maker
+    from agent_kanban_pm.models import AgentSession, Project, Stage, Task
+
+    root = Path.home() / ".kanban" / "worktrees"
+    found = []
+    if root.is_dir():
+        for project_dir in sorted(root.glob("project-*")):
+            for path in sorted(p for p in project_dir.iterdir() if p.is_dir()):
+                project_match = re.fullmatch(r"project-(\d+)", project_dir.name)
+                task_match = re.match(r"task-(\d+)-", path.name)
+                found.append({
+                    "path": path,
+                    "project_id": int(project_match.group(1)) if project_match else None,
+                    "task_id": int(task_match.group(1)) if task_match else None,
+                })
+
+    async def _facts():
+        from agent_kanban_pm import db as db_module
+        db_module.engine.echo = False
+        async with async_session_maker() as db:
+            projects = {p.id: p for p in (await db.execute(select(Project))).scalars()}
+            tasks = {t.id: t for t in (await db.execute(select(Task))).scalars()}
+            stages = {s.id: s for s in (await db.execute(select(Stage))).scalars()}
+            active = {
+                str(Path(p).resolve()) for p in (await db.execute(
+                    select(AgentSession.workspace_path).where(
+                        AgentSession.ended_at.is_(None), AgentSession.workspace_path.is_not(None))
+                )).scalars()
+            }
+            return projects, tasks, stages, active
+
+    projects, tasks, stages, active = asyncio.run(_facts())
+    for row in found:
+        path = row["path"]
+        project = projects.get(row["project_id"])
+        task = tasks.get(row["task_id"])
+        if task is not None and project is not None and task.project_id != project.id:
+            task = None
+        stage = stages.get(task.stage_id) if task and task.stage_id else None
+        status = subprocess.run(
+            ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all"],
+            capture_output=True, text=True,
+        ) if shutil.which("git") and (path / ".git").exists() else None
+        if status is None or status.returncode != 0:
+            changes = None
+        else:
+            changes = [line for line in status.stdout.splitlines() if line[3:] != "STATUS.md"]
+        size = subprocess.run(["du", "-sk", str(path)], capture_output=True, text=True)
+        row.update({
+            "project": project, "task": task,
+            "running": str(path.resolve()) in active,
+            "dirty": changes is None or bool(changes),
+            "is_git": changes is not None,
+            "size_mb": int(size.stdout.split()[0]) // 1024 if size.returncode == 0 and size.stdout else 0,
+        })
+        # Worktree folders are shared by every Kanban database on this machine,
+        # and project ids repeat across them. Trust a folder only when Git
+        # confirms it is a worktree of this database's project.
+        belongs = False
+        if project is not None and project.path and row["is_git"]:
+            def common_dir(where):
+                out = subprocess.run(
+                    ["git", "-C", str(where), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                    capture_output=True, text=True,
+                )
+                return Path(out.stdout.strip()).resolve() if out.returncode == 0 and out.stdout.strip() else None
+            mine = common_dir(project.path)
+            belongs = mine is not None and mine == common_dir(path)
+        row["belongs"] = belongs
+        if row["running"]:
+            row["state"] = "in use"
+        elif not belongs:
+            row["state"] = "not from this database"
+        elif task is None:
+            row["state"] = "orphaned (task deleted)"
+        elif stage is not None and stage.key == "done":
+            row["state"] = "task done"
+        else:
+            row["state"] = f"task in {stage.name if stage else 'no stage'}"
+        row["spare"] = belongs and not row["running"] and (
+            task is None or (stage is not None and stage.key == "done"))
+    return found
+
+
+def cmd_worktrees_list(args):
+    rows = _worktree_rows()
+    if not rows:
+        print("No task worktrees under ~/.kanban/worktrees.")
+        return
+    print(f"{'Size':>8}  {'State':<28} {'Changes':<12} Path")
+    print("-" * 100)
+    for row in rows:
+        changes = "not git" if not row["is_git"] else "uncommitted" if row["dirty"] else "clean"
+        print(f"{row['size_mb']:>6}MB  {row['state']:<28} {changes:<12} {row['path']}")
+    spare = [r for r in rows if r["spare"]]
+    print(f"\n{len(rows)} worktree(s), {sum(r['size_mb'] for r in rows)} MB. "
+          f"{len(spare)} no longer needed ({sum(r['size_mb'] for r in spare)} MB): kanban worktrees prune")
+    foreign = [r for r in rows if not r["belongs"] and not r["running"]]
+    if foreign:
+        print(f"{len(foreign)} not from this database ({sum(r['size_mb'] for r in foreign)} MB). They may belong to "
+              "another Kanban instance or a deleted project; inspect them, then: kanban worktrees prune --force")
+
+
+def cmd_worktrees_prune(args):
+    """Delete worktrees whose task is done or gone. Uncommitted work is kept unless --force."""
+    from agent_kanban_pm.runtime.workspaces import ownership_path
+    rows = [r for r in _worktree_rows() if not r["running"] and (r["spare"] or not r["belongs"])]
+    targets = [r for r in rows if args.force or (r["spare"] and not r["dirty"])]
+    kept = [r for r in rows if r not in targets]
+    for row in kept:
+        why = "not from this database" if not row["belongs"] else "uncommitted changes"
+        print(f"keep    {row['path']}  ({why}; --force deletes it)")
+    if not targets:
+        print("Nothing to prune.")
+        return
+    for row in targets:
+        print(f"delete  {row['path']}  ({row['size_mb']} MB, {row['state']})")
+    if not args.yes:
+        answer = input(f"Delete {len(targets)} worktree(s), {sum(r['size_mb'] for r in targets)} MB? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing deleted.")
+            return
+    for row in targets:
+        path = row["path"]
+        project = row["project"]
+        removed = False
+        if project is not None and project.path and row["is_git"]:
+            removed = subprocess.run(
+                ["git", "-C", project.path, "worktree", "remove", "--force", str(path)],
+                capture_output=True, text=True,
+            ).returncode == 0
+        if not removed:
+            shutil.rmtree(path, ignore_errors=True)
+            if project is not None and project.path and shutil.which("git"):
+                subprocess.run(["git", "-C", project.path, "worktree", "prune"], capture_output=True)
+        ownership_path(path).unlink(missing_ok=True)
+        print(f"deleted {path}" if not path.exists() else f"FAILED  {path}")
+
+
 def cmd_sheet(args):
     """Print a clean local sheet of projects and agents."""
     import asyncio
@@ -615,20 +796,20 @@ def cmd_sheet(args):
 
         visible_projects = projects if args.all else [
             p for p in projects
-            if not p.is_demo and p.approval_status.value != "REJECTED"
+            if not p.is_demo
         ]
         visible_agents = agents if args.all else [
             a for a in agents if a.name in role_agent_names
         ]
 
         print("Projects")
-        print(f"{'ID':<5} {'Status':<12} {'Tasks':<8} {'Assigned':<9} {'Path':<35} Name")
+        print(f"{'ID':<5} {'Tasks':<8} {'Assigned':<9} {'Path':<35} Name")
         print("-" * 100)
         for project in visible_projects:
             project_tasks = tasks_by_project.get(project.id, [])
             assigned_count = sum(1 for task in project_tasks if task.id in assigned_task_ids)
             print(
-                f"{project.id:<5} {project.approval_status.value:<12} "
+                f"{project.id:<5} "
                 f"{len(project_tasks):<8} {assigned_count:<9} "
                 f"{(project.path or '-')[:35]:<35} {project.name}"
             )
@@ -700,29 +881,28 @@ def cmd_roles_start(args):
 
 def cmd_roles_stop(args):
     from agent_kanban_pm.runtime.role_supervisor import RoleSupervisor
-    api_base = args.api_base or _default_api_base()
+    from agent_kanban_pm.runtime.instance import get_tmux_prefix
+    api_base = getattr(args, "api_base", None) or _default_api_base()
     supervisor = RoleSupervisor(api_base=api_base)
+    supervisor.stop()
 
     if shutil.which("tmux"):
-        from agent_kanban_pm.runtime.instance import get_tmux_prefix
         prefix = get_tmux_prefix()
-        import subprocess as sp
-        result = sp.run(["tmux", "list-sessions"], capture_output=True, text=True)
+        result = subprocess.run(["tmux", "list-sessions"], capture_output=True, text=True)
         sessions = [line.split(":")[0] for line in result.stdout.strip().split("\n") if line]
         kanban_sessions = [s for s in sessions if s.startswith(prefix + "-")]
         for sn in kanban_sessions:
-            sp.run(["tmux", "kill-session", "-t", sn], capture_output=True)
+            subprocess.run(["tmux", "kill-session", "-t", sn], capture_output=True)
             print(f"Killed tmux session: {sn}")
         if not kanban_sessions:
             print("No kanban tmux sessions found.")
     else:
-        print("tmux not available. Use Ctrl+C on the running process.")
+        print("tmux not available. Stopped tracked role sessions.")
 
 
 def cmd_roles_status(args):
-    from agent_kanban_pm.runtime.role_supervisor import RoleSupervisor
-    api_base = args.api_base or _default_api_base()
-    supervisor = RoleSupervisor(api_base=api_base)
+    from agent_kanban_pm.runtime.role_supervisor import tmux_is_running
+    from agent_kanban_pm.runtime.instance import get_tmux_prefix
 
     prefs = load_preferences()
     if not prefs:
@@ -730,23 +910,19 @@ def cmd_roles_status(args):
         return
 
     assignments = prefs.get_role_assignments()
-    adapters = {a.name: a for a in load_all_adapters()}
+    prefix = get_tmux_prefix()
+    has_tmux = bool(shutil.which("tmux"))
 
     print(f"{'Role':<16} {'Agent':<16} {'Tmux Session':<25} {'Alive'}")
     print("-" * 70)
 
     for role_name, assignment in assignments.items():
-        session = supervisor.sessions.get(role_name)
-        if session:
-            alive = False
-            if session.tmux_session:
-                from agent_kanban_pm.runtime.role_supervisor import tmux_is_running
-                alive = tmux_is_running(session.tmux_session)
-            elif session.process:
-                alive = session.process.poll() is None
-            print(f"{role_name:<16} {session.agent:<16} {session.tmux_session or 'N/A':<25} {'yes' if alive else 'no'}")
+        tmux_name = f"{prefix}-{role_name}"
+        if has_tmux:
+            alive = tmux_is_running(tmux_name)
+            label = tmux_name if alive else "not started"
+            print(f"{role_name:<16} {assignment.agent:<16} {label:<25} {'yes' if alive else 'no'}")
         else:
-            adapter = adapters.get(assignment.agent)
             print(f"{role_name:<16} {assignment.agent:<16} {'not started':<25} unknown")
 
 
@@ -777,11 +953,16 @@ def cmd_handoff_status(args):
 
 def cmd_handoff_check(args):
     workspace = Path(args.workspace).resolve()
+    profile = profile_for_agent(args.agent)
     status_info = read_status_file(workspace)
     if not status_info["exists"]:
         print(f"BLOCKED: missing {status_info['path']}")
         sys.exit(1)
     frontmatter = status_info["frontmatter"]
+    current_agent = str(frontmatter.get("current_agent") or "").strip().lower()
+    if current_agent and current_agent not in {args.agent.strip().lower(), profile.agent.lower()}:
+        print(f"BLOCKED: current_agent={frontmatter.get('current_agent')} (expected {args.agent})")
+        sys.exit(1)
     blockers = str(frontmatter.get("blockers") or "none").strip().lower()
     if blockers not in {"", "none"}:
         print(f"BLOCKED: blockers={frontmatter.get('blockers')}")
@@ -829,7 +1010,11 @@ def main():
     run_parser.add_argument("--host", default="127.0.0.1", help="Server host")
     run_parser.add_argument("--port", type=int, default=None, help="Server port (default: auto-detected from worktree)")
     run_parser.add_argument("--api-base", default=None, help="API base URL (default: auto-detected from worktree)")
-    run_parser.add_argument("--no-supervisor", action="store_true", help="Skip role supervisor")
+    run_parser.add_argument("--supervisor", action="store_true",
+                            help="Also keep a standing orchestrator session open")
+    run_parser.add_argument("--all-roles", action="store_true",
+                            help="With the supervisor, keep a standing session for every configured role")
+    run_parser.add_argument("--no-supervisor", action="store_true", help=argparse.SUPPRESS)
     run_parser.set_defaults(func=cmd_run)
 
     roles_parser = subparsers.add_parser("roles", help="Manage role assignments")
@@ -899,6 +1084,18 @@ def main():
     audit_parser.add_argument("--limit", type=int, default=50, help="Maximum entries (default 50)")
     audit_parser.add_argument("--json", action="store_true", help="Emit JSON instead of text")
     audit_parser.set_defaults(func=cmd_audit)
+
+    doctor_parser = subparsers.add_parser("doctor", help="Check that the assigned agent CLIs can be launched")
+    doctor_parser.set_defaults(func=cmd_doctor)
+
+    worktrees_parser = subparsers.add_parser("worktrees", help="List or delete task worktrees")
+    worktrees_sub = worktrees_parser.add_subparsers(dest="worktrees_cmd")
+    worktrees_sub.add_parser("list", help="Show every task worktree, its size and state").set_defaults(func=cmd_worktrees_list)
+    worktrees_prune = worktrees_sub.add_parser("prune", help="Delete worktrees whose task is done or deleted")
+    worktrees_prune.add_argument("--force", action="store_true", help="Also delete worktrees with uncommitted changes")
+    worktrees_prune.add_argument("--yes", action="store_true", help="Do not ask for confirmation")
+    worktrees_prune.set_defaults(func=cmd_worktrees_prune)
+    worktrees_parser.set_defaults(func=cmd_worktrees_list)
 
     sheet_parser = subparsers.add_parser("sheet", help="Print a clean sheet of projects, agents, and role assignments")
     sheet_parser.add_argument("--all", action="store_true", help="Include test/demo database rows")

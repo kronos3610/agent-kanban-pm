@@ -90,10 +90,7 @@ def run_test():
     status, body = fetch(f"{base}/projects", "POST", {"name": "UI Test Project", "description": "Test"}, {"x-entity-id": str(human_id)})
     project = json.loads(body)
     project_id = project["id"]
-    print(f"   Project created: id={project_id}, status={project['approval_status']}")
-
-    status, body = fetch(f"{base}/projects/{project_id}/approve", "POST", {}, {"x-entity-id": str(human_id)})
-    print("   ✅ Project approved")
+    print(f"   Project created: id={project_id}")
 
     # Step 3: Verify board page has CURRENT_ENTITY_ID
     print("\n3. Verify board template has CURRENT_ENTITY_ID...")

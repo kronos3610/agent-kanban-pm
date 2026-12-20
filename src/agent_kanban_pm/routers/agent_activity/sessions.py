@@ -4,20 +4,22 @@ from sqlalchemy import select, desc, update as sa_update
 from sqlalchemy.exc import IntegrityError
 from typing import List, Optional, Literal
 from datetime import UTC, datetime
+from pathlib import Path
 from pydantic import BaseModel, Field
+import asyncio
 import logging
 import json
 import uuid
 
 from agent_kanban_pm.db import get_db
 from agent_kanban_pm.models import (
-    AgentActivity, AgentSession, Entity, Project, ActivityType, AgentSessionStatus,
+    AgentActivity, AgentSession, Entity, Project, ProjectWorkspace, Task, ActivityType, AgentSessionStatus,
 )
 from agent_kanban_pm.schemas import (
-    AgentSessionCreate, AgentSessionUpdate, AgentSessionResponse,
+    AgentSessionCreate, AgentSessionCreateResponse, AgentSessionUpdate, AgentSessionResponse,
     AgentTerminalResponse,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.events import event_bus, EventType
 from agent_kanban_pm.runtime.handoff_protocol import read_status_file, status_matches_session, status_identity_matches_session
 
@@ -62,16 +64,12 @@ async def submit_agent_session_handoff(
     session_id: int,
     handoff: SessionHandoffSubmit,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Record a run-scoped handoff durably; the streamer advances it once."""
-    if not current_entity:
-        raise HTTPException(status_code=401, detail="Authentication required")
     session = await db.get(AgentSession, session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    if not is_owner_or_manager(current_entity) and current_entity.id != session.agent_id:
-        raise HTTPException(status_code=403, detail="You can only submit your own handoff")
     if (
         session.project_id != handoff.project_id
         or session.task_id != handoff.task_id
@@ -125,7 +123,7 @@ async def get_agent_session_handoff(
     session = result.scalar_one_or_none()
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
-    status_data = read_status_file(session.workspace_path)
+    status_data = await asyncio.to_thread(read_status_file, session.workspace_path)
     status_data["identity_matches_session"] = status_identity_matches_session(status_data, session)
     status_data["matches_session"] = status_matches_session(status_data, session)
     status_data["durable"] = {
@@ -181,18 +179,60 @@ async def get_agent_sessions(
     return result.scalars().all()
 
 
-@router.post("/{agent_id}/sessions", response_model=AgentSessionResponse, status_code=status.HTTP_201_CREATED)
+_FORBIDDEN_WORKSPACE_PREFIXES = (
+    Path("/etc"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/dev"),
+    Path("/boot"),
+    Path("/root"),
+    Path("/private/etc"),
+)
+
+
+async def _workspace_is_allowed_for_project(db: AsyncSession, project: Project, raw_path: str) -> bool:
+    try:
+        expanded = Path(raw_path).expanduser()
+        candidate = expanded.resolve()
+    except Exception:
+        return False
+    project_roots: list[Path] = []
+    if project.path:
+        try:
+            project_roots.append(Path(project.path).expanduser().resolve())
+        except Exception:
+            pass
+    ws_rows = (await db.execute(
+        select(ProjectWorkspace.root_path).where(ProjectWorkspace.project_id == project.id)
+    )).scalars().all()
+    for root in ws_rows:
+        try:
+            project_roots.append(Path(root).expanduser().resolve())
+        except Exception:
+            continue
+    if not project_roots:
+        if not expanded.is_absolute():
+            return False
+        for prefix in _FORBIDDEN_WORKSPACE_PREFIXES:
+            resolved_prefix = prefix.resolve() if prefix.exists() else prefix
+            if candidate == resolved_prefix or candidate.is_relative_to(resolved_prefix):
+                return False
+        return True
+    from agent_kanban_pm.runtime.instance import get_data_home
+    allowed_roots = list(project_roots)
+    allowed_roots.append((Path.home() / ".kanban" / "worktrees" / f"project-{project.id}").resolve())
+    allowed_roots.append((get_data_home() / "worktrees" / f"project-{project.id}").resolve())
+    return any(candidate.is_relative_to(root) for root in allowed_roots)
+
+
+@router.post("/{agent_id}/sessions", response_model=AgentSessionCreateResponse, status_code=status.HTTP_201_CREATED)
 async def start_agent_session(
     agent_id: int,
     session: AgentSessionCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Start a durable visibility session for a CLI agent run."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    if not is_owner_or_manager(current_entity) and current_entity.id != agent_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only start your own session")
 
     agent_result = await db.execute(select(Entity).filter(Entity.id == agent_id))
     agent = agent_result.scalar_one_or_none()
@@ -207,6 +247,8 @@ async def start_agent_session(
     workspace_path = session.workspace_path or project.path
     if not workspace_path:
         raise HTTPException(status_code=422, detail="workspace_path is required when project has no path")
+    if session.workspace_path and not await _workspace_is_allowed_for_project(db, project, workspace_path):
+        raise HTTPException(status_code=403, detail="workspace_path must reside inside a registered project workspace or worktree")
 
     if session.task_id is not None:
         existing = await db.scalar(
@@ -277,18 +319,33 @@ async def update_agent_session(
     session_id: int,
     update: AgentSessionUpdate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Update or end a durable CLI-agent session."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-
     result = await db.execute(select(AgentSession).filter(AgentSession.id == session_id))
     db_session = result.scalar_one_or_none()
     if not db_session:
         raise HTTPException(status_code=404, detail="Session not found")
-    if not is_owner_or_manager(current_entity) and current_entity.id != db_session.agent_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only update your own session")
+
+    if db_session.launch_spec_json:
+        if update.status == AgentSessionStatus.DONE:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Runtime-managed sessions must complete via verified handoff, not direct session update",
+            )
+        if update.task_id is not None and update.task_id != db_session.task_id:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Cannot reassign task_id on a runtime-managed session",
+            )
+
+    if update.task_id is not None and update.task_id != db_session.task_id:
+        target_task = await db.get(Task, update.task_id)
+        if not target_task or target_task.project_id != db_session.project_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Session task_id must belong to the session's project",
+            )
 
     db_session.status = update.status
     if update.task_id is not None:

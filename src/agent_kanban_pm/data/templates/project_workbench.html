@@ -1,8 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Activity – {{ project.name }}{% endblock %}
 
-{% block content %}
+{% block extra_css %}
 <link rel="stylesheet" href="/static/css/project-workbench.css?v=8">
+{% endblock %}
+
+{% block content %}
 
 {% include "_project_subnav.html" %}
 
@@ -138,7 +141,9 @@
 </div>
 
 <div id="wb-toast"></div>
+{% endblock %}
 
+{% block extra_js %}
 <script src="/static/js/terminal-feed.js?v=7"></script>
 <script>
 window.PROJECT_ID = {{ project.id }};

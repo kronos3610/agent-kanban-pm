@@ -77,7 +77,7 @@ from sqlalchemy import select
 from test_lifecycle_chain import chain, finish  # noqa: F401
 from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.events import EventBus, EventType
-from agent_kanban_pm.models import AgentSession, LaunchRequest, Task, Project, Entity, ApprovalStatus, AgentSessionStatus
+from agent_kanban_pm.models import AgentSession, LaunchRequest, Task, Project, Entity, AgentSessionStatus, task_assignments
 from agent_kanban_pm.runtime.assignment_launcher import AssignmentLauncher
 from agent_kanban_pm.runtime.scheduler import dispatch_launches, request_launch
 from agent_kanban_pm.runtime.scheduler import recover_legacy_assignments
@@ -134,20 +134,25 @@ async def test_restart_recovers_same_run_across_spawn_boundary(chain, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_revoked_project_cannot_launch_queued_work(chain):
+async def test_unstartable_launch_fails_with_reason_instead_of_retrying(chain):
     task_id, agent_id, agent_name, stages, launches = chain
     request_id = await queued_worker(task_id, agent_id)
     async with async_session_maker() as db:
         task = await db.get(Task, task_id)
         project = await db.get(Project, task.project_id)
-        project.approval_status = ApprovalStatus.REJECTED
+        project.path = None
         await db.commit()
     await dispatch_launches(AssignmentLauncher())
     assert not launches
     async with async_session_maker() as db:
         request = await db.get(LaunchRequest, request_id)
-        assert request.status == 'blocked'
-        assert request.session_id is None
+        assert request.status == 'failed'
+        assert 'workspace folder' in request.last_error
+        assert request.retry_at is None
+    # A failed request is terminal until the human retries it.
+    await dispatch_launches(AssignmentLauncher())
+    async with async_session_maker() as db:
+        assert (await db.get(LaunchRequest, request_id)).attempts == 1
 
 
 @pytest.mark.asyncio
@@ -258,7 +263,7 @@ def test_guard_crash_does_not_make_surviving_child_replayable(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_revocation_after_reservation_still_prevents_execution(chain, monkeypatch):
+async def test_unassignment_after_reservation_still_prevents_execution(chain, monkeypatch):
     from agent_kanban_pm.runtime import assignment_launcher as module
     task_id, agent_id, agent_name, stages, launches = chain
     request_id = await queued_worker(task_id, agent_id)
@@ -269,9 +274,7 @@ async def test_revocation_after_reservation_still_prevents_execution(chain, monk
     with pytest.raises(SimulatedCrash):
         await dispatch_launches(AssignmentLauncher())
     async with async_session_maker() as db:
-        task = await db.get(Task, task_id)
-        project = await db.get(Project, task.project_id)
-        project.approval_status = ApprovalStatus.REJECTED
+        await db.execute(task_assignments.delete().where(task_assignments.c.task_id == task_id))
         await db.commit()
     monkeypatch.setattr(module, 'start_session', original)
     await dispatch_launches(AssignmentLauncher())
@@ -279,7 +282,7 @@ async def test_revocation_after_reservation_still_prevents_execution(chain, monk
     async with async_session_maker() as db:
         request = await db.get(LaunchRequest, request_id)
         assert request.status == 'blocked'
-        assert 'approved' in request.last_error
+        assert 'no longer assigned' in request.last_error
         assert request.session_id is not None
 
 
@@ -305,9 +308,8 @@ async def test_cancelled_failed_reservation_cannot_revive(chain, monkeypatch):
         request = await db.get(LaunchRequest, request_id)
         original_session_id = request.session_id
         task = await db.get(Task, task_id)
-        project = await db.get(Project, task.project_id)
         owner = await db.get(Entity, task.created_by)
-        project.approval_status = ApprovalStatus.REJECTED
+        await db.execute(task_assignments.delete().where(task_assignments.c.task_id == task_id))
         await db.commit()
 
     monkeypatch.setattr(module, "start_session", original_start)
@@ -323,9 +325,7 @@ async def test_cancelled_failed_reservation_cannot_revive(chain, monkeypatch):
         original_session = await db.get(AgentSession, original_session_id)
         assert original_session.status == AgentSessionStatus.ERROR
         assert original_session.ended_at is not None
-        task = await db.get(Task, task_id)
-        project = await db.get(Project, task.project_id)
-        project.approval_status = ApprovalStatus.APPROVED
+        await db.execute(task_assignments.insert().values(task_id=task_id, entity_id=agent_id))
         await db.commit()
         retried = await retry_launch_request(
             request_id, LaunchQueueAction(reason="new approved attempt"),

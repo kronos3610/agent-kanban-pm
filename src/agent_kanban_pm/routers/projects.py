@@ -7,64 +7,31 @@ from datetime import UTC, datetime
 import logging
 
 from agent_kanban_pm.db import get_db
-from agent_kanban_pm.models import Project, Stage, Task, ApprovalStatus, Entity, ProjectWorkspace
+from agent_kanban_pm.models import Project, Stage, Task, ApprovalStatus, Entity
 from agent_kanban_pm.schemas import (
     ProjectCreate, ProjectUpdate, ProjectResponse, ProjectDetailResponse
 )
-from agent_kanban_pm.auth import get_current_entity, require_manager, require_owner, is_owner_or_manager, require_project_approval_for_mutation
-from agent_kanban_pm.runtime.default_stages import DEFAULT_STAGES
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.events import event_bus, EventType
+from agent_kanban_pm.services.projects import create_project_record, sync_primary_workspace
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/projects", tags=["projects"])
 
-def _creator_id(entity: Optional[Entity]) -> int:
-    """Safely get entity id for creator tracking, or default to 1."""
-    return entity.id if entity else 1
 
 @router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 async def create_project(
     project: ProjectCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    """Create a new project. Starts as PENDING until approved by a manager/owner."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-
-    db_project = Project(
+    """Create a new project."""
+    db_project = await create_project_record(
+        db,
         name=project.name,
         description=project.description,
         path=project.path,
         creator_id=current_entity.id,
-        approval_status=ApprovalStatus.PENDING
-    )
-    db.add(db_project)
-    await db.flush()
-    await db.refresh(db_project)
-
-    if db_project.path:
-        db.add(ProjectWorkspace(
-            project_id=db_project.id,
-            root_path=db_project.path,
-            label="Primary workspace",
-            is_primary=True,
-        ))
-
-    # Create default stages
-    for stage_data in DEFAULT_STAGES:
-        stage = Stage(project_id=db_project.id, **stage_data)
-        db.add(stage)
-
-    await db.flush()
-
-    from agent_kanban_pm.runtime.stage_policy import seed_default_policies as _seed_policies
-    await _seed_policies(db, db_project.id)
-    event_bus.enqueue(db,
-        EventType.PROJECT_CREATED.value,
-        {"project_id": db_project.id, "name": db_project.name},
-        project_id=db_project.id,
-        entity_id=current_entity.id
     )
     await db.commit()
     await db.refresh(db_project)
@@ -74,13 +41,10 @@ async def create_project(
 
 @router.get("", response_model=List[ProjectResponse])
 async def list_projects(
-    approval_status: Optional[ApprovalStatus] = None,
     db: AsyncSession = Depends(get_db)
 ):
-    """List all projects, optionally filtered by approval status"""
+    """List all projects."""
     query = select(Project)
-    if approval_status:
-        query = query.filter(Project.approval_status == approval_status)
 
     result = await db.execute(query.order_by(Project.created_at.desc()))
     projects = result.scalars().all()
@@ -114,11 +78,9 @@ async def update_project(
     project_id: int,
     project_update: ProjectUpdate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity)
 ):
-    """Update project details. Only MANAGER+ can change approval_status."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    """Update project details."""
 
     result = await db.execute(select(Project).filter(Project.id == project_id))
     project = result.scalar_one_or_none()
@@ -127,23 +89,10 @@ async def update_project(
         raise HTTPException(status_code=404, detail="Project not found")
 
     update_data = project_update.model_dump(exclude_unset=True)
-
-    # Approval status changes require MANAGER or OWNER
-    if "approval_status" in update_data and not is_owner_or_manager(current_entity):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only managers and owners can change project approval status"
-        )
-
-    # Non-managers can only update projects they created
-    if not is_owner_or_manager(current_entity) and project.creator_id != current_entity.id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only update projects you created"
-        )
-
     for field, value in update_data.items():
         setattr(project, field, value)
+    if "path" in update_data:
+        await sync_primary_workspace(db, project)
 
     project.updated_at = datetime.now(UTC)
     event_bus.enqueue(db,
@@ -163,9 +112,9 @@ async def update_project(
 async def delete_project(
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_manager)
+    current_entity: Entity = Depends(get_current_entity)
 ):
-    """Delete a project. Only MANAGER+ can delete projects."""
+    """Delete a project."""
     result = await db.execute(select(Project).filter(Project.id == project_id))
     project = result.scalar_one_or_none()
 
@@ -182,59 +131,3 @@ async def delete_project(
     )
     await db.commit()
     logger.info(f"Project deleted: {project.name} by {current_entity.name}")
-
-
-@router.post("/{project_id}/approve", response_model=ProjectResponse)
-async def approve_project(
-    project_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_manager)
-):
-    """Approve a pending project."""
-    result = await db.execute(select(Project).filter(Project.id == project_id))
-    project = result.scalar_one_or_none()
-
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    project.approval_status = ApprovalStatus.APPROVED
-    project.updated_at = datetime.now(UTC)
-    event_bus.enqueue(db,
-        EventType.PROJECT_APPROVED.value,
-        {"project_id": project.id, "name": project.name, "status": "APPROVED"},
-        project_id=project.id,
-        entity_id=current_entity.id
-    )
-    await db.commit()
-    await db.refresh(project)
-    logger.info(f"Project approved: {project.name} by {current_entity.name}")
-
-    return project
-
-
-@router.post("/{project_id}/reject", response_model=ProjectResponse)
-async def reject_project(
-    project_id: int,
-    db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_manager)
-):
-    """Reject a pending project."""
-    result = await db.execute(select(Project).filter(Project.id == project_id))
-    project = result.scalar_one_or_none()
-
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    project.approval_status = ApprovalStatus.REJECTED
-    project.updated_at = datetime.now(UTC)
-    event_bus.enqueue(db,
-        EventType.PROJECT_REJECTED.value,
-        {"project_id": project.id, "name": project.name, "status": "REJECTED"},
-        project_id=project.id,
-        entity_id=current_entity.id
-    )
-    await db.commit()
-    await db.refresh(project)
-    logger.info(f"Project rejected: {project.name} by {current_entity.name}")
-
-    return project

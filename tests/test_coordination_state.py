@@ -29,7 +29,6 @@ def test_coordination_state_and_terminal_feed():
             "description": "Durable coordination state test",
             "path": "/tmp/coordination-project"
         }, headers=owner_headers).json()
-        client.post(f"/projects/{project['id']}/approve", headers=owner_headers)
 
         workspaces = client.get(f"/agents/projects/{project['id']}/workspaces").json()
         assert any(w["root_path"] == "/tmp/coordination-project" and w["is_primary"] for w in workspaces)

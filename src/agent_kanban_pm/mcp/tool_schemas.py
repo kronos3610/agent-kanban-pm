@@ -1,8 +1,42 @@
 """MCP tool definitions (name, description, JSON input schema) for the Kanban server."""
 
 
-def build_tools(Tool) -> list:
-    """Return the tool list, built with the installed ``mcp.types.Tool`` class."""
+# What a task agent needs: read its work, report on it, ask for a decision.
+CORE_TOOLS = (
+    "get_my_tasks", "get_task_details", "get_project_context", "add_comment",
+    "report_status", "log_activity", "request_approval", "move_task",
+    "request_diff_review",
+)
+# The orchestrator also plans, assigns and decides.
+ORCHESTRATOR_TOOLS = CORE_TOOLS + (
+    "create_project", "get_projects", "get_project_details", "create_task",
+    "get_tasks", "assign_task", "list_agents", "get_agent_statuses",
+    "get_pending_approvals", "resolve_approval", "record_decision",
+    "get_diff_reviews", "review_diff", "get_activity_feed",
+)
+PROFILES = {"core": CORE_TOOLS, "orchestrator": ORCHESTRATOR_TOOLS, "all": None}
+
+
+def resolve_profile(role: str | None, override: str | None = None) -> str:
+    """Pick the tool profile: KANBAN_MCP_TOOLS wins, otherwise the agent's role decides."""
+    if override and override.strip().lower() in PROFILES:
+        return override.strip().lower()
+    return "orchestrator" if (role or "").strip().lower() in ("orchestrator", "manager") else "core"
+
+
+def build_tools(Tool, profile: str = "all") -> list:
+    """Return the tools an agent is shown.
+
+    Every tool stays callable; a profile only keeps the list an agent has to
+    read short. ``all`` lists everything.
+    """
+    allowed = PROFILES.get(profile)
+    tools = _all_tools(Tool)
+    return tools if allowed is None else [tool for tool in tools if tool.name in allowed]
+
+
+def _all_tools(Tool) -> list:
+    """The full tool list, built with the installed ``mcp.types.Tool`` class."""
     return [
         Tool(
             name="create_project",
@@ -80,17 +114,6 @@ def build_tools(Tool) -> list:
             }
         ),
         Tool(
-            name="approve_project",
-            description="Approve a pending project",
-            inputSchema={
-                "type": "object",
-                "properties": {
-                    "project_id": {"type": "integer", "description": "Project ID to approve"}
-                },
-                "required": ["project_id"]
-            }
-        ),
-        Tool(
             name="move_task",
             description="Move a task to a different stage or update status",
             inputSchema={
@@ -99,6 +122,7 @@ def build_tools(Tool) -> list:
                     "task_id": {"type": "integer"},
                     "stage_id": {"type": "integer", "description": "New stage ID (optional)"},
                     "status": {"type": "string", "enum": ["pending", "in_progress", "in_review", "completed", "blocked"]},
+                    "version": {"type": "integer", "description": "Optional optimistic lock version"},
                     "override_reason": {"type": "string", "description": "Required for a human override of unsatisfied workflow evidence"}
                 },
                 "required": ["task_id"]

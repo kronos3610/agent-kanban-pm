@@ -84,12 +84,7 @@ def run_smoke_test():
                        {"x-entity-id": str(human_id)})
     project = json.loads(body)
     project_id = project["id"]
-    print(f"Status: {status}, Project: {project['name']}, Status: {project['approval_status']}")
-
-    print("\n=== 5. Approve project ===")
-    status, body = req("POST", f"{base}/projects/{project_id}/approve",
-                       {}, {"x-entity-id": str(human_id)})
-    print(f"Status: {status}, Approval: {json.loads(body)['approval_status']}")
+    print(f"Status: {status}, Project: {project['name']}")
 
     print("\n=== 6. Create task ===")
     status, body = req("POST", f"{base}/tasks",

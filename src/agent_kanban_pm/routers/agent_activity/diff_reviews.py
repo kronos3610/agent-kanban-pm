@@ -13,7 +13,7 @@ from agent_kanban_pm.models import (
 from agent_kanban_pm.schemas import (
     DiffReviewCreate, DiffReviewUpdate, DiffReviewResponse,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
+from agent_kanban_pm.auth import get_current_entity, is_supervisor
 from agent_kanban_pm.events import event_bus, EventType
 from agent_kanban_pm.runtime.assignment_launcher import _task_branch_name
 from agent_kanban_pm.services.git_diff import read_task_git_diff
@@ -81,7 +81,7 @@ async def get_task_git_diff(
 @router.get("/projects/{project_id}/diff-reviews", response_model=List[DiffReviewResponse])
 async def get_project_diff_reviews(
     project_id: int,
-    status: Optional[str] = None,
+    status: Optional[DiffReviewStatus] = None,
     task_id: Optional[int] = None,
     limit: int = 50,
     db: AsyncSession = Depends(get_db)
@@ -92,7 +92,7 @@ async def get_project_diff_reviews(
         .order_by(desc(DiffReview.created_at))
         .limit(limit)
     )
-    if status:
+    if status is not None:
         query = query.filter(DiffReview.status == status)
     if task_id is not None:
         query = query.filter(DiffReview.task_id == task_id)
@@ -105,10 +105,8 @@ async def create_diff_review(
     project_id: int,
     review: DiffReviewCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     if review.project_id != project_id:
         raise HTTPException(status_code=422, detail="Path project_id and body project_id must match")
     if review.requester_id is not None and review.requester_id != current_entity.id:
@@ -118,7 +116,7 @@ async def create_diff_review(
         )
     if (
         review.reviewer_id == current_entity.id
-        and not is_owner_or_manager(current_entity)
+        and not is_supervisor(current_entity)
     ):
         raise HTTPException(
             status_code=422,
@@ -126,8 +124,8 @@ async def create_diff_review(
         )
     if review.reviewer_id is not None:
         reviewer = await db.get(Entity, review.reviewer_id)
-        if reviewer is None or not reviewer.is_active or reviewer.role == Role.VIEWER:
-            raise HTTPException(status_code=422, detail="Reviewer must be an active non-viewer entity")
+        if reviewer is None or not reviewer.is_active:
+            raise HTTPException(status_code=422, detail="Reviewer must be an active entity")
 
     from agent_kanban_pm.services.coordination import review_evidence
     evidence = await review_evidence(db, project_id, review.task_id)
@@ -137,7 +135,7 @@ async def create_diff_review(
         diff_sha256=evidence["diff_sha256"],
         project_id=project_id,
         task_id=review.task_id,
-        reviewer_id=review.reviewer_id or current_entity.id,
+        reviewer_id=review.reviewer_id,
         requester_id=current_entity.id,
         diff_content=evidence["diff"] if evidence["diff"] is not None else review.diff_content,
         summary=review.summary,
@@ -154,7 +152,7 @@ async def create_diff_review(
             "project_id": project_id,
             "task_id": review.task_id,
             "requester_id": current_entity.id,
-            "is_critical": review.is_critical,
+            "is_critical": db_review.is_critical,
         },
         project_id=project_id,
         entity_id=current_entity.id
@@ -169,11 +167,8 @@ async def update_diff_review(
     review_id: int,
     update: DiffReviewUpdate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-
     result = await db.execute(select(DiffReview).filter(DiffReview.id == review_id))
     review = result.scalar_one_or_none()
     if not review:

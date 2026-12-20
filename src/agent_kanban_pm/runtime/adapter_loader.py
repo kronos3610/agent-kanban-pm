@@ -244,15 +244,34 @@ def load_adapter(path: Path) -> Optional[AdapterSpec]:
         return None
 
 
+_ADAPTERS_CACHE_KEY: Optional[tuple] = None
+_ADAPTERS_CACHE: List[AdapterSpec] = []
+
+
 def load_all_adapters() -> List[AdapterSpec]:
     """Load all valid adapters from the user adapters directory."""
+    global _ADAPTERS_CACHE_KEY, _ADAPTERS_CACHE
     ensure_user_adapters_dir()
+    paths = sorted(USER_ADAPTERS_DIR.glob("*.yaml"))
+    fingerprint = []
+    for path in paths:
+        try:
+            st = path.stat()
+            fingerprint.append((path.name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            fingerprint.append((path.name, 0, 0))
+    cache_key = (str(USER_ADAPTERS_DIR), tuple(fingerprint))
+    if _ADAPTERS_CACHE_KEY == cache_key:
+        return list(_ADAPTERS_CACHE)
+
     adapters = []
-    for path in USER_ADAPTERS_DIR.glob("*.yaml"):
+    for path in paths:
         spec = load_adapter(path)
         if spec:
             adapters.append(spec)
-    return adapters
+    _ADAPTERS_CACHE_KEY = cache_key
+    _ADAPTERS_CACHE = adapters
+    return list(adapters)
 
 
 def discover_popular_clis() -> List[CliDiscoveryResult]:

@@ -258,15 +258,17 @@ async def test_approval_cannot_block_another_agents_session(tmp_path):
         await db.rollback()
 
 
-def test_viewer_or_requester_cannot_approve_diff_review():
+def test_agent_cannot_approve_its_own_diff_review():
     from types import SimpleNamespace
     from agent_kanban_pm.services.coordination import authorize_review_update
     review = SimpleNamespace(reviewer_id=2, requester_id=1)
-    for actor in [SimpleNamespace(id=2, role=Role.VIEWER, is_active=True),
-                  SimpleNamespace(id=1, role=Role.WORKER, is_active=True)]:
+    agent = dict(entity_type=EntityType.AGENT, role=Role.WORKER, is_active=True)
+    for actor in [SimpleNamespace(id=1, **agent), SimpleNamespace(id=3, **agent)]:
         with pytest.raises(PermissionError):
             authorize_review_update(review, actor)
-    authorize_review_update(review, SimpleNamespace(id=2, role=Role.WORKER, is_active=True))
+    authorize_review_update(review, SimpleNamespace(id=2, **agent))
+    authorize_review_update(review, SimpleNamespace(
+        id=1, entity_type=EntityType.HUMAN, role=Role.OWNER, is_active=True))
 
 @pytest.mark.asyncio
 async def test_outbox_retries_only_failed_delivery_channels(monkeypatch):

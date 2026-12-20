@@ -11,7 +11,8 @@ task_assignments = Table(
     'task_assignments',
     Base.metadata,
     Column('task_id', Integer, ForeignKey('tasks.id', ondelete='CASCADE')),
-    Column('entity_id', Integer, ForeignKey('entities.id', ondelete='CASCADE'))
+    Column('entity_id', Integer, ForeignKey('entities.id', ondelete='CASCADE')),
+    Index('uq_task_assignments_task_entity', 'task_id', 'entity_id', unique=True),
 )
 
 
@@ -97,7 +98,8 @@ class Project(Base):
     description = Column(Text, nullable=True)
     path = Column(Text, nullable=True)  # Filesystem path for folder-as-project
     creator_id = Column(Integer, ForeignKey('entities.id'))
-    approval_status = Column(SQLEnum(ApprovalStatus), default=ApprovalStatus.PENDING)
+    # Legacy column: projects are no longer approved or rejected.
+    approval_status = Column(SQLEnum(ApprovalStatus), default=ApprovalStatus.APPROVED)
     is_demo = Column(Boolean, default=False, nullable=False, server_default=text("0"))
     created_at = Column(DateTime, default=lambda: datetime.now(UTC))
     updated_at = Column(DateTime, default=lambda: datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
@@ -264,7 +266,7 @@ class AgentSession(Base):
     run_token = Column(String(64), nullable=True)
     launch_request_id = Column(Integer, nullable=True, unique=True)
     launch_spec_json = Column(Text, nullable=True)
-    source_session_id = Column(Integer, nullable=True)
+    source_session_id = Column(Integer, nullable=True, index=True)
     work_revision = Column(String(64), nullable=True)
     review_base_revision = Column(String(64), nullable=True)
     handoff_outputs_json = Column(Text, nullable=True)
@@ -621,6 +623,9 @@ class StagePolicy(Base):
     and review behaviour. The orchestrator reads policies to decide assignments
     and card movement; the server stores and validates only."""
     __tablename__ = "stage_policies"
+    __table_args__ = (
+        Index("uq_stage_policies_project_stage", "project_id", "stage_id", unique=True),
+    )
 
     id = Column(Integer, primary_key=True, index=True)
     project_id = Column(Integer, ForeignKey('projects.id', ondelete='CASCADE'), nullable=False, index=True)
@@ -682,8 +687,8 @@ class LaunchRequest(Base):
     id = Column(Integer, primary_key=True)
     event_id = Column(Integer, unique=True, nullable=False)
     actor_id = Column(Integer, ForeignKey('entities.id', ondelete='SET NULL'), nullable=True)
-    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='CASCADE'), nullable=False)
-    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), nullable=False)
+    task_id = Column(Integer, ForeignKey('tasks.id', ondelete='CASCADE'), nullable=False, index=True)
+    agent_id = Column(Integer, ForeignKey('entities.id', ondelete='CASCADE'), nullable=False, index=True)
     role = Column(String(100), nullable=True)
     source_session_id = Column(Integer, nullable=True)
     stage_id = Column(Integer, nullable=True)
@@ -692,7 +697,7 @@ class LaunchRequest(Base):
     attempts = Column(Integer, default=0, nullable=False)
     retry_at = Column(DateTime, nullable=True)
     last_error = Column(Text, nullable=True)
-    session_id = Column(Integer, nullable=True)
+    session_id = Column(Integer, nullable=True, index=True)
     created_at = Column(DateTime, default=lambda: datetime.now(UTC), nullable=False)
     claimed_at = Column(DateTime, nullable=True, index=True)
     claim_token = Column(String(64), nullable=True)

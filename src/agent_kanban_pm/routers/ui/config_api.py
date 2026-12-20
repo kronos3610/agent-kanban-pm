@@ -7,9 +7,9 @@ import asyncio
 
 from agent_kanban_pm.db import get_db
 from agent_kanban_pm.models import (
-    Project, Entity, ProjectWorkspace,
+    Project, Entity, EntityType, ProjectWorkspace, Role,
 )
-from agent_kanban_pm.auth import get_current_entity, require_owner, is_owner_or_manager
+from agent_kanban_pm.auth import get_current_entity
 from . import roles
 
 router = APIRouter(include_in_schema=False)
@@ -71,13 +71,11 @@ async def ui_get_roles():
 @router.post("/ui/api/roles/assign")
 async def ui_assign_cli_to_role(
     request: Request,
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Assign an adapter or standalone CLI command to a role."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    if not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only managers can configure role CLIs")
+    if current_entity.entity_type != EntityType.HUMAN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agents cannot reconfigure role CLIs")
 
     import shutil
     from agent_kanban_pm.runtime.preferences import (
@@ -109,6 +107,8 @@ async def ui_assign_cli_to_role(
     same_agent = previous is not None and previous.agent == agent
     if not adapter:
         command = command or (previous.command if same_agent else None) or agent
+        if "/" in command or "\\" in command or any(ch.isspace() for ch in command):
+            raise HTTPException(status_code=422, detail="Standalone CLI command must be a bare executable name without path separators")
         if not shutil.which(command):
             raise HTTPException(status_code=422, detail=f"CLI '{command}' was not found on PATH")
 
@@ -161,17 +161,50 @@ async def ui_assign_cli_to_role(
     return await roles._role_assignment_payload()
 
 
+_FORBIDDEN_BROWSE_PREFIXES = (
+    Path("/etc"),
+    Path("/proc"),
+    Path("/sys"),
+    Path("/dev"),
+    Path("/boot"),
+    Path("/root"),
+    Path("/sbin"),
+    Path("/usr/sbin"),
+    Path("/private/etc"),
+    Path("/private/var/db"),
+)
+
+
+def _is_forbidden_browse_path(target: Path, home: Path) -> bool:
+    if target.is_relative_to(home):
+        return False
+    for prefix in _FORBIDDEN_BROWSE_PREFIXES:
+        resolved_prefix = prefix.resolve() if prefix.exists() else prefix
+        if target == resolved_prefix or target.is_relative_to(resolved_prefix):
+            return True
+    return False
+
+
 @router.get("/ui/api/folders")
-async def ui_browse_folders(path: Optional[str] = None):
+async def ui_browse_folders(
+    path: Optional[str] = None,
+    current_entity: Entity = Depends(get_current_entity),
+):
     """Browse local folders for project workspace selection."""
-    requested = Path(path).expanduser() if path else Path.home()
+    if current_entity.entity_type != EntityType.HUMAN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agents cannot browse folders")
+    home = Path.home().resolve()
+    requested = Path(path).expanduser() if path else home
     try:
         current = requested.resolve()
     except Exception:
-        current = Path.home().resolve()
+        current = home
+
+    if _is_forbidden_browse_path(current, home):
+        raise HTTPException(status_code=403, detail="Access to system directory is forbidden")
 
     if not current.exists() or not current.is_dir():
-        current = Path.home().resolve()
+        current = home
 
     folders = []
     try:
@@ -184,11 +217,15 @@ async def ui_browse_folders(path: Optional[str] = None):
     except PermissionError:
         folders = []
 
-    parent = current.parent if current.parent != current else None
+    parent = (
+        current.parent
+        if current.parent != current and not _is_forbidden_browse_path(current.parent, home)
+        else None
+    )
     return {
         "path": str(current),
         "parent": str(parent) if parent else None,
-        "home": str(Path.home().resolve()),
+        "home": str(home),
         "folders": folders,
     }
 
@@ -197,7 +234,7 @@ async def ui_browse_folders(path: Optional[str] = None):
 async def ui_open_workspace(
     request: Request,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_owner),
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Open a project's workspace folder using the OS native file manager.
 

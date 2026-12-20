@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: ["main"]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Test (Python ${{ matrix.python-version }})
@@ -76,7 +79,7 @@ jobs:
         python -m playwright install --with-deps chromium
 
     - name: Run browser tests
-      run: python -m pytest tests/e2e -v
+      run: python -m pytest tests/e2e -v --timeout=120 --timeout-method=thread
 
   locked:
     name: Locked install (uv.lock)

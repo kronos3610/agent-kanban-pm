@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 import asyncio
 import logging
 import json
+import re
 import subprocess
 
 from agent_kanban_pm.db import get_db
@@ -16,7 +17,7 @@ from agent_kanban_pm.models import (
 from agent_kanban_pm.schemas import (
     UserContributionCreate, UserContributionResponse,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
@@ -166,16 +167,19 @@ async def get_project_contributions(
     return result.scalars().all()
 
 
+_GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+
+
 @router.post("/projects/{project_id}/contributions/sync/github")
 async def sync_github_contributions(
     project_id: int,
     author: Optional[str] = None,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Sync GitHub PRs/issues authored by the current GitHub user into contribution records."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+    if author is not None and not _GITHUB_LOGIN_RE.match(author):
+        raise HTTPException(status_code=422, detail="Invalid GitHub author username")
 
     if current_entity.entity_type != EntityType.HUMAN and not _is_git_pr_role(current_entity):
         raise HTTPException(
@@ -409,16 +413,12 @@ async def log_project_contribution(
     project_id: int,
     contribution: UserContributionCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     if contribution.project_id != project_id:
         raise HTTPException(status_code=422, detail="Path project_id and body project_id must match")
     if contribution.entity_id is None:
         contribution.entity_id = current_entity.id
-    if not is_owner_or_manager(current_entity) and contribution.entity_id != current_entity.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only log your own contributions")
 
     db_contribution = UserContribution(**contribution.model_dump())
     db.add(db_contribution)

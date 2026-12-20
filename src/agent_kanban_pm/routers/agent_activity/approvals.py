@@ -12,7 +12,7 @@ from agent_kanban_pm.models import (
 from agent_kanban_pm.schemas import (
     AgentApprovalCreate, AgentApprovalResolve, AgentApprovalResponse,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
+from agent_kanban_pm.auth import get_current_entity, is_supervisor
 from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
@@ -23,23 +23,15 @@ router = APIRouter()
 async def request_agent_approval(
     payload: AgentApprovalCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Create an approval request from a CLI agent or supervisor."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-
     project_result = await db.execute(select(Project).filter(Project.id == payload.project_id))
     project = project_result.scalar_one_or_none()
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
 
     agent_id = payload.agent_id or current_entity.id
-    if not is_owner_or_manager(current_entity) and current_entity.id != agent_id:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="You can only request approval for yourself"
-        )
 
     from agent_kanban_pm.services.coordination import validate_approval_scope
     task_id = await validate_approval_scope(db, payload.project_id, payload.task_id, payload.session_id, agent_id)
@@ -98,23 +90,12 @@ async def list_agent_approvals(
     limit: int = 100,
     offset: int = 0,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity)
 ):
     """List approval queue entries with offset-based pagination.
 
     Use status_filter=pending for the workbench tab.
     """
-    has_explicit_identity = bool(request.headers.get("x-entity-id"))
-    if not current_entity or not has_explicit_identity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    entity_id_header = request.headers.get("x-entity-id")
-    if entity_id_header:
-        try:
-            if int(entity_id_header) != current_entity.id:
-                raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid identity")
-        except ValueError:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid identity")
-
     query = select(AgentApproval).order_by(desc(AgentApproval.requested_at))
     if project_id is not None:
         query = query.filter(AgentApproval.project_id == project_id)
@@ -130,9 +111,6 @@ async def list_agent_approvals(
         except ValueError:
             raise HTTPException(status_code=422, detail=f"Invalid status: {status_filter}")
 
-    if not is_owner_or_manager(current_entity):
-        query = query.filter(AgentApproval.agent_id == current_entity.id)
-
     result = await db.execute(query.offset(offset).limit(limit))
     return result.scalars().all()
 
@@ -142,11 +120,9 @@ async def resolve_agent_approval(
     approval_id: int,
     payload: AgentApprovalResolve,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Approve, reject, or cancel a pending approval request."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     if payload.decision not in (
         AgentApprovalStatus.APPROVED,
         AgentApprovalStatus.REJECTED,
@@ -161,12 +137,11 @@ async def resolve_agent_approval(
     if approval.status != AgentApprovalStatus.PENDING:
         raise HTTPException(status_code=409, detail=f"Approval already {approval.status.value}")
 
-    if payload.decision == AgentApprovalStatus.CANCELLED:
-        if not is_owner_or_manager(current_entity) and current_entity.id != approval.agent_id:
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only the requester or a manager can cancel")
-    else:
-        if not is_owner_or_manager(current_entity):
-            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only managers can approve or reject approvals")
+    if payload.decision != AgentApprovalStatus.CANCELLED and not is_supervisor(current_entity):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="An agent cannot approve or reject an approval request; the human or orchestrator decides",
+        )
 
     # Optimistic concurrency: CAS on update_version to prevent race conditions.
     # Three independent paths can resolve the same approval concurrently
@@ -188,11 +163,21 @@ async def resolve_agent_approval(
         raise HTTPException(status_code=409, detail="Approval was resolved by another request (concurrent modification)")
 
     if approval.session_id:
-        sess_result = await db.execute(select(AgentSession).filter(AgentSession.id == approval.session_id))
-        session_row = sess_result.scalar_one_or_none()
-        if session_row and session_row.status == AgentSessionStatus.BLOCKED:
-            session_row.status = AgentSessionStatus.ACTIVE
-            session_row.last_seen_at = datetime.now(UTC)
+        other_pending = await db.scalar(
+            select(AgentApproval.id)
+            .where(
+                AgentApproval.session_id == approval.session_id,
+                AgentApproval.status == AgentApprovalStatus.PENDING,
+                AgentApproval.id != approval_id,
+            )
+            .limit(1)
+        )
+        if other_pending is None:
+            sess_result = await db.execute(select(AgentSession).filter(AgentSession.id == approval.session_id))
+            session_row = sess_result.scalar_one_or_none()
+            if session_row and session_row.status == AgentSessionStatus.BLOCKED:
+                session_row.status = AgentSessionStatus.ACTIVE
+                session_row.last_seen_at = datetime.now(UTC)
 
     event_bus.enqueue(db,
         EventType.AGENT_APPROVAL_RESOLVED.value,
@@ -203,9 +188,9 @@ async def resolve_agent_approval(
             "session_id": approval.session_id,
             "agent_id": approval.agent_id,
             "approval_type": approval.approval_type.value,
-            "status": approval.status.value,
+            "status": payload.decision.value,
             "resolved_by_entity_id": current_entity.id,
-            "response_message": approval.response_message,
+            "response_message": payload.response_message,
         },
         project_id=approval.project_id,
         entity_id=approval.agent_id

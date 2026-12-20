@@ -45,14 +45,12 @@ class ProjectUpdate(BaseModel):
     name: Optional[str] = Field(default=None, min_length=1, max_length=255)
     description: Optional[str] = None
     path: Optional[str] = None
-    approval_status: Optional[ApprovalStatus] = None
     is_demo: Optional[bool] = None
 
 
 class ProjectResponse(ProjectBase):
     id: int
     creator_id: int
-    approval_status: ApprovalStatus
     is_demo: bool = False
     created_at: datetime
     updated_at: datetime
@@ -262,7 +260,6 @@ class AgentSessionResponse(BaseModel):
     project_id: int
     task_id: Optional[int] = None
     workspace_path: str
-    run_token: Optional[str] = None
     status: AgentSessionStatus
     command: Optional[str] = None
     model: Optional[str] = None
@@ -274,6 +271,10 @@ class AgentSessionResponse(BaseModel):
     last_seen_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class AgentSessionCreateResponse(AgentSessionResponse):
+    run_token: Optional[str] = None
 
 
 class ProjectWorkspaceCreate(BaseModel):

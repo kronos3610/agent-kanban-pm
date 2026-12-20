@@ -37,26 +37,16 @@ class TaskMutationResult:
 
 
 async def authorize_task_mutation(db, actor, project_id, task=None, *, assignment=False):
-    if not actor or not actor.is_active or actor.role == Role.VIEWER:
-        raise PermissionError("An active worker or manager is required")
+    """Check that the actor and project exist. Roles are labels, not permissions."""
+    if not actor or not actor.is_active:
+        raise TaskReferenceError("An active entity is required")
     project = await db.get(Project, project_id)
     if not project:
         raise TaskReferenceError("Project not found")
-    if actor.role in (Role.OWNER, Role.MANAGER):
-        return
-    if project.approval_status != ApprovalStatus.APPROVED:
-        raise PermissionError("Project must be approved before mutation")
-    if task is not None and not assignment and task.created_by != actor.id:
-        assigned = await db.scalar(select(task_assignments.c.entity_id).where(
-            task_assignments.c.task_id == task.id, task_assignments.c.entity_id == actor.id))
-        if assigned is None:
-            raise PermissionError("You can only modify tasks you created or are assigned to")
 
 
 async def assign_task_record(db, task, actor, entity, *, role=None, unassign=False, override_reason=None):
     await authorize_task_mutation(db, actor, task.project_id, task, assignment=True)
-    if actor.role not in (Role.OWNER, Role.MANAGER) and actor.id != entity.id:
-        raise PermissionError("You can only assign or unassign yourself")
     if not unassign and not entity.is_active:
         raise TaskReferenceError("Cannot assign an inactive entity")
     await db.refresh(task, ["assignees"])

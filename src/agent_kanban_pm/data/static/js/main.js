@@ -14,6 +14,14 @@ window.escapeHtml = function(value) {
     );
 };
 
+window.entityHeaders = function(extra) {
+    var h = Object.assign({}, extra || {});
+    if (typeof CURRENT_ENTITY_ID !== 'undefined' && CURRENT_ENTITY_ID !== null && CURRENT_ENTITY_ID !== '') {
+        h['x-entity-id'] = CURRENT_ENTITY_ID;
+    }
+    return h;
+};
+
 // Shared response handling keeps server validation/authorization messages visible.
 window.apiErrorMessage = function(data, fallback) {
     if (data && typeof data.detail === 'string') return data.detail;

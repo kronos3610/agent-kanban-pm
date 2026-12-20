@@ -139,6 +139,8 @@ async def _upsert_checkpoint(session: AgentSession, pane: str, status_type: Agen
     if _checkpoint_cursor.get(session.id) == signature:
         return
     _checkpoint_cursor[session.id] = signature
+    precomputed_evidence, evidence_unset = await _precompute_review_evidence(session)
+
     now = datetime.now(UTC)
     async with async_session_maker() as db:
         result = await db.execute(
@@ -188,7 +190,7 @@ async def _completion_for_session(session: AgentSession) -> Optional[str]:
             return row.handoff_summary or "Agent submitted a handoff"
 
     try:
-        status_data = read_status_file(session.workspace_path)
+        status_data = await asyncio.to_thread(read_status_file, session.workspace_path)
     except (OSError, ValueError) as exc:
         logger.warning("Could not read handoff for session #%s: %s", session.id, exc)
         return None
@@ -238,7 +240,9 @@ async def _assigned_role_for_session(session: AgentSession) -> str:
     return (session.assigned_role or "worker").strip().lower()
 
 
-async def _advance_task_after_session(db, session: AgentSession, task: Task) -> tuple[Optional[dict], list[dict]]:
+async def _advance_task_after_session(
+    db, session: AgentSession, task: Task, *, precomputed_evidence=None, evidence_unset: bool = True
+) -> tuple[Optional[dict], list[dict]]:
 
     current_stage = None
     if task.stage_id:
@@ -258,8 +262,15 @@ async def _advance_task_after_session(db, session: AgentSession, task: Task) -> 
     if not target_stage or target_stage.id == task.stage_id:
         return None, []
 
-    from agent_kanban_pm.runtime.review_gate import completion_blocker
-    blocker = await completion_blocker(db, session, task, current_stage, target_stage)
+    from agent_kanban_pm.runtime.review_gate import completion_blocker, _UNSET
+    blocker = await completion_blocker(
+        db,
+        session,
+        task,
+        current_stage,
+        target_stage,
+        precomputed_evidence=_UNSET if evidence_unset else precomputed_evidence,
+    )
     if blocker:
         db.add(TaskLog(task_id=task.id, log_type="handoff", message=f"Automatic transition blocked: {blocker}"))
         return None, []
@@ -296,6 +307,24 @@ async def _advance_task_after_session(db, session: AgentSession, task: Task) -> 
     }, assigned
 
 
+async def _precompute_review_evidence(session: AgentSession):
+    if not session.task_id:
+        return None, True
+    async with async_session_maker() as prep_db:
+        prep_task = await prep_db.get(Task, session.task_id)
+        prep_stage = await prep_db.get(Stage, prep_task.stage_id) if prep_task and prep_task.stage_id else None
+        if not prep_stage or prep_stage.key != "review":
+            return None, True
+        from agent_kanban_pm.services.coordination import review_evidence
+        try:
+            evidence = await review_evidence(prep_db, session.project_id, session.task_id)
+            await prep_db.commit()
+            return evidence, False
+        except Exception as exc:
+            await prep_db.rollback()
+            return exc, False
+
+
 async def _finalize_completed_session(
     session: AgentSession, pane: str, summary: str, exit_code: Optional[int] = None
 ) -> bool:
@@ -323,6 +352,8 @@ async def _finalize_completed_session(
     except (WorkspacePreparationError, IntegrationEvidenceError, ValueError, TypeError) as exc:
         await _finalize_failed_session(session, pane, exit_code, str(exc))
         return True
+    precomputed_evidence, evidence_unset = await _precompute_review_evidence(session)
+
     now = datetime.now(UTC)
     async with async_session_maker() as db:
         claimed = await db.execute(
@@ -356,7 +387,9 @@ async def _finalize_completed_session(
             await db.rollback()
             return False
 
-        transition_event, assigned_stage_roles = await _advance_task_after_session(db, row, task)
+        transition_event, assigned_stage_roles = await _advance_task_after_session(
+            db, row, task, precomputed_evidence=precomputed_evidence, evidence_unset=evidence_unset
+        )
         if row.launch_request_id:
             from agent_kanban_pm.models import LaunchRequest
             request = await db.get(LaunchRequest, row.launch_request_id)
@@ -460,6 +493,8 @@ async def _finalize_failed_session(
     session: AgentSession, pane: str, exit_code: Optional[int], reason: str
 ) -> bool:
     """Record a runner failure without advancing the task."""
+    precomputed_evidence, evidence_unset = await _precompute_review_evidence(session)
+
     now = datetime.now(UTC)
     async with async_session_maker() as db:
         claimed = await db.execute(
@@ -507,10 +542,20 @@ async def _finalize_failed_session(
             )
         )).scalars().all()
         for approval in pending:
-            approval.status = AgentApprovalStatus.CANCELLED
-            approval.resolved_at = now
-            approval.response_message = reason
-            approval.update_version += 1
+            await db.execute(
+                sa_update(AgentApproval)
+                .where(
+                    AgentApproval.id == approval.id,
+                    AgentApproval.update_version == approval.update_version,
+                    AgentApproval.status == AgentApprovalStatus.PENDING,
+                )
+                .values(
+                    status=AgentApprovalStatus.CANCELLED,
+                    resolved_at=now,
+                    response_message=reason,
+                    update_version=approval.update_version + 1,
+                )
+            )
 
         if session.task_id:
             db.add(TaskLog(
@@ -628,9 +673,22 @@ async def gc_leak_worktrees() -> None:
         logger.warning("Error running gc_leak_worktrees: %s", exc)
 
 
+def _clear_session_state(session_id: int) -> None:
+    _pane_cursor.pop(session_id, None)
+    _pending_approvals.pop(session_id, None)
+    _last_prompt.pop(session_id, None)
+    _delivered_approvals.pop(session_id, None)
+    _checkpoint_cursor.pop(session_id, None)
+
+
 async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
-    from agent_kanban_pm.runtime.task_runner import runner_name, receipt_state
-    tmux_session = runner_name(session, _tmux_session_name(agent_name, session.task_id))
+    from agent_kanban_pm.runtime.task_runner import launch_spec, runner_name, receipt_state
+    if session.launch_spec_json:
+        spec = launch_spec(session)
+        tmux_session = spec["runner_name"]
+    else:
+        legacy_name = await asyncio.to_thread(_tmux_session_name, agent_name, session.task_id)
+        tmux_session = runner_name(session, legacy_name)
 
     # Agents may submit the handoff and exit between polls. Persist and
     # finalize that handoff before interpreting the missing runner as failure.
@@ -648,11 +706,11 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
     early_summary = await _completion_for_session(session)
     if runner.status == "exited" and runner.exit_code != 0:
         early_summary = None
-    if early_summary and await _finalize_completed_session(session, "", early_summary):
+    early_exit_code = runner.exit_code if runner.status == "exited" else None
+    if early_summary and await _finalize_completed_session(session, "", early_summary, exit_code=early_exit_code):
         if await asyncio.to_thread(_tmux_has_session, tmux_session):
             await asyncio.to_thread(kill_session, tmux_session)
-        _pane_cursor.pop(session.id, None)
-        _pending_approvals.pop(session.id, None)
+        _clear_session_state(session.id)
         return
 
     if runner.status != "running":
@@ -677,8 +735,7 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
                 session.id,
             )
             return
-        _pane_cursor.pop(session.id, None)
-        _pending_approvals.pop(session.id, None)
+        _clear_session_state(session.id)
         return
 
     async with async_session_maker() as db:
@@ -727,8 +784,7 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
     summary = await _completion_for_session(session)
     if summary and await _finalize_completed_session(session, pane, summary):
         await asyncio.to_thread(kill_session, tmux_session)
-        _pane_cursor.pop(session.id, None)
-        _pending_approvals.pop(session.id, None)
+        _clear_session_state(session.id)
         return
     cursor = _pane_cursor.get(session.id)
     new_text = _new_text_since_cursor(pane, cursor)
@@ -811,13 +867,28 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
         # A previous approval was already consumed, or the process restarted
         # after resolution. Require a fresh decision instead of reusing it.
 
+    if approval_type == "system":
+        from agent_kanban_pm.runtime.preferences import AUTONOMY_AUTO, load_preferences
+        prefs = load_preferences()
+        autonomy = prefs.autonomy_for_role(session.assigned_role) if prefs else None
+        if autonomy == AUTONOMY_AUTO:
+            await asyncio.to_thread(send_prompt_reply, tmux_session, yes_reply)
+            _last_prompt.pop(session.id, None)
+            logger.info("Auto-accepted system disclaimer for session #%s (role=%s)", session.id, session.assigned_role)
+            return
+
+    try:
+        resolved_approval_type = ApprovalType(approval_type)
+    except ValueError:
+        resolved_approval_type = ApprovalType.OTHER
+
     async with async_session_maker() as db:
         approval = AgentApproval(
             project_id=session.project_id,
             task_id=session.task_id,
             session_id=session.id,
             agent_id=session.agent_id,
-            approval_type=ApprovalType(approval_type),
+            approval_type=resolved_approval_type,
             title=f"task #{session.task_id}: {approval_label(prompt_line, approval_type)}",
             message=approval_message(prompt_line, approval_type),
             command=prompt_line,

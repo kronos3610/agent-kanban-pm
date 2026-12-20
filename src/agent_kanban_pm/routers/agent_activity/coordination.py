@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, desc, and_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from typing import List, Optional
 from datetime import UTC, datetime, timedelta
@@ -18,7 +19,7 @@ from agent_kanban_pm.schemas import (
     ActivitySummaryCreate, ActivitySummaryResponse,
     AgentCheckpointCreate, AgentCheckpointResponse,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
@@ -43,12 +44,8 @@ async def create_project_workspace(
     project_id: int,
     workspace: ProjectWorkspaceCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity)
 ):
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    if not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only managers can add workspaces")
     if workspace.project_id != project_id:
         raise HTTPException(status_code=422, detail="Path project_id and body project_id must match")
 
@@ -84,12 +81,8 @@ async def log_project_decision(
     project_id: int,
     decision: OrchestrationDecisionCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity)
 ):
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    if not is_owner_or_manager(current_entity):
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only managers can log orchestration decisions")
     if decision.project_id != project_id:
         raise HTTPException(status_code=422, detail="Path project_id and body project_id must match")
 
@@ -136,14 +129,10 @@ async def create_activity_summary(
     project_id: int,
     summary: ActivitySummaryCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     if summary.project_id != project_id:
         raise HTTPException(status_code=422, detail="Path project_id and body project_id must match")
-    if summary.agent_id is not None and not is_owner_or_manager(current_entity) and summary.agent_id != current_entity.id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only summarize your own activity")
 
     db_summary = ActivitySummary(**summary.model_dump())
     db.add(db_summary)
@@ -183,17 +172,13 @@ async def create_task_checkpoint(
     task_id: int,
     checkpoint: AgentCheckpointCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity),
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Create or update a durable resume checkpoint for a task session."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     if checkpoint.task_id != task_id:
         raise HTTPException(status_code=422, detail="Path task_id and body task_id must match")
 
     agent_id = checkpoint.agent_id or current_entity.id
-    if not is_owner_or_manager(current_entity) and current_entity.id != agent_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only checkpoint your own work")
 
     task_result = await db.execute(select(Task).filter(Task.id == task_id))
     task = task_result.scalar_one_or_none()
@@ -264,13 +249,9 @@ async def claim_task_lease(
     task_id: int,
     lease: TaskLeaseCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     agent_id = lease.agent_id or current_entity.id
-    if not is_owner_or_manager(current_entity) and current_entity.id != agent_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only claim your own lease")
     if lease.task_id != task_id:
         raise HTTPException(status_code=422, detail="Path task_id and body task_id must match")
 
@@ -286,9 +267,9 @@ async def claim_task_lease(
             TaskLease.status == LeaseStatus.ACTIVE,
             TaskLease.expires_at > now,
             TaskLease.agent_id != agent_id,
-        )
+        ).order_by(TaskLease.id.asc()).limit(1)
     )
-    active = active_result.scalar_one_or_none()
+    active = active_result.scalars().first()
     if active:
         raise HTTPException(status_code=409, detail=f"Task is already leased by agent {active.agent_id}")
 
@@ -309,7 +290,11 @@ async def claim_task_lease(
         expires_at=now + timedelta(seconds=max(60, lease.ttl_seconds)),
     )
     db.add(db_lease)
-    await db.flush()
+    try:
+        await db.flush()
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail="Task lease was claimed concurrently")
     event_bus.enqueue(db,
         EventType.TASK_LEASE_UPDATED.value,
         {
@@ -332,16 +317,12 @@ async def claim_task_lease(
 async def release_task_lease(
     lease_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
     result = await db.execute(select(TaskLease).filter(TaskLease.id == lease_id).options(selectinload(TaskLease.task)))
     lease = result.scalar_one_or_none()
     if not lease:
         raise HTTPException(status_code=404, detail="Lease not found")
-    if not is_owner_or_manager(current_entity) and current_entity.id != lease.agent_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only release your own lease")
 
     lease.status = LeaseStatus.RELEASED
     lease.released_at = datetime.now(UTC)

@@ -96,8 +96,10 @@ def _process_identity(pid: int) -> Optional[str]:
         return None
     try:
         # Linux start time prevents a recycled PID from matching the receipt.
-        fields = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").split()
-        return fields[21]
+        # Field 2 (comm) is enclosed in parentheses and may contain spaces.
+        stat_text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8")
+        after_comm = stat_text.rsplit(")", 1)[1].split()
+        return after_comm[19]
     except (OSError, IndexError):
         # macOS and other POSIX systems still get liveness protection.
         return "alive"
@@ -170,7 +172,10 @@ def execute_once(receipt: str, args: list[str]) -> int:
                 break
             except subprocess.TimeoutExpired:
                 running["heartbeat_at"] = datetime.now(UTC).isoformat()
-                _write_receipt(path, running)
+                try:
+                    _write_receipt(path, running)
+                except OSError:
+                    pass
     except Exception:
         _write_receipt(path, {**claim, "status": "exited", "exit_code": UNCERTAIN_EXIT})
         raise

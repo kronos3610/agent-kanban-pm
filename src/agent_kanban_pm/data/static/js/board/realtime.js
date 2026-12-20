@@ -1,6 +1,8 @@
     // --- WebSocket ---
     var boardWsBackoff = 1000;
     var boardSocket = null;
+    var boardWsReconnectTimer = null;
+    var boardWsClosed = false;
     var boardWsNeedsRefresh = false;
     var BOARD_WS_MAX_BACKOFF = 30000;
     var boardExecutionRefreshTimer = null;
@@ -52,7 +54,25 @@
         status.textContent = message;
         status.classList.toggle('is-stale', !!stale);
     }
+    function cleanupBoardWebSocket() {
+        boardWsClosed = true;
+        if (boardWsReconnectTimer) { clearTimeout(boardWsReconnectTimer); boardWsReconnectTimer = null; }
+        if (boardExecutionRefreshTimer) { clearTimeout(boardExecutionRefreshTimer); boardExecutionRefreshTimer = null; }
+        if (boardTerminalRefreshTimer) { clearTimeout(boardTerminalRefreshTimer); boardTerminalRefreshTimer = null; }
+        if (boardSocket) {
+            try { boardSocket.onclose = null; boardSocket.close(); } catch (e) {}
+            boardSocket = null;
+        }
+    }
+    window.addEventListener('pagehide', cleanupBoardWebSocket);
+    window.addEventListener('beforeunload', cleanupBoardWebSocket);
     function initWebSocket() {
+        if (boardWsReconnectTimer) { clearTimeout(boardWsReconnectTimer); boardWsReconnectTimer = null; }
+        if (boardSocket) {
+            try { boardSocket.onclose = null; boardSocket.close(); } catch (e) {}
+            boardSocket = null;
+        }
+        boardWsClosed = false;
         var protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         var wsUrl = protocol + '//' + window.location.host + '/ws/projects/' + PROJECT_ID;
         console.log('Connecting to project updates:', wsUrl);
@@ -74,10 +94,17 @@
             });
         };
         socket.onmessage = function(event) {
-            var msg = JSON.parse(event.data);
+            var msg;
+            try {
+                msg = JSON.parse(event.data);
+            } catch (err) {
+                return;
+            }
+            if (!msg || typeof msg !== 'object') return;
+            var msgData = msg.data || {};
             console.log('WS Message:', msg);
             if (msg.event_type === 'task_updated' || msg.event_type === 'task_moved') {
-                var data = msg.data;
+                var data = msgData;
                 var label = data.status ? statusLabel(data.status) : 'Updated';
                 showToast('Task #' + data.task_id + ': ' + label, 'info', {background: true});
                 var badge = document.getElementById('status-task-' + data.task_id);
@@ -91,12 +118,13 @@
                     setTimeout(refreshBoardFromServer, 500);
                 }
             } else if (msg.event_type === 'task_commented') {
-                showToast('\u{1F4AC} Task #' + msg.data.task_id + ': ' + msg.data.comment.substring(0, 30) + '...', 'info', {background: true});
+                var commentText = typeof msgData.comment === 'string' ? msgData.comment : '';
+                showToast('\u{1F4AC} Task #' + msgData.task_id + ': ' + commentText.substring(0, 30) + '...', 'info', {background: true});
             } else if (msg.event_type === 'task_assigned') {
-                showToast('\u{1F464} Task #' + msg.data.task_id + ' assigned', 'info', {background: true});
+                showToast('\u{1F464} Task #' + msgData.task_id + ' assigned', 'info', {background: true});
                 setTimeout(refreshBoardFromServer, 500);
             } else if (msg.event_type === 'agent_status_updated') {
-                var data = msg.data;
+                var data = msgData;
                 // Update card session indicator
                 if (data.task_id) {
                     updateCardSessionIndicator(data.task_id, data.status_type === 'working' || data.status_type === 'thinking' ? {id: data.session_id, agent_id: data.agent_id, status: data.status_type} : null);
@@ -132,11 +160,9 @@
                 }
             }
             if (msg.event_type === 'diff_review_requested' || msg.event_type === 'diff_review_completed') {
-                // Refresh in-card reviews for expanded cards
-                document.querySelectorAll('[id^="task-reviews-list-"]').forEach(function(el) {
-                    var taskId = el.id.replace('task-reviews-list-', '');
-                    fetchTaskReviews(parseInt(taskId));
-                });
+                if (activeTaskId && (!msgData.task_id || Number(msgData.task_id) === Number(activeTaskId))) {
+                    fetchTaskReviews(activeTaskId);
+                }
             }
             if (msg.event_type === 'agent_approval_requested') {
                 // Durable events may predate this page. Existing approvals
@@ -167,6 +193,13 @@
                 if (currentApprovalId && String(currentApprovalId) === String(msg.data.approval_id)) closeApprovalPopup();
             }
         };
-        socket.onclose = function() { boardWsNeedsRefresh = true; setBoardConnectionStatus('Reconnecting…', true); console.log('WS Connection closed. Retrying in ' + boardWsBackoff + 'ms...'); setTimeout(initWebSocket, boardWsBackoff); boardWsBackoff = Math.min(boardWsBackoff * 2, BOARD_WS_MAX_BACKOFF); };
+        socket.onclose = function() {
+            if (boardWsClosed) return;
+            boardWsNeedsRefresh = true;
+            setBoardConnectionStatus('Reconnecting…', true);
+            console.log('WS Connection closed. Retrying in ' + boardWsBackoff + 'ms...');
+            boardWsReconnectTimer = setTimeout(initWebSocket, boardWsBackoff);
+            boardWsBackoff = Math.min(boardWsBackoff * 2, BOARD_WS_MAX_BACKOFF);
+        };
         socket.onerror = function(err) { setBoardConnectionStatus('Connection issue', true); console.error('WS Error:', err); };
     }

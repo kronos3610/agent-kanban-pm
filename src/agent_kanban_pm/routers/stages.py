@@ -7,7 +7,7 @@ import logging
 from agent_kanban_pm.db import get_db
 from agent_kanban_pm.models import Project, Stage, Entity
 from agent_kanban_pm.schemas import StageCreate, StageUpdate, StageResponse
-from agent_kanban_pm.auth import get_current_entity, require_manager, is_owner_or_manager, require_project_approval_for_mutation
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
@@ -21,7 +21,7 @@ async def create_stage(
     project_id: int,
     stage: StageCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_manager)
+    current_entity: Entity = Depends(get_current_entity)
 ):
     """Add a new stage to a project. Only MANAGER+ can manage stages."""
     result = await db.execute(select(Project).filter(Project.id == project_id))
@@ -51,7 +51,7 @@ async def update_stage(
     stage_id: int,
     stage_update: StageUpdate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_manager)
+    current_entity: Entity = Depends(get_current_entity)
 ):
     """Update stage details. Only MANAGER+ can manage stages."""
     result = await db.execute(select(Stage).filter(Stage.id == stage_id))
@@ -83,7 +83,7 @@ async def update_stage(
 async def delete_stage(
     stage_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Entity = Depends(require_manager)
+    current_entity: Entity = Depends(get_current_entity)
 ):
     """Delete a stage. Only MANAGER+ can manage stages."""
     result = await db.execute(select(Stage).filter(Stage.id == stage_id))

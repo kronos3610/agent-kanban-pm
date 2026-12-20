@@ -205,11 +205,6 @@ def _ensure_human_and_project(client, name: str, path: str) -> tuple[int, int]:
     )
     assert r.status_code in (200, 201), f"create project: {r.status_code} {r.text[:200]}"
     project_id = r.json()["id"]
-    client.patch(
-        f"/projects/{project_id}",
-        json={"approval_status": "APPROVED"},
-        headers=headers,
-    )
     return human_id, project_id
 
 

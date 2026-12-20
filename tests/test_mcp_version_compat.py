@@ -81,13 +81,28 @@ def test_tool_handlers_are_registered(server):
 
 
 @pytest.mark.asyncio
-async def test_list_tools_returns_the_full_tool_set(server):
+async def test_list_tools_returns_the_full_tool_set(server, monkeypatch):
+    monkeypatch.setenv("KANBAN_MCP_TOOLS", "all")
     tools = await _list_tools_handler(server)()
     names = {tool.name for tool in tools}
     assert len(names) > 20, f"suspiciously few tools registered: {sorted(names)}"
     # A representative spread across the permission tiers.
     for expected in ("create_project", "claim_task", "add_comment", "assign_task"):
         assert expected in names, f"{expected} missing from {sorted(names)}"
+
+
+@pytest.mark.asyncio
+async def test_task_agents_see_a_short_tool_list_and_orchestrator_sees_more(server, monkeypatch):
+    from agent_kanban_pm.mcp.tool_schemas import CORE_TOOLS, ORCHESTRATOR_TOOLS
+
+    monkeypatch.delenv("KANBAN_MCP_TOOLS", raising=False)
+    worker = {tool.name for tool in await _list_tools_handler(server)()}
+    assert worker == set(CORE_TOOLS)
+
+    server._caller_role = "orchestrator"
+    orchestrator = {tool.name for tool in await _list_tools_handler(server)()}
+    assert orchestrator == set(ORCHESTRATOR_TOOLS)
+    assert "assign_task" in orchestrator and "assign_task" not in worker
 
 
 @pytest.mark.asyncio

@@ -138,21 +138,18 @@ def policy_outputs_if_available(policy) -> list[str]:
 
 
 def _plan_items_from_chat(text: str) -> list[dict]:
+    """Turn a typed request into cards without inventing work.
+
+    A list becomes one card per line. A single request becomes one card; the
+    orchestrator (`kanban chat`) is what splits work, not a template.
+    """
     raw_lines = [
         re.sub(r"^\s*[-*0-9.)\[\] ]+", "", line).strip()
         for line in text.splitlines()
         if line.strip()
     ]
-    if len(raw_lines) > 1:
-        items = raw_lines[:8]
-    else:
-        base = raw_lines[0] if raw_lines else "Requested work"
-        items = [
-            f"Clarify scope for {base}",
-            f"Implement {base}",
-            f"Add tests or verification for {base}",
-            f"Review and document {base}",
-        ]
+    raw_lines = [line for line in raw_lines if line]
+    items = raw_lines[:8] if len(raw_lines) > 1 else [raw_lines[0] if raw_lines else "Requested work"]
     return [
         {
             "title": item[:255],

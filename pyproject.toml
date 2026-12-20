@@ -66,6 +66,7 @@ dev = [
 ]
 e2e = [
   "pytest>=8.0.0",
+  "pytest-timeout>=2.3.0",
   "playwright>=1.49.0",
 ]
 
@@ -73,7 +74,6 @@ e2e = [
 kanban = "agent_kanban_pm.cli:main"
 kanban-cli = "agent_kanban_pm.cli:main"
 kanban-mcp = "agent_kanban_pm.mcp.server:cli_main"
-antigravity = "agent_kanban_pm.cli.antigravity_cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -28,12 +28,14 @@ async def validate_approval_scope(db, project_id, task_id, session_id, agent_id)
 
 
 def authorize_review_update(review, actor):
-    if actor is None or not actor.is_active or actor.role == Role.VIEWER:
-        raise PermissionError('An active reviewer or manager is required')
-    if actor.role in (Role.OWNER, Role.MANAGER):
+    """An agent cannot sign off on a review it requested."""
+    from agent_kanban_pm.auth import is_supervisor
+    if actor is None or not actor.is_active:
+        raise PermissionError('An active reviewer is required')
+    if is_supervisor(actor):
         return
     if actor.id != review.reviewer_id or actor.id == review.requester_id:
-        raise PermissionError('Only the designated independent reviewer or a manager can resolve this review')
+        raise PermissionError('Only the designated independent reviewer, the orchestrator or the human can resolve this review')
 
 
 async def review_work_revision(db, project_id, task_id):

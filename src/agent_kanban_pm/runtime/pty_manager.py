@@ -47,11 +47,14 @@ class PtySession:
             return "".join(self.buffer)
 
     def write_input(self, text: str):
-        if self.is_pty and self.master_fd is not None:
-            try:
-                os.write(self.master_fd, text.encode("utf-8"))
-            except Exception as e:
-                logger.warning(f"Failed writing to PTY {self.session_name}: {e}")
+        if self.is_pty:
+            with self.lock:
+                fd = self.master_fd
+            if fd is not None:
+                try:
+                    os.write(fd, text.encode("utf-8"))
+                except Exception as e:
+                    logger.warning(f"Failed writing to PTY {self.session_name}: {e}")
         else:
             try:
                 if self.process.stdin:
@@ -59,6 +62,16 @@ class PtySession:
                     self.process.stdin.flush()
             except Exception as e:
                 logger.warning(f"Failed writing to subprocess stdin {self.session_name}: {e}")
+
+    def close_master_fd(self) -> None:
+        with self.lock:
+            fd = self.master_fd
+            self.master_fd = None
+        if fd is not None:
+            try:
+                os.close(fd)
+            except Exception:
+                pass
 
 
 class PtySessionManager:
@@ -86,10 +99,14 @@ class PtySessionManager:
         args: list[str],
         env: Optional[Mapping[str, str]] = None,
     ) -> None:
+        old_session = None
         with self.lock:
             if session_name in self.sessions:
-                self._kill_session_by_name(session_name)
+                old_session = self.sessions.pop(session_name, None)
+        if old_session is not None:
+            self._cleanup_session(old_session)
 
+        with self.lock:
             cwd_str = str(cwd)
             env_dict = dict(env) if env is not None else dict(os.environ)
             env_dict["PYTHONUNBUFFERED"] = "1"
@@ -105,7 +122,7 @@ class PtySessionManager:
                         stderr=slave_fd,
                         cwd=cwd_str,
                         env=env_dict,
-                        preexec_fn=os.setsid,
+                        start_new_session=True,
                         close_fds=True,
                     )
                 except Exception as exc:
@@ -129,8 +146,11 @@ class PtySessionManager:
             self.sessions[session_name] = session
 
         def read_loop():
-            if session.is_pty and session.master_fd is not None:
-                m_fd = session.master_fd
+            if session.is_pty:
+                with session.lock:
+                    m_fd = session.master_fd
+                if m_fd is None:
+                    return
                 proc = session.process
                 while proc.poll() is None:
                     try:
@@ -153,10 +173,7 @@ class PtySessionManager:
                         session.append_output(data.decode("utf-8", errors="replace"))
                 except Exception:
                     pass
-                try:
-                    os.close(m_fd)
-                except Exception:
-                    pass
+                session.close_master_fd()
             else:
                 proc = session.process
                 if proc.stdout:
@@ -176,6 +193,12 @@ class PtySessionManager:
                             session.append_output(data.decode("utf-8", errors="replace"))
                     except Exception:
                         pass
+                for pipe in (proc.stdin, proc.stdout):
+                    if pipe is not None:
+                        try:
+                            pipe.close()
+                        except Exception:
+                            pass
 
         session.thread = threading.Thread(target=read_loop, name=f"pty-reader-{session_name}", daemon=True)
         session.thread.start()
@@ -188,7 +211,10 @@ class PtySessionManager:
 
     def kill_session(self, session_name: str) -> bool:
         with self.lock:
-            return self._kill_session_by_name(session_name)
+            session = self.sessions.pop(session_name, None)
+        if not session:
+            return False
+        return self._cleanup_session(session)
 
     def capture_pane(self, session_name: str, lines: int = 50) -> str:
         session = None
@@ -226,34 +252,44 @@ class PtySessionManager:
         pid = session.process.pid
         logger.info(f"Cleaning up PTY session '{session.session_name}' (pid={pid})")
 
-        try:
-            if session.is_pty:
-                os.killpg(os.getpgid(pid), signal.SIGTERM)
-            else:
-                session.process.terminate()
-        except Exception:
-            pass
-
-        for _ in range(10):
-            if session.process.poll() is not None:
-                break
-            time.sleep(0.05)
-
         if session.process.poll() is None:
             try:
                 if session.is_pty:
-                    os.killpg(os.getpgid(pid), signal.SIGKILL)
+                    os.killpg(os.getpgid(pid), signal.SIGTERM)
                 else:
-                    session.process.kill()
+                    session.process.terminate()
             except Exception:
                 pass
 
-        if session.master_fd is not None:
-            try:
-                os.close(session.master_fd)
-            except Exception:
-                pass
-            session.master_fd = None
+            for _ in range(10):
+                if session.process.poll() is not None:
+                    break
+                time.sleep(0.05)
+
+            if session.process.poll() is None:
+                try:
+                    if session.is_pty:
+                        os.killpg(os.getpgid(pid), signal.SIGKILL)
+                    else:
+                        session.process.kill()
+                except Exception:
+                    pass
+                try:
+                    session.process.wait(timeout=2)
+                except Exception:
+                    pass
+
+        session.close_master_fd()
+        if session.thread is not None and session.thread.is_alive():
+            session.thread.join(timeout=1)
+
+        if not session.is_pty:
+            for pipe in (session.process.stdin, session.process.stdout):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except Exception:
+                        pass
 
         return True
 

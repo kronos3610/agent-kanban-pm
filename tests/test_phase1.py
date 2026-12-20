@@ -11,8 +11,20 @@ from agent_kanban_pm.app import app
 def test_phase1():
     with TestClient(app) as client:
         print("=== Resolve local owner ===")
-        owner = tests_helper.get_local_owner(client)
+        owner, owner_headers = tests_helper.local_owner_headers(client)
         owner_id = owner["id"]
+        project = client.post(
+            "/projects",
+            json={"name": "Phase1 Heartbeat Project"},
+            headers=owner_headers,
+        ).json()
+        stages = client.get(f"/projects/{project['id']}").json()["stages"]
+        task = client.post(
+            "/tasks",
+            json={"title": "Phase1 Task", "project_id": project["id"], "stage_id": stages[0]["id"]},
+            headers=owner_headers,
+        ).json()
+        task_id = task["id"]
 
         print("=== Register agent ===")
         r = client.post("/entities/register/agent", json={
@@ -28,7 +40,7 @@ def test_phase1():
         r = client.post(f"/agents/{agent_id}/status", json={
             "status_type": "working",
             "message": "Starting task analysis",
-            "task_id": 1
+            "task_id": task_id
         }, headers=headers)
         print(f"Status: {r.status_code}, Body: {r.json()}")
         assert r.status_code == 200
@@ -43,7 +55,7 @@ def test_phase1():
         r = client.post(f"/agents/{agent_id}/activity", json={
             "message": "Analyzed requirements",
             "activity_type": "thought",
-            "task_id": 1
+            "task_id": task_id
         }, headers=headers)
         print(f"Status: {r.status_code}, Body: {r.json()}")
         assert r.status_code == 201

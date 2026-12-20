@@ -43,13 +43,6 @@ def test_ui_routes_and_board_render():
         assert project_response.status_code == 201, project_response.text
         project = project_response.json()
 
-        approve_response = client.post(
-            f"/projects/{project['id']}/approve",
-            json={},
-            headers=headers,
-        )
-        assert approve_response.status_code == 200, approve_response.text
-
         task_response = client.post(
             "/tasks",
             json={"title": "UI Test Task", "project_id": project["id"]},
@@ -248,7 +241,6 @@ def test_board_phase1_interaction_fixes():
         )
         assert project_response.status_code == 201, project_response.text
         project = project_response.json()
-        client.post(f"/projects/{project['id']}/approve", json={}, headers=headers)
 
         task_response = client.post(
             "/tasks",
@@ -353,7 +345,6 @@ def test_phase2_setup_guide_and_unified_navigation():
         assert proj_resp.status_code == 201
         project = proj_resp.json()
         pid = project["id"]
-        client.post(f"/projects/{pid}/approve", json={}, headers=headers)
 
         # Global navigation in base.html
         base_resp = client.get("/ui/projects")
@@ -423,7 +414,6 @@ def test_plan_preview_has_no_task_or_workspace_side_effects(tmp_path):
         )
         assert project.status_code == 201, project.text
         project_id = project.json()["id"]
-        client.post(f"/projects/{project_id}/approve", json={}, headers=headers).raise_for_status()
         status_file = tmp_path / "STATUS.md"
         status_file.write_text("Original status" + chr(10))
         before = client.get(f"/ui/projects/{project_id}/board").text.count('class="kanban-task-revamp')
@@ -433,7 +423,8 @@ def test_plan_preview_has_no_task_or_workspace_side_effects(tmp_path):
             headers=headers,
         )
         assert preview.status_code == 200, preview.text
-        assert len(preview.json()["items"]) == 4
+        items = preview.json()["items"]
+        assert [item["title"] for item in items] == ["Build onboarding"]
         after = client.get(f"/ui/projects/{project_id}/board").text.count('class="kanban-task-revamp')
         assert after == before
         assert status_file.read_text() == "Original status" + chr(10)
@@ -450,7 +441,6 @@ def test_dashboard_review_attention_and_project_progress():
         )
         assert project.status_code == 201, project.text
         project_id = project.json()["id"]
-        client.post(f"/projects/{project_id}/approve", json={}, headers=headers).raise_for_status()
         detail = client.get(f"/projects/{project_id}").json()
         review_id = next(stage["id"] for stage in detail["stages"] if stage["name"] == "Review")
         created = client.post(

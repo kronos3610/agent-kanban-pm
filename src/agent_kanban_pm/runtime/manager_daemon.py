@@ -149,7 +149,7 @@ def start_manager_daemon():
     # Build command
     args = [cmd_path]
     if spec.invoke.mcp_flag:
-        args.append(spec.invoke.mcp_flag)
+        args.extend([spec.invoke.mcp_flag, str(mcp_config_path)])
 
     roles = prefs.get_roles()
     mode = "auto"
@@ -170,8 +170,6 @@ def start_manager_daemon():
             logger.info("Spawning manager subprocess...")
             try:
                 proc = subprocess.Popen(args, env=env)
-                # Update PID file with child PID
-                write_pid_file(proc.pid)
                 proc.wait()
 
                 if proc.returncode == 0:

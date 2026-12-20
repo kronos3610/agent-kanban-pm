@@ -37,6 +37,7 @@ var roleEditorLoaded = false;
                         focusRequestedRole();
                     }
                 }).catch(function(err) {
+                    roleEditorLoaded = false;
                     var list = document.getElementById('team-list');
                     if (list) {
                         list.replaceChildren();

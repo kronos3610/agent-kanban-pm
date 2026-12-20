@@ -127,7 +127,6 @@ def test_renaming_stage_preserves_transition_semantics():
         _, headers = tests_helper.local_owner_headers(client)
         project = client.post('/projects', json={"name": "Stage identity regression"}, headers=headers).json()
         project_id = project["id"]
-        assert client.post(f'/projects/{project_id}/approve', json={}, headers=headers).status_code == 200
         stages = client.get(f'/projects/{project_id}').json()["stages"]
         done = next(stage for stage in stages if stage["name"] == "Done")
         response = client.patch(f'/stages/{done["id"]}', json={"name": "Shipped"}, headers=headers)

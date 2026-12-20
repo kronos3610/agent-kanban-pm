@@ -24,6 +24,10 @@ from ._common import (
 )
 from . import roles
 
+def active_launch_task_ids(sessions) -> set:
+    return {s.task_id for s in sessions if s.task_id and s.ended_at is None}
+
+
 router = APIRouter(include_in_schema=False)
 
 
@@ -31,10 +35,7 @@ router = APIRouter(include_in_schema=False)
 async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
     """Dashboard page"""
     projects_result = await db.execute(select(Project))
-    visible_projects = [
-        p for p in projects_result.scalars().all()
-        if p.approval_status != ApprovalStatus.REJECTED
-    ]
+    visible_projects = list(projects_result.scalars().all())
     total_tasks = await db.execute(select(func.count(Task.id)))
     completed_tasks = await db.execute(select(func.count(Task.id)).where(Task.status == TaskStatus.COMPLETED))
     role_payload = await roles._role_assignment_payload()
@@ -48,11 +49,19 @@ async def dashboard(request: Request, db: AsyncSession = Depends(get_db)):
 
     recent_projects = sorted(visible_projects, key=lambda p: p.created_at, reverse=True)[:5]
 
+    recent_ids = [p.id for p in recent_projects]
+    task_counts_by_project = {}
+    if recent_ids:
+        count_rows = (
+            await db.execute(
+                select(Task.project_id, func.count(Task.id))
+                .where(Task.project_id.in_(recent_ids))
+                .group_by(Task.project_id)
+            )
+        ).all()
+        task_counts_by_project = {pid: count for pid, count in count_rows}
     for project in recent_projects:
-        task_count_result = await db.execute(
-            select(func.count(Task.id)).where(Task.project_id == project.id)
-        )
-        project.task_count = task_count_result.scalar()
+        project.task_count = task_counts_by_project.get(project.id, 0)
 
     result = await db.execute(
         select(Task).order_by(Task.created_at.desc()).limit(6)
@@ -107,7 +116,7 @@ async def ui_projects(
     request: Request,
     all: bool = False,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity)
 ):
     """Projects list page"""
     result = await db.execute(
@@ -115,12 +124,7 @@ async def ui_projects(
         .options(selectinload(Project.stages), selectinload(Project.tasks))
         .order_by(Project.created_at.desc())
     )
-    projects = result.scalars().all()
-    if not all:
-        projects = [
-            p for p in projects
-            if p.approval_status != ApprovalStatus.REJECTED
-        ]
+    projects = list(result.scalars().all())
 
     project_ids = {project.id for project in projects}
     pending_rows = (await db.execute(select(AgentApproval.project_id).where(
@@ -165,7 +169,7 @@ async def project_kanban_board(
     request: Request,
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity)
 ):
     """Kanban board for a project"""
     result = await db.execute(
@@ -267,6 +271,26 @@ async def project_kanban_board(
         )
         for task_id, launch_status in launch_result:
             open_launch_by_task.setdefault(task_id, launch_status)
+
+    # A launch that stopped needs the human: show why, on the card, with Retry.
+    launch_problem_by_task = {}
+    if task_ids:
+        seen_launch = set()
+        running_task_ids = active_launch_task_ids(sessions)
+        for request_id, task_id, launch_status, last_error in await db.execute(
+            select(LaunchRequest.id, LaunchRequest.task_id, LaunchRequest.status, LaunchRequest.last_error)
+            .where(LaunchRequest.task_id.in_(task_ids), LaunchRequest.archived_at.is_(None))
+            .order_by(LaunchRequest.id.desc())
+        ):
+            if task_id in seen_launch:
+                continue
+            seen_launch.add(task_id)
+            if launch_status in ("failed", "blocked") and task_id not in running_task_ids:
+                launch_problem_by_task[task_id] = {
+                    "request_id": request_id,
+                    "status": launch_status,
+                    "error": last_error or "The agent could not be started",
+                }
 
     review_task_ids = [
         task.id for stage in project.stages if stage.key == "review" for task in stage.tasks
@@ -474,6 +498,7 @@ async def project_kanban_board(
         "latest_session_by_task": latest_session_by_task,
         "latest_activity_by_task": latest_activity_by_task,
         "start_state_by_task": start_state_by_task,
+        "launch_problem_by_task": launch_problem_by_task,
         "git_pr_state_by_task": git_pr_state_by_task,
         "pending_approval_task_ids": pending_approval_task_ids,
         "active_page": "board",
@@ -485,7 +510,7 @@ async def project_workbench(
     request: Request,
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity)
 ):
     result = await db.execute(
         select(Project).filter(Project.id == project_id).options(selectinload(Project.creator))
@@ -504,7 +529,7 @@ async def project_git(
     request: Request,
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity)
 ):
     result = await db.execute(
         select(Project).filter(Project.id == project_id).options(selectinload(Project.creator))
@@ -523,7 +548,7 @@ async def project_settings(
     request: Request,
     project_id: int,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity)
 ):
     result = await db.execute(
         select(Project)

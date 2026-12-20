@@ -12,11 +12,6 @@ def _create_approved_project(client: TestClient, headers: dict, name: str) -> di
     response = client.post("/projects", json={"name": name}, headers=headers)
     assert response.status_code == 201, response.text
     project = response.json()
-    response = client.post(
-        f"/projects/{project['id']}/approve",
-        headers=headers,
-    )
-    assert response.status_code == 200, response.text
     detail = client.get(f"/projects/{project['id']}")
     assert detail.status_code == 200, detail.text
     return detail.json()
@@ -128,7 +123,7 @@ def test_reopening_task_clears_completion_timestamp():
         assert reopened.json()["completed_at"] is None
 
 
-def test_comment_creation_requires_an_attributed_author():
+def test_comment_without_identity_is_attributed_to_local_owner():
     with TestClient(app) as client:
         _, headers = tests_helper.local_owner_headers(client)
         project = _create_approved_project(client, headers, "Comments project")
@@ -138,8 +133,8 @@ def test_comment_creation_requires_an_attributed_author():
             "/comments",
             json={"task_id": task["id"], "content": "anonymous"},
         )
-        assert anonymous.status_code == 401
-        assert client.get(f"/tasks/{task['id']}/comments").json() == []
+        assert anonymous.status_code == 201, anonymous.text
+        assert anonymous.json()["author_id"] == int(headers["x-entity-id"])
 
         attributed = client.post(
             "/comments",

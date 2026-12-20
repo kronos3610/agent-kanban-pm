@@ -83,16 +83,55 @@
         try {
             await apiFetch('/agents/diff-reviews/' + reviewId, {
                 method: 'PATCH',
-                headers: {'Content-Type': 'application/json', 'X-Entity-ID': CURRENT_ENTITY_ID},
+                headers: window.entityHeaders({'Content-Type': 'application/json'}),
                 body: JSON.stringify({status: decision, review_notes: note ? note.value.trim() : ''})
             }, 'Could not save review decision');
-            showToast(decision === 'approved' ? 'Review approved. Git is unchanged.' : 'Review rejected. Git is unchanged.', 'success');
+            showToast(decision === 'approved' ? 'Snapshot approved. Use Accept and merge to land the work.' : 'Snapshot rejected. Use Send back to return the task.', 'success');
             await fetchTaskReviews(taskId);
         } catch (error) {
             buttons.forEach(function(button) { button.disabled = false; });
             showToast(error.message, 'error');
         }
     }
+    function taskDecision(taskId, btn, path, payload, failure) {
+        var box = document.getElementById('task-decision-' + taskId);
+        var buttons = box ? box.querySelectorAll('button') : [];
+        buttons.forEach(function(button) { button.disabled = true; });
+        return apiFetch('/ui/tasks/' + taskId + path, {
+            method: 'POST',
+            headers: window.entityHeaders({'Content-Type': 'application/json'}),
+            body: JSON.stringify(payload)
+        }, failure).catch(function(error) {
+            buttons.forEach(function(button) { button.disabled = false; });
+            showToast(error.message, 'error');
+            throw error;
+        });
+    }
+    function taskDecisionNote(taskId) {
+        var note = document.querySelector('#task-decision-' + taskId + ' .task-decision-note');
+        return note ? note.value.trim() : '';
+    }
+    window.acceptTask = function(taskId, btn) {
+        taskDecision(taskId, btn, '/accept', {note: taskDecisionNote(taskId)}, 'Could not accept the task')
+            .then(function(result) {
+                showToast('Task accepted. ' + (result.summary || ''), 'success');
+                return refreshBoardFromServer();
+            }).catch(function() {});
+    };
+    window.sendTaskBack = function(taskId, btn) {
+        var notes = taskDecisionNote(taskId);
+        if (notes.length < 3) {
+            showToast('Write what should change before sending the task back.', 'error');
+            return;
+        }
+        taskDecision(taskId, btn, '/send-back', {notes: notes}, 'Could not send the task back')
+            .then(function(result) {
+                showToast(result.relaunched
+                    ? 'Sent back. Restarting ' + result.relaunched + ' with your notes.'
+                    : 'Sent back. Assign an agent to continue.', 'success');
+                return refreshBoardFromServer();
+            }).catch(function() {});
+    };
     var reviewFetchVersions = {};
     async function fetchTaskReviews(taskId) {
         var requestVersion = (reviewFetchVersions[taskId] || 0) + 1;

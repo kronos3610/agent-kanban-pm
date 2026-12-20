@@ -14,7 +14,7 @@ from agent_kanban_pm.schemas import (
     AgentHeartbeatResponse, AgentActivityResponse, AgentActivityCreate,
     AgentStatusUpdate,
 )
-from agent_kanban_pm.auth import get_current_entity, is_owner_or_manager
+from agent_kanban_pm.auth import get_current_entity
 from agent_kanban_pm.events import event_bus, EventType
 
 logger = logging.getLogger(__name__)
@@ -75,13 +75,9 @@ async def update_agent_status(
     agent_id: int,
     update: AgentStatusUpdate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Update an agent's heartbeat status. Called by agents or server fallback."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    if not is_owner_or_manager(current_entity) and current_entity.id != agent_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only update your own status")
     # Verify the agent exists
     result = await db.execute(select(Entity).filter(Entity.id == agent_id))
     agent = result.scalar_one_or_none()
@@ -129,13 +125,9 @@ async def log_agent_activity(
     agent_id: int,
     activity: AgentActivityCreate,
     db: AsyncSession = Depends(get_db),
-    current_entity: Optional[Entity] = Depends(get_current_entity)
+    current_entity: Entity = Depends(get_current_entity),
 ):
     """Log an activity entry for an agent."""
-    if not current_entity:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
-    if not is_owner_or_manager(current_entity) and current_entity.id != agent_id:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You can only log your own activity")
     result = await db.execute(select(Entity).filter(Entity.id == agent_id))
     agent = result.scalar_one_or_none()
     if not agent:

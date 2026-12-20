@@ -6,7 +6,7 @@ from sqlalchemy import select
 
 from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.models import (
-    DiffReview, DiffReviewStatus
+    DiffReview, DiffReviewStatus, Role
 )
 from agent_kanban_pm.events import event_bus, EventType
 

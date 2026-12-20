@@ -295,11 +295,19 @@ def _tmux_has_session(session_name: str) -> bool:
     return has_session(session_name)
 
 
+def _naive_utc(dt: Optional[datetime]) -> datetime:
+    if dt is None:
+        return datetime.min
+    if dt.tzinfo is not None:
+        return dt.astimezone(UTC).replace(tzinfo=None)
+    return dt
+
+
 def _handoff_context(task: Task) -> str:
     notes: list[str] = []
-    for log in sorted(task.logs or [], key=lambda item: item.created_at or datetime.min)[-8:]:
+    for log in sorted(task.logs or [], key=lambda item: _naive_utc(item.created_at))[-8:]:
         notes.append(f"- {log.created_at}: {log.message}")
-    for comment in sorted(task.comments or [], key=lambda item: item.created_at or datetime.min)[-8:]:
+    for comment in sorted(task.comments or [], key=lambda item: _naive_utc(item.created_at))[-8:]:
         author = comment.author.name if comment.author else f"entity #{comment.author_id}"
         notes.append(f"- {comment.created_at} {author}: {comment.content}")
     if not notes:
@@ -505,6 +513,8 @@ class AssignmentLauncher:
         if self._admission_lock is None:
             self._admission_lock = asyncio.Lock()
         async with self._admission_lock:
+            # Why the last call started nothing: (reason, will_resolve_itself).
+            self.last_skip = None
             if launch_request_id is None:
                 return await self._launch_for_assignment(
                     task_id, entity_id, assigned_role, override_reason=override_reason,
@@ -553,6 +563,7 @@ class AssignmentLauncher:
             )
             routed_model = None
             routed_to_fallback = False
+            pending_route_record = None
             role_assignment = role_assignments.get(matching_role_name)
             if role_assignment and role_assignment.fallbacks and agent.name == role_assignment.agent:
                 candidates = [RouteCandidate(role_assignment.agent, role_assignment.model)] + [
@@ -595,6 +606,7 @@ class AssignmentLauncher:
                     db.add(TaskLog(task_id=task.id, message=message, log_type="info"))
                     await db.commit()
                     logger.info(message)
+                    self.last_skip = (message, True)
                     return None
                 routed_model = decision.model
                 selected = candidate_entities[decision.agent]
@@ -602,28 +614,17 @@ class AssignmentLauncher:
                     original_agent = agent
                     agent = selected
                     routed_to_fallback = True
-                    if not any(item.id == agent.id for item in task.assignees):
-                        task.assignees.append(agent)
                     message = (
                         f"Auto-routed role {matching_role_name} from {original_agent.name} "
                         f"to {agent.name}: {decision.reason}."
                     )
-                    db.add(TaskLog(task_id=task.id, message=message, log_type="info"))
-                    db.add(OrchestrationDecision(
-                        project_id=task.project_id,
-                        decision_type=DecisionType.OTHER,
-                        input_summary=f"Quota-aware route for task #{task.id} / {matching_role_name}",
-                        rationale=message + (
-                            " Rejected: " + "; ".join(decision.rejected)
-                            if decision.rejected else ""
-                        ),
-                        affected_task_ids=str(task.id),
-                        affected_agent_ids=f"{original_agent.id},{agent.id}",
-                    ))
+                    pending_route_record = (original_agent, agent, decision, message)
 
             if task.status == TaskStatus.COMPLETED and matching_role_name != "git_pr":
+                self.last_skip = ("The task is already completed", False)
                 return None
-            if not any(a.id == agent.id for a in task.assignees):
+            if not routed_to_fallback and not any(a.id == agent.id for a in task.assignees):
+                self.last_skip = (f"{agent.name} is no longer assigned to this task", False)
                 return None
             stage_key = task.stage.key if task.stage else ""
             runnable_stages = {"to_do", "in_progress"}
@@ -636,6 +637,12 @@ class AssignmentLauncher:
                     "Task %s is assigned to role %s but stage %r is not runnable for that role",
                     task.id, matching_role_name, task.stage.name if task.stage else None,
                 )
+                self.last_skip = (
+                    f"Role '{matching_role_name}' does not run in the "
+                    f"{task.stage.name if task.stage else 'current'} stage. "
+                    "Move the task to To Do or In Progress, or assign a review role.",
+                    False,
+                )
                 return None
 
             project = task.project
@@ -644,10 +651,9 @@ class AssignmentLauncher:
                 project = project_result.scalar_one_or_none()
             if not project or not project.path:
                 logger.warning("Cannot auto-start %s for task %s: project has no path", agent.name, task.id)
+                self.last_skip = ("The project has no workspace folder. Set one in project settings.", False)
                 return None
 
-            if project.approval_status != ApprovalStatus.APPROVED:
-                raise WorkspacePreparationError("Project must be approved before execution")
             transition_actor = agent
             launch_claim_token = None
             if launch_request_id:
@@ -680,18 +686,28 @@ class AssignmentLauncher:
                     f"Assignment for task #{task.id} was queued instead of started: {blocker}. "
                     "Move another task out of active work or raise the scheduling limit to run more in parallel."
                 )
-                db.add(TaskLog(task_id=task.id, message=message, log_type="info"))
-                db.add(AgentActivity(
-                    agent_id=agent.id,
-                    project_id=project.id,
-                    task_id=task.id,
-                    activity_type=ActivityType.OBSERVATION,
-                    source="assignment_launcher",
-                    message=message,
-                    workspace_path=project.path,
-                ))
-                await db.commit()
+                last_queued_msg = (
+                    await db.scalar(
+                        select(TaskLog.message)
+                        .where(TaskLog.task_id == task.id)
+                        .order_by(TaskLog.id.desc())
+                        .limit(1)
+                    )
+                )
+                if last_queued_msg != message:
+                    db.add(TaskLog(task_id=task.id, message=message, log_type="info"))
+                    db.add(AgentActivity(
+                        agent_id=agent.id,
+                        project_id=project.id,
+                        task_id=task.id,
+                        activity_type=ActivityType.OBSERVATION,
+                        source="assignment_launcher",
+                        message=message,
+                        workspace_path=project.path,
+                    ))
+                    await db.commit()
                 logger.info(message)
+                self.last_skip = (blocker, True)
                 return None
 
             # End the read transaction before filesystem and Git work. A fetch
@@ -716,6 +732,7 @@ class AssignmentLauncher:
                     AgentSession.ended_at.is_(None),
                 ).limit(1))
                 if active:
+                    self.last_skip = ("Waiting for the implementation session to finish", True)
                     return None
                 previous = await db.scalar(select(AgentSession.id).where(
                     AgentSession.source_session_id == source.id,
@@ -756,6 +773,7 @@ class AssignmentLauncher:
                         workspace_path=project.path,
                     ))
                     await db.commit()
+                    self.last_skip = (f"The project folder {project.path} does not exist", False)
                     return None
                 workspace_path = project.path
                 isolated_workspace = False
@@ -785,6 +803,7 @@ class AssignmentLauncher:
                         message="Assignment queued: this non-Git workspace already has an active agent session.",
                     ))
                     await db.commit()
+                    self.last_skip = ("Another agent session is active in this non-Git project folder", True)
                     return None
 
             alias_results = await asyncio.to_thread(
@@ -800,9 +819,15 @@ class AssignmentLauncher:
                 )
                 if not matching_role:
                     logger.warning("Cannot auto-start task %s: no role adapter for agent %s", task.id, agent.name)
+                    self.last_skip = (
+                        f"No CLI adapter is configured for agent '{agent.name}'. "
+                        "Add one under ~/.kanban/agents or assign a different agent.",
+                        False,
+                    )
                     return None
                 adapter = standalone_assignment_to_adapter(matching_role[0], matching_role[1])
 
+            from agent_kanban_pm.runtime.task_runner import runner_name as resolve_runner_name, receipt_state as check_receipt_state
             existing_result = await db.execute(
                 select(AgentSession).filter(
                     AgentSession.agent_id == agent.id,
@@ -812,27 +837,38 @@ class AssignmentLauncher:
             )
             existing_sessions = existing_result.scalars().all()
             session_name = _tmux_session_name(agent.name, task.id)
-            runner_is_active = (
-                await asyncio.to_thread(_tmux_has_session, session_name)
-                if existing_sessions else False
-            )
-            if existing_sessions and runner_is_active:
-                existing_session = existing_sessions[0]
-                if not existing_session.run_token:
-                    existing_session.run_token = uuid.uuid4().hex
-                if not existing_session.assigned_role:
-                    existing_session.assigned_role = matching_role_name
+            active_session = None
+            stale_sessions = []
+            for candidate_session in existing_sessions:
+                actual_runner = resolve_runner_name(candidate_session, session_name)
+                receipt = await asyncio.to_thread(check_receipt_state, candidate_session)
+                runner = await asyncio.to_thread(session_state, actual_runner)
+                tmux_live = await asyncio.to_thread(_tmux_has_session, actual_runner)
+                is_live = (
+                    (receipt is not None and receipt.status in {"running", "unknown"})
+                    or runner.status in {"running", "unknown"}
+                    or tmux_live
+                )
+                if is_live and active_session is None:
+                    active_session = candidate_session
+                else:
+                    stale_sessions.append(candidate_session)
+            if active_session is not None:
+                if not active_session.run_token:
+                    active_session.run_token = uuid.uuid4().hex
+                if not active_session.assigned_role:
+                    active_session.assigned_role = matching_role_name
                 await asyncio.to_thread(
                     initialize_status_file, workspace_path,
                     task_id=task.id, project_id=project.id,
                     current_agent=agent.name,
-                    assigned_role=existing_session.assigned_role,
+                    assigned_role=active_session.assigned_role,
                     task_title=task.title,
-                    session_id=existing_session.id,
-                    run_token=existing_session.run_token,
+                    session_id=active_session.id,
+                    run_token=active_session.run_token,
                 )
                 now = datetime.now(UTC)
-                for stale_session in existing_sessions[1:]:
+                for stale_session in stale_sessions:
                     stale_session.status = AgentSessionStatus.DONE
                     stale_session.ended_at = now
                     stale_session.last_seen_at = now
@@ -841,13 +877,23 @@ class AssignmentLauncher:
                     override_reason=override_reason,
                 )
                 await db.commit()
-                return existing_session.id
-            if existing_sessions:
+                return active_session.id
+            if stale_sessions:
                 now = datetime.now(UTC)
-                for stale_session in existing_sessions:
+                stale_ids = [s.id for s in stale_sessions]
+                for stale_session in stale_sessions:
                     stale_session.status = AgentSessionStatus.ERROR
                     stale_session.ended_at = now
                     stale_session.last_seen_at = now
+                stale_leases = (await db.execute(
+                    select(TaskLease).filter(
+                        TaskLease.session_id.in_(stale_ids),
+                        TaskLease.status == LeaseStatus.ACTIVE,
+                    )
+                )).scalars().all()
+                for stale_lease in stale_leases:
+                    stale_lease.status = LeaseStatus.RELEASED
+                    stale_lease.released_at = now
 
             checkpoint_result = await db.execute(
                 select(AgentCheckpoint)
@@ -890,6 +936,24 @@ class AssignmentLauncher:
             )
             command_text = shell_command(args)
 
+            # A flag the CLI no longer accepts makes the session exit at once.
+            # Say so on the task before it happens; the launch still proceeds
+            # because --help is not an authoritative list.
+            from agent_kanban_pm.runtime.doctor import unknown_flags
+            launch_flags = list(adapter.task_command.args) + (
+                list(adapter.task_command.auto_args) if autonomy == AUTONOMY_AUTO else []
+            )
+            stale_flags = await asyncio.to_thread(unknown_flags, adapter.invoke.command, launch_flags)
+            if stale_flags:
+                db.add(TaskLog(
+                    task_id=task.id, log_type="info",
+                    message=(
+                        f"Adapter check: `{adapter.invoke.command} --help` does not list "
+                        f"{', '.join(stale_flags)}. If this session exits immediately, run "
+                        f"`kanban doctor` and update ~/.kanban/agents/{adapter.name}.yaml."
+                    ),
+                ))
+
             if launch_request_id:
                 # Filesystem preparation may yield long enough for cancellation
                 # or another scheduler to take ownership. Reserve only while
@@ -902,6 +966,23 @@ class AssignmentLauncher:
                 if claimed.rowcount != 1:
                     await db.rollback()
                     return None
+
+            if pending_route_record is not None:
+                orig_agent, sel_agent, decision, route_msg = pending_route_record
+                if not any(item.id == sel_agent.id for item in task.assignees):
+                    task.assignees.append(sel_agent)
+                db.add(TaskLog(task_id=task.id, message=route_msg, log_type="info"))
+                db.add(OrchestrationDecision(
+                    project_id=task.project_id,
+                    decision_type=DecisionType.OTHER,
+                    input_summary=f"Quota-aware route for task #{task.id} / {matching_role_name}",
+                    rationale=route_msg + (
+                        " Rejected: " + "; ".join(decision.rejected)
+                        if decision.rejected else ""
+                    ),
+                    affected_task_ids=str(task.id),
+                    affected_agent_ids=f"{orig_agent.id},{sel_agent.id}",
+                ))
 
             db_session = AgentSession(
                 agent_id=agent.id,
@@ -939,16 +1020,6 @@ class AssignmentLauncher:
                     )
                     return existing.id
                 raise
-
-            status_path = await asyncio.to_thread(
-                initialize_status_file, workspace_path,
-                task_id=task.id, project_id=project.id,
-                current_agent=agent.name,
-                assigned_role=matching_role_name,
-                task_title=task.title,
-                session_id=db_session.id,
-                run_token=db_session.run_token,
-            )
 
             now = datetime.now(UTC)
             older_leases = await db.execute(
@@ -1033,6 +1104,17 @@ class AssignmentLauncher:
 
             await db.commit()
             session_id = db_session.id
+            run_token = db_session.run_token
+
+        await asyncio.to_thread(
+            initialize_status_file, workspace_path,
+            task_id=task.id, project_id=project.id,
+            current_agent=agent.name,
+            assigned_role=matching_role_name,
+            task_title=task.title,
+            session_id=session_id,
+            run_token=run_token,
+        )
 
         return await self._resume_reserved_session(session_id)
 
@@ -1066,8 +1148,8 @@ class AssignmentLauncher:
                     task_assignments.c.task_id == session.task_id,
                     task_assignments.c.entity_id == session.agent_id,
                 ))
-                if not project or project.approval_status != ApprovalStatus.APPROVED:
-                    raise WorkspacePreparationError("Project must be approved before execution")
+                if not project:
+                    raise WorkspacePreparationError("Project no longer exists")
                 if not agent or not agent.is_active or not assigned or not task or task.stage_id != spec['stage_id']:
                     raise WorkspacePreparationError("Reserved launch is no longer assigned or runnable")
                 if session.launch_request_id:
@@ -1075,7 +1157,7 @@ class AssignmentLauncher:
                     if (
                         request is None
                         or request.session_id != session.id
-                        or request.status not in {"reserved", "starting"}
+                        or request.status not in {"reserved", "starting", "blocked"}
                         or not request.claim_token
                     ):
                         raise WorkspacePreparationError(
@@ -1193,7 +1275,6 @@ class AssignmentLauncher:
                 .options(selectinload(Task.assignees), selectinload(Task.stage))
                 .join(Project, Task.project_id == Project.id)
                 .filter(Task.status.in_([TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED]))
-                .filter(Project.approval_status == ApprovalStatus.APPROVED)
                 .filter(Project.path.is_not(None))
                 .filter(Project.path != "")
             )
@@ -1241,7 +1322,7 @@ class AssignmentLauncher:
                 if not task or task.status == TaskStatus.COMPLETED:
                     continue
                 try:
-                    status_data = read_status_file(session.workspace_path)
+                    status_data = await asyncio.to_thread(read_status_file, session.workspace_path)
                 except Exception as exc:
                     logger.warning("Failed to read STATUS.md at %s: %s", session.workspace_path, exc)
                     continue
@@ -1293,7 +1374,6 @@ class AssignmentLauncher:
                 .options(selectinload(Task.assignees), selectinload(Task.stage), selectinload(Task.project))
                 .join(Project, Task.project_id == Project.id)
                 .filter(Task.status.in_([TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED]))
-                .filter(Project.approval_status == ApprovalStatus.APPROVED)
                 .filter(Project.path.is_not(None))
                 .filter(Project.path != "")
             )

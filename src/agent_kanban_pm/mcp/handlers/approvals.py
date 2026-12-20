@@ -11,6 +11,8 @@ from agent_kanban_pm.models import (
 )
 from agent_kanban_pm.events import event_bus, EventType
 
+from agent_kanban_pm.auth import is_supervisor
+
 logger = logging.getLogger(__name__)
 
 
@@ -136,11 +138,8 @@ class ApprovalHandlers:
             if approval.status != AgentApprovalStatus.PENDING:
                 return {"error": f"Approval already {approval.status.value}"}
 
-            if decision == AgentApprovalStatus.CANCELLED:
-                if approval.agent_id != self.caller_entity.id:
-                    self._require_role(Role.MANAGER)
-            else:
-                self._require_role(Role.MANAGER)
+            if decision != AgentApprovalStatus.CANCELLED and not is_supervisor(self.caller_entity):
+                return {"error": "An agent cannot approve or reject an approval request; the human or orchestrator decides"}
 
             # Optimistic concurrency: CAS on update_version
             expected_version = approval.update_version
@@ -160,11 +159,21 @@ class ApprovalHandlers:
                 return {"error": "Approval was resolved by another request (concurrent modification)"}
 
             if approval.session_id:
-                sess_result = await db.execute(select(AgentSession).filter(AgentSession.id == approval.session_id))
-                session_row = sess_result.scalar_one_or_none()
-                if session_row and session_row.status == AgentSessionStatus.BLOCKED:
-                    session_row.status = AgentSessionStatus.ACTIVE
-                    session_row.last_seen_at = datetime.now(UTC)
+                other_pending = await db.scalar(
+                    select(AgentApproval.id)
+                    .where(
+                        AgentApproval.session_id == approval.session_id,
+                        AgentApproval.status == AgentApprovalStatus.PENDING,
+                        AgentApproval.id != approval_id,
+                    )
+                    .limit(1)
+                )
+                if other_pending is None:
+                    sess_result = await db.execute(select(AgentSession).filter(AgentSession.id == approval.session_id))
+                    session_row = sess_result.scalar_one_or_none()
+                    if session_row and session_row.status == AgentSessionStatus.BLOCKED:
+                        session_row.status = AgentSessionStatus.ACTIVE
+                        session_row.last_seen_at = datetime.now(UTC)
 
             event_bus.enqueue(db,
                 EventType.AGENT_APPROVAL_RESOLVED.value,
@@ -175,9 +184,9 @@ class ApprovalHandlers:
                     "session_id": approval.session_id,
                     "agent_id": approval.agent_id,
                     "approval_type": approval.approval_type.value,
-                    "status": approval.status.value,
+                    "status": decision.value,
                     "resolved_by_entity_id": self.caller_entity.id,
-                    "response_message": approval.response_message,
+                    "response_message": args.get("response_message"),
                 },
                 project_id=approval.project_id,
                 entity_id=approval.agent_id

@@ -5,7 +5,9 @@ Manages headless agent processes in separate tmux sessions per the
 7-role taxonomy defined in AGENTS.md. Each role runs as its own
 process with its own heartbeat, session, and terminal stream.
 
-The supervisor is started by `kanban run` and:
+The supervisor is opt-in (`kanban run --supervisor`, or `kanban roles start`).
+Task work does not need it: the server launches one session per assigned task.
+When started it:
 1. Reads role assignments from preferences.yaml
 2. Resolves each role's adapter spec from the registry
 3. Spawns each agent in a tmux session with proper env vars
@@ -275,7 +277,8 @@ class RoleSupervisor:
         self.sessions: Dict[str, ManagedSession] = {}
         self._running = False
 
-    def start(self):
+    def start(self, only_roles: Optional[List[str]] = None):
+        """Open standing sessions; ``only_roles`` limits which roles get one."""
         prefs = load_preferences()
         if not prefs:
             logger.error("No preferences found. Run: kanban init")
@@ -289,6 +292,8 @@ class RoleSupervisor:
             return
 
         for role_name, assignment in role_assignments.items():
+            if only_roles is not None and role_name not in only_roles:
+                continue
             adapter = adapters.get(assignment.agent)
             if not adapter:
                 adapter = standalone_assignment_to_adapter(role_name, assignment)
@@ -393,7 +398,7 @@ class RoleSupervisor:
             self.stop()
 
     def _check_health(self):
-        for role_name, session in self.sessions.items():
+        for role_name, session in list(self.sessions.items()):
             alive = False
             if tmux_available() and session.tmux_session:
                 alive = tmux_is_running(session.tmux_session)
@@ -401,8 +406,16 @@ class RoleSupervisor:
                 alive = session.process.poll() is None
 
             if not alive and self._running:
-                logger.warning(f"Role '{role_name}' session died. Restarting...")
-                self.restart(role_name)
+                if session.restart_count >= 5:
+                    logger.error(f"Role '{role_name}' exceeded max restarts (5); leaving stopped.")
+                    continue
+                backoff = min(60, 2 ** session.restart_count)
+                logger.warning(f"Role '{role_name}' session died. Restarting in {backoff}s...")
+                time.sleep(backoff)
+                try:
+                    self.restart(role_name)
+                except Exception as exc:
+                    logger.error(f"Failed to restart role '{role_name}': {exc}")
 
     # -----------------------------------------------------------------
     # Approval queue integration
@@ -468,9 +481,9 @@ class RoleSupervisor:
         session.project_id = record.get("project_id")
 
     def _request_approval(self, session: ManagedSession, prompt_line: str, approval_type: str) -> Optional[int]:
-        if session.entity_id is None:
+        if session.entity_id is None or session.project_id is None:
             return None
-        project_id = session.project_id if session.project_id is not None else 1
+        project_id = session.project_id
         body = {
             "project_id": project_id,
             "session_id": session.agent_session_id,
