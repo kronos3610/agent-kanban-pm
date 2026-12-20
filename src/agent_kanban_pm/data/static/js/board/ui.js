@@ -47,7 +47,7 @@
         if (dropZone.querySelectorAll('.kanban-task-revamp').length === 0) {
             var div = document.createElement('div');
             div.className = 'kanban-empty-placeholder text-center text-secondary';
-            div.innerHTML = '<small>\u2728 Ready for new tasks</small><small style="font-size: 0.7rem; margin-top: 0.5rem; opacity: 0.7;">Drop here</small>';
+            div.innerHTML = '<small>No tasks</small>';
             dropZone.appendChild(div);
         }
     }

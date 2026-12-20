@@ -161,18 +161,19 @@ def test_drag_and_keyboard_card_movement(page: Page, live_server: str, api: http
 
     card = page.locator(f"#task-card-{task_id}")
     expect(card).to_be_visible()
-    assert card.evaluate("el => getComputedStyle(el, '::before').backgroundColor") == "rgb(100, 116, 139)"
+    expect(card.locator(".task-id")).to_have_text(f"#{task_id}")
+    expect(card.locator(".task-priority")).to_have_text("Normal")
     expect(card).to_have_attribute("data-version", "0")
     card.press("Enter")
     expect(page.locator("#task-detail-panel")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.locator("#task-detail-panel")).to_be_hidden()
     todo_zone = page.locator('.kanban-column-revamp[data-stage-name="To Do"] .kanban-drop-zone-revamp')
-    card.drag_to(todo_zone)
+    # Drag by the title: the card's centre can fall on its Start button.
+    card.locator(".task-title-revamp").drag_to(todo_zone)
     _complete_workflow_override(page, "Queue this card for browser movement coverage.")
     expect(todo_zone.locator(f"#task-card-{task_id}")).to_be_visible()
     expect(page.locator("#toast")).to_contain_text("Task moved to To Do")
-    assert card.evaluate("el => getComputedStyle(el, '::before').backgroundColor") == "rgb(59, 130, 246)"
 
     expect(card).to_have_attribute("data-version", "1")
     card.focus()
@@ -1017,7 +1018,7 @@ def test_white_night_choices_keep_sidebar_readable(page: Page, live_server: str,
         sidebar = page.locator("#app-sidebar")
         expect(sidebar).to_have_css("width", "236px")
         expect(page.locator(".content-area")).to_have_css("margin-left", "236px")
-        expect(page.locator(".board-header-section")).to_have_css("border-radius", "14px")
+        expect(page.locator(".kanban-column-revamp").first).to_have_css("border-radius", "8px")
         nav_link = page.locator(".sidebar-nav .nav-link:not(.active)").first
         expect(nav_link).to_have_css("color", expected_color)
         background = sidebar.evaluate(
