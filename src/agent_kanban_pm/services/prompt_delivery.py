@@ -51,15 +51,15 @@ async def observe_prompt(db, session_id, agent_id, slot, line, kind, previous_id
         occupied = await db.scalar(select(AgentApproval.id).where(AgentApproval.prompt_slot == slot))
         if not occupied:
             return {}
-    # Serialize observers and decision writers even on SQLite (no SELECT FOR UPDATE).
-    locked = await db.execute(
-        update(AgentSession)
+    # Serialize prompt observers for this active session.
+    session = await db.scalar(
+        select(AgentSession)
         .where(AgentSession.id == session_id, AgentSession.agent_id == agent_id, AgentSession.ended_at.is_(None))
-        .values(last_seen_at=AgentSession.last_seen_at)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    if not locked.rowcount:
+    if not session:
         return {"ended": True}
-    session = await db.get(AgentSession, session_id, populate_existing=True)
     row = await db.scalar(
         select(AgentApproval).where(AgentApproval.prompt_slot == slot).execution_options(populate_existing=True)
     )

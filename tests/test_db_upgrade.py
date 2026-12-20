@@ -1,24 +1,8 @@
-"""Schema upgrade regression tests.
+"""Regression tests for upgrading a private SQLite snapshot before import.
 
-`init_db()` runs `create_all()` and then a hand-rolled, version-tracked
-migration chain (see `db._migrate_db_schema`). `create_all()` only ever
-*creates* missing tables — it never alters an existing one — so every column
-added after a release depends entirely on that chain running correctly against
-a database that already holds a user's data.
-
-Nothing else in the suite exercises that path: every other test starts from an
-empty file, where `create_all()` builds the current schema in one shot and the
-migrations are no-ops. These tests start from a database shaped like an older
-release and assert the upgrade both completes and preserves the rows.
-
-The old shape is produced by building the current schema and dropping the
-columns the migrations add, rather than by hand-writing historical DDL — the
-point is to test the migration chain, not to maintain a second copy of the
-schema that would drift.
-
-Each upgrade runs in a subprocess because `db.engine` binds to DATABASE_URL at
-import time; a fresh interpreter per upgrade is also exactly how this code runs
-in production.
+Build historical shapes by removing columns from the current schema. Run the
+frozen upgrade chain in a subprocess and verify existing records, indexes,
+orphan repairs and repeatability. PostgreSQL startup is tested separately.
 """
 
 from __future__ import annotations
@@ -75,26 +59,26 @@ MIGRATED_COLUMNS = {
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 
 
-def _run_init_db(db_path: Path) -> subprocess.CompletedProcess:
-    """Run init_db() against *db_path* in a clean interpreter."""
+def _run_upgrade(db_path: Path) -> subprocess.CompletedProcess:
+    """Run the snapshot upgrader against *db_path* in a clean interpreter."""
     script = textwrap.dedent(
         """
         import asyncio
-        from agent_kanban_pm.db import init_db, engine
+        from agent_kanban_pm.db_migrations.sqlite_source import upgrade_snapshot
+        from pathlib import Path
+        import os
 
         async def main():
-            await init_db()
-            await engine.dispose()
+            await upgrade_snapshot(Path(os.environ["SNAPSHOT"]))
 
         asyncio.run(main())
         print("INIT_OK")
         """
     )
     env = os.environ.copy()
-    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path}"
+    env["SNAPSHOT"] = str(db_path)
     env["PYTHONPATH"] = str(SRC_DIR)
     env["KANBAN_TESTING"] = "1"
-    # init_db() also syncs adapters; keep that off the developer's real home.
     env["HOME"] = str(db_path.parent)
     return subprocess.run(
         [sys.executable, "-c", script],
@@ -138,7 +122,7 @@ def _recreate_without(conn: sqlite3.Connection, table: str, drop: set[str]) -> N
 def _build_legacy_db(db_path: Path) -> None:
     """Create a database shaped like a pre-migration release, with data."""
     # Build the current schema first...
-    result = _run_init_db(db_path)
+    result = _run_upgrade(db_path)
     assert "INIT_OK" in result.stdout, f"baseline build failed:\n{result.stderr}"
 
     # ...then strip it back to the old shape.
@@ -214,7 +198,7 @@ def test_legacy_fixture_really_is_missing_the_columns(legacy_db):
 
 
 def test_upgrade_adds_every_migrated_column(legacy_db):
-    result = _run_init_db(legacy_db)
+    result = _run_upgrade(legacy_db)
     assert "INIT_OK" in result.stdout, f"upgrade failed:\n{result.stderr}"
     assert _rows(legacy_db, "SELECT workflow_key FROM stages WHERE id = 1") == [("in_progress",)]
 
@@ -227,7 +211,7 @@ def test_upgrade_adds_every_migrated_column(legacy_db):
 
 
 def test_upgrade_preserves_existing_rows(legacy_db):
-    result = _run_init_db(legacy_db)
+    result = _run_upgrade(legacy_db)
     assert "INIT_OK" in result.stdout, f"upgrade failed:\n{result.stderr}"
 
     projects = _rows(legacy_db, "SELECT id, name, path FROM projects WHERE id = 1")
@@ -242,7 +226,7 @@ def test_upgrade_preserves_existing_rows(legacy_db):
 
 def test_upgrade_backfills_roles_not_nulls(legacy_db):
     """Migration v1 adds entities.role; the backfill must leave no NULLs."""
-    result = _run_init_db(legacy_db)
+    result = _run_upgrade(legacy_db)
     assert "INIT_OK" in result.stdout, f"upgrade failed:\n{result.stderr}"
 
     roles = _rows(legacy_db, "SELECT name, role FROM entities")
@@ -254,7 +238,7 @@ def test_upgrade_backfills_roles_not_nulls(legacy_db):
 
 def test_upgrade_backfills_primary_workspace_from_project_path(legacy_db):
     """Migration v4 turns the legacy projects.path into a workspace row."""
-    result = _run_init_db(legacy_db)
+    result = _run_upgrade(legacy_db)
     assert "INIT_OK" in result.stdout, f"upgrade failed:\n{result.stderr}"
 
     workspaces = _rows(
@@ -265,7 +249,7 @@ def test_upgrade_backfills_primary_workspace_from_project_path(legacy_db):
 
 
 def test_upgrade_records_the_migration_chain(legacy_db):
-    result = _run_init_db(legacy_db)
+    result = _run_upgrade(legacy_db)
     assert "INIT_OK" in result.stdout, f"upgrade failed:\n{result.stderr}"
 
     versions = {row[0] for row in _rows(legacy_db, "SELECT version FROM schema_migrations")}
@@ -274,11 +258,11 @@ def test_upgrade_records_the_migration_chain(legacy_db):
 
 def test_upgrade_is_idempotent(legacy_db):
     """Re-running must not fail, duplicate migrations, or duplicate backfills."""
-    first = _run_init_db(legacy_db)
+    first = _run_upgrade(legacy_db)
     assert "INIT_OK" in first.stdout, f"first upgrade failed:\n{first.stderr}"
     after_first = _rows(legacy_db, "SELECT version, name FROM schema_migrations ORDER BY version")
 
-    second = _run_init_db(legacy_db)
+    second = _run_upgrade(legacy_db)
     assert "INIT_OK" in second.stdout, f"second upgrade failed:\n{second.stderr}"
     after_second = _rows(legacy_db, "SELECT version, name FROM schema_migrations ORDER BY version")
 
@@ -301,23 +285,23 @@ def _alembic_versions(db_path: Path) -> list[str]:
 def test_fresh_database_is_stamped_at_head(tmp_path):
     """A new install is built from the models and stamped, not migrated."""
     fresh = tmp_path / "fresh.db"
-    result = _run_init_db(fresh)
+    result = _run_upgrade(fresh)
     assert "INIT_OK" in result.stdout, f"fresh init failed:\n{result.stderr}"
     assert _alembic_versions(fresh) == [_head_revision()]
     assert not _columns(fresh, "schema_migrations"), "fresh installs must not run the legacy chain"
 
 
 def test_legacy_upgrade_is_stamped_at_head(legacy_db):
-    result = _run_init_db(legacy_db)
+    result = _run_upgrade(legacy_db)
     assert "INIT_OK" in result.stdout, f"upgrade failed:\n{result.stderr}"
     assert _alembic_versions(legacy_db) == [_head_revision()]
 
 
 def test_managed_database_reinit_is_a_noop(tmp_path):
     fresh = tmp_path / "managed.db"
-    assert "INIT_OK" in _run_init_db(fresh).stdout
+    assert "INIT_OK" in _run_upgrade(fresh).stdout
     before = _schema_snapshot(fresh)
-    second = _run_init_db(fresh)
+    second = _run_upgrade(fresh)
     assert "INIT_OK" in second.stdout, second.stderr
     assert _schema_snapshot(fresh) == before
     assert _alembic_versions(fresh) == [_head_revision()]
@@ -359,8 +343,8 @@ def test_fresh_and_upgraded_databases_have_the_same_schema(tmp_path, legacy_db):
     index) would silently vanish from new installs, which no longer run it.
     """
     fresh = tmp_path / "fresh-schema.db"
-    assert "INIT_OK" in _run_init_db(fresh).stdout
-    assert "INIT_OK" in _run_init_db(legacy_db).stdout
+    assert "INIT_OK" in _run_upgrade(fresh).stdout
+    assert "INIT_OK" in _run_upgrade(legacy_db).stdout
 
     fresh_schema, upgraded_schema = _schema_snapshot(fresh), _schema_snapshot(legacy_db)
     assert fresh_schema["columns"] == upgraded_schema["columns"]
@@ -386,7 +370,7 @@ def test_models_match_migrated_schema(tmp_path):
     from agent_kanban_pm.models import Base
 
     fresh = tmp_path / "drift.db"
-    assert "INIT_OK" in _run_init_db(fresh).stdout
+    assert "INIT_OK" in _run_upgrade(fresh).stdout
     engine = create_engine(f"sqlite:///{fresh}")
     try:
         with engine.connect() as conn:
@@ -399,7 +383,7 @@ def test_models_match_migrated_schema(tmp_path):
 
 def test_assignment_admission_indexes_are_unique_and_partial(tmp_path):
     fresh = tmp_path / "admission-indexes.db"
-    result = _run_init_db(fresh)
+    result = _run_upgrade(fresh)
     assert "INIT_OK" in result.stdout, f"fresh init failed:\n{result.stderr}"
 
     definitions = dict(
@@ -442,7 +426,7 @@ def _fill(conn: sqlite3.Connection, table: str, **values) -> int:
 def _db_with_orphans(tmp_path: Path) -> Path:
     """A current database, marked as still at 0001, with valid rows and orphans."""
     db = tmp_path / "orphans.db"
-    assert "INIT_OK" in _run_init_db(db).stdout
+    assert "INIT_OK" in _run_upgrade(db).stdout
     conn = sqlite3.connect(db)
     try:
         conn.execute("PRAGMA foreign_keys=OFF")
@@ -469,7 +453,7 @@ def _backups(db: Path) -> list[Path]:
 
 def test_orphan_purge_removes_only_orphans(tmp_path):
     db = _db_with_orphans(tmp_path)
-    result = _run_init_db(db)
+    result = _run_upgrade(db)
     assert "INIT_OK" in result.stdout, result.stderr
 
     assert _rows(db, "SELECT COUNT(*) FROM agent_connections") == [(1,)]
@@ -483,19 +467,19 @@ def test_orphan_purge_removes_only_orphans(tmp_path):
 
 def test_orphan_purge_clears_set_null_references_but_keeps_the_row(tmp_path):
     db = _db_with_orphans(tmp_path)
-    assert "INIT_OK" in _run_init_db(db).stdout
+    assert "INIT_OK" in _run_upgrade(db).stdout
     assert _rows(db, "SELECT COUNT(*) FROM agent_checkpoints WHERE session_id IS NOT NULL") == [(0,)]
 
 
 def test_orphan_purge_leaves_no_foreign_key_violations(tmp_path):
     db = _db_with_orphans(tmp_path)
-    assert "INIT_OK" in _run_init_db(db).stdout
+    assert "INIT_OK" in _run_upgrade(db).stdout
     assert _rows(db, "PRAGMA foreign_key_check") == []
 
 
 def test_orphan_purge_backs_up_only_when_it_finds_something(tmp_path):
     dirty = _db_with_orphans(tmp_path)
-    assert "INIT_OK" in _run_init_db(dirty).stdout
+    assert "INIT_OK" in _run_upgrade(dirty).stdout
     backups = _backups(dirty)
     assert len(backups) == 1
     # the backup still holds the orphans, so the purge is recoverable
@@ -504,11 +488,22 @@ def test_orphan_purge_backs_up_only_when_it_finds_something(tmp_path):
     clean_dir = tmp_path / "clean"
     clean_dir.mkdir()
     clean = clean_dir / "clean.db"
-    assert "INIT_OK" in _run_init_db(clean).stdout
+    assert "INIT_OK" in _run_upgrade(clean).stdout
     conn = sqlite3.connect(clean)
     conn.execute("UPDATE alembic_version SET version_num = '0001'")
     conn.commit()
     conn.close()
-    assert "INIT_OK" in _run_init_db(clean).stdout
+    assert "INIT_OK" in _run_upgrade(clean).stdout
     assert _backups(clean) == []
     assert _alembic_versions(clean) == [_head_revision()]
+
+
+def test_legacy_import_upgrades_only_snapshot(legacy_db):
+    import pg_support
+    from agent_kanban_pm.db_migrations.import_sqlite import import_sqlite
+
+    before = legacy_db.read_bytes()
+    result = import_sqlite(legacy_db, pg_support.isolated_url())
+    assert result["projects"] == result["tasks"] == 1
+    assert result["entities"] == 2
+    assert legacy_db.read_bytes() == before

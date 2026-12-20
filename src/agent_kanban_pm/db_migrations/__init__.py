@@ -1,6 +1,7 @@
-"""Alembic integration: schema versioning for the local SQLite database.
+"""Alembic integration: schema versioning for PostgreSQL and legacy import snapshots.
 
-Three database states are handled by ``db.init_db``:
+The server handles empty and managed PostgreSQL schemas. Only the SQLite
+import utility upgrades legacy snapshots.
 
 * ``empty``    - no tables. Built from the models with ``create_all`` and
   stamped at head. Revisions are never replayed on a new database, so a

@@ -10,7 +10,7 @@ from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 
 from agent_kanban_pm.db import async_session_maker
-from agent_kanban_pm.models import AgentSession, Entity, LaunchRequest, Task, task_assignments
+from agent_kanban_pm.models import AgentSession, Entity, LaunchRequest, Stage, Task, task_assignments
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,11 @@ async def request_launch(payload):
         agent = await db.get(Entity, data["entity_id"])
         if not task or not agent:
             return
+        # Assigning a backlog card is planning. Only Start queues execution.
+        stage_id = data.get("stage_id", task.stage_id)
+        stage = await db.get(Stage, stage_id) if stage_id else None
+        if stage and stage.key == "backlog":
+            return
         db.add(
             LaunchRequest(
                 event_id=payload["event_id"],
@@ -35,7 +40,7 @@ async def request_launch(payload):
                 agent_id=agent.id,
                 actor_id=payload.get("entity_id"),
                 role=data.get("role"),
-                stage_id=data.get("stage_id", task.stage_id),
+                stage_id=stage_id,
                 source_session_id=data.get("source_session_id"),
                 override_reason=data.get("override_reason"),
             )
@@ -61,6 +66,7 @@ async def _claim_launches():
                         or_(LaunchRequest.claimed_at.is_(None), LaunchRequest.claimed_at < stale),
                     )
                     .order_by(LaunchRequest.id)
+                    .with_for_update(skip_locked=True)
                     .limit(20)
                 )
             ).scalars()
@@ -250,7 +256,7 @@ async def recover_legacy_assignments(workspace_path):
     import json
 
     from agent_kanban_pm.events import EventType, event_bus
-    from agent_kanban_pm.models import OutboxEvent, Project, Stage, TaskStatus
+    from agent_kanban_pm.models import OutboxEvent, Project, TaskStatus
 
     async with async_session_maker() as db:
         launches = list((await db.execute(select(LaunchRequest))).scalars())

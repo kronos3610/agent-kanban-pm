@@ -288,7 +288,7 @@ def cmd_run(args):
     print(f"Port:        {port}")
     print(f"API base:    {api_base}")
     print(f"tmux prefix: {info['tmux_prefix']}")
-    print(f"Database:    {info['database_url']}")
+    print("Database:    PostgreSQL")
     if port != 8000:
         print(f"Note: worktree-detected port (probed {port} as available)")
     print("=" * 60)

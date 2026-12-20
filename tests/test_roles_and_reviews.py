@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+import pg_support
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -53,7 +55,7 @@ from agent_kanban_pm.schemas import DiffReviewCreate, DiffReviewUpdate
 
 @pytest.fixture
 async def db_engine():
-    engine = create_async_engine("sqlite+aiosqlite:///./test_roles.db", echo=False)
+    engine = create_async_engine(pg_support.isolated_url(), echo=False)
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
     yield engine
@@ -64,8 +66,6 @@ async def db_engine():
     async with engine.begin() as conn:
         await conn.execute(text("DROP TABLE IF EXISTS diff_reviews"))
     await engine.dispose()
-    if Path("./test_roles.db").exists():
-        Path("./test_roles.db").unlink(missing_ok=True)
 
 
 @pytest.fixture
@@ -426,9 +426,7 @@ class TestAssignmentLauncher:
         from agent_kanban_pm.runtime.assignment_launcher import _scheduling_blocker
 
         async def run_case():
-            test_db = Path("./test_assignment_scheduling.db")
-            test_db.unlink(missing_ok=True)
-            engine = create_async_engine(f"sqlite+aiosqlite:///{test_db}", echo=False)
+            engine = create_async_engine(pg_support.isolated_url(), echo=False)
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
             session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -497,7 +495,6 @@ class TestAssignmentLauncher:
                 async with engine.begin() as conn:
                     await conn.run_sync(Base.metadata.drop_all)
                 await engine.dispose()
-                test_db.unlink(missing_ok=True)
 
         asyncio.run(run_case())
 
@@ -505,9 +502,7 @@ class TestAssignmentLauncher:
         from agent_kanban_pm.runtime.assignment_launcher import AssignmentLauncher
 
         async def run_case():
-            test_db = Path("./test_assignment_launcher.db")
-            test_db.unlink(missing_ok=True)
-            engine = create_async_engine(f"sqlite+aiosqlite:///{test_db}", echo=False)
+            engine = create_async_engine(pg_support.isolated_url(), echo=False)
             async with engine.begin() as conn:
                 await conn.run_sync(Base.metadata.create_all)
             session_maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -555,7 +550,6 @@ class TestAssignmentLauncher:
                 async with engine.begin() as conn:
                     await conn.run_sync(Base.metadata.drop_all)
                 await engine.dispose()
-                test_db.unlink(missing_ok=True)
 
         asyncio.run(run_case())
 

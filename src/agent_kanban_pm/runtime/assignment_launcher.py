@@ -18,7 +18,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import desc, select, update
+from sqlalchemy import desc, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 
@@ -753,7 +753,7 @@ class AssignmentLauncher:
 
             # End the read transaction before filesystem and Git work. A fetch
             # can take seconds; it must neither freeze the event loop nor keep
-            # a SQLite transaction open.
+            # a database transaction open.
             await db.commit()
 
             git_bin = shutil.which("git")
@@ -1059,6 +1059,16 @@ class AssignmentLauncher:
                         ),
                     )
                 )
+
+            # Recheck capacity after workspace setup. Always lock project before
+            # agent and release both at the end of the reservation transaction.
+            await db.execute(select(func.pg_advisory_xact_lock(1, task.project_id)))
+            await db.execute(select(func.pg_advisory_xact_lock(2, agent.id)))
+            blocker = await _scheduling_blocker(db, task, agent, matching_role_name, prefs)
+            if blocker:
+                self.last_skip = (blocker, True)
+                await db.rollback()
+                return None
 
             if launch_request_id:
                 # Filesystem preparation may yield long enough for cancellation

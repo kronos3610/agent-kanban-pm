@@ -7,15 +7,12 @@ from pathlib import Path
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 _APP_MODULE = "agent_kanban_pm.app"
-_DB = _PROJECT_ROOT / "kanban.db"
 _LOG = _PROJECT_ROOT / "server.log"
 
 
 def run_smoke_test():
     os.system("pkill -f 'agent_kanban_pm.app' 2>/dev/null")
     time.sleep(1)
-    if _DB.exists():
-        _DB.unlink()
     if _LOG.exists():
         _LOG.unlink()
 

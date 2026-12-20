@@ -1,4 +1,4 @@
-"""Durable SQLite outbox shared by REST and MCP producers.
+"""Durable PostgreSQL outbox shared by REST and MCP producers.
 
 The single HTTP server dispatches committed events. Handlers can be retried;
 execution intent is separately recorded by the scheduler before it launches.
@@ -131,7 +131,7 @@ class EventBus:
     def reset(self):
         """Reset internal state for test isolation.
 
-        This singleton is process-scoped by design (local-first SQLite
+        This singleton is process-scoped by design (local-first PostgreSQL
         operation).  Call reset() in test fixtures to clear subscribers
         and stop the worker between tests.
         """
@@ -200,6 +200,7 @@ class EventBus:
                             or_(OutboxEvent.claimed_at.is_(None), OutboxEvent.claimed_at < stale),
                         )
                         .order_by(OutboxEvent.id)
+                        .with_for_update(skip_locked=True)
                         .limit(50)
                     )
                 ).scalars()

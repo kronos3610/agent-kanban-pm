@@ -119,7 +119,7 @@ async def _delete_tracked_async() -> None:
     project_ids = list(_created_project_ids)
 
     async with async_session_maker() as db:
-        # Foreign keys are enabled in SQLite, so delete child rows before
+        # PostgreSQL enforces foreign keys, so delete child rows before
         # deleting their parent Entity and Project rows.
         if entity_ids:
             # Dependent rows the test agents own.
