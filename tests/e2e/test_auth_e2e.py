@@ -22,7 +22,9 @@ _ROOT = Path(__file__).resolve().parents[2]
 @pytest.fixture(scope="module")
 def auth_server(tmp_path_factory: pytest.TempPathFactory):
     runtime_dir = tmp_path_factory.mktemp("auth-e2e-server")
-    db_path = runtime_dir / "kanban_auth.db"
+    import pg_support
+
+    test_url = pg_support.isolated_url()
     home_path = runtime_dir / "home"
     home_path.mkdir()
 
@@ -34,7 +36,7 @@ def auth_server(tmp_path_factory: pytest.TempPathFactory):
     env.pop("KANBAN_TESTING", None)
     env.update(
         {
-            "DATABASE_URL": f"sqlite+aiosqlite:///{db_path}",
+            "DATABASE_URL": test_url,
             "HOME": str(home_path),
             "KANBAN_PORT": str(port),
             "KANBAN_REGISTER_ALL_ADAPTERS": "0",

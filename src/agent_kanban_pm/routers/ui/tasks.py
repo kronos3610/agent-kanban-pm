@@ -845,7 +845,7 @@ async def ui_accept_task(
             raise HTTPException(status_code=409, detail="Refresh the Git diff or explicitly finish without merging.")
         if session.status != AgentSessionStatus.DONE:
             raise HTTPException(status_code=409, detail="The implementation or task changed. Refresh the diff.")
-        # Hold the SQLite writer reservation through landing. A concurrent decision
+        # Hold the row lock through landing. A concurrent decision
         # must lose this comparison before it can touch Git.
         reserved = await db.execute(
             update(Task)

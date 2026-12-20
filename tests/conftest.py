@@ -14,11 +14,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests dir
 
-# Keep pytest runs off the developer's real ./kanban.db. This must happen
-# before any test module imports database.py and creates the global engine.
-_TEST_DB_DIR = tempfile.TemporaryDirectory(prefix="agent-kanban-pm-tests-")
-_TEST_DB_PATH = Path(_TEST_DB_DIR.name) / "kanban.db"
-os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{_TEST_DB_PATH}"
+import pg_support
+
+os.environ["DATABASE_URL"] = pg_support.isolated_url()
 os.environ["KANBAN_TESTING"] = "1"
 
 
@@ -69,6 +67,6 @@ def pytest_sessionfinish(session, exitstatus):
 
     tests_helper.cleanup_now()
     asyncio.run(engine.dispose())
-    _TEST_DB_DIR.cleanup()
+    pg_support.cleanup()
     _TEST_HOME_DIR.cleanup()
     _TEST_BIN_DIR.cleanup()

@@ -28,6 +28,7 @@ system diagram.
 ## Requirements
 
 - Python ≥ 3.11
+- PostgreSQL (local installation or Docker Compose)
 - Linux or macOS. On Windows, use WSL; the local process runtime relies on
   Unix PTY/process semantics.
 - `git`
@@ -41,6 +42,50 @@ system diagram.
 | Linux | CI-tested on Python 3.11, 3.12, and 3.13 |
 | macOS | CI-tested on Python 3.12 |
 | Windows | Use WSL; native Windows is not supported |
+
+## Set up PostgreSQL
+
+This checkout requires a dedicated PostgreSQL database per running instance.
+Use a database you own with permission to create tables and types. The default
+`postgresql:///kanban` uses the current OS account and a local Unix socket.
+With a configured local PostgreSQL installation, run `createdb kanban` once.
+
+Alternatively, from a source checkout, start the bundled [Compose service](compose.yaml).
+Generate a password once and retain it privately for the life of the volume.
+
+```bash
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export DATABASE_URL="postgresql://kanban:${POSTGRES_PASSWORD}@127.0.0.1:55432/kanban"
+docker compose up -d --wait postgres
+```
+
+Keep these variables in your shell or a private, untracked `.env` in the
+launch directory. Use the same `DATABASE_URL` for the server, CLI and MCP.
+Use a separate URL for concurrent worktrees. The Compose port binds to
+loopback. `docker compose down` retains the database volume.
+
+### Upgrade an existing SQLite installation
+
+Stop the previous server and any writers first. Keep the original database
+and a backup. Install the new code with the migration extra. **Import before
+starting the new server** because startup creates tables in an empty schema.
+
+```bash
+pip install -e ".[migration]"
+kanban-import-sqlite --dry-run /path/to/kanban.db
+kanban-import-sqlite /path/to/kanban.db
+kanban run
+```
+
+The importer opens the source read-only, upgrades a temporary snapshot,
+copies application rows, restores task relationships and ID sequences, and
+checks row counts. It refuses a populated destination. A dry run rolls back
+all PostgreSQL changes. Legacy snapshot upgrades apply the historical
+orphan cleanup rules. Check the board, approvals and usage before resuming work.
+
+To roll back before new writes, stop the server and restart the previous
+release against the original SQLite database. After new writes, preserve
+PostgreSQL data first. There is no automatic reverse migration.
 
 ## Install
 
@@ -506,6 +551,11 @@ adapter's `model_flag`; `default` and `<adapter>-default` mean the CLI's own
 default, so no flag is sent.
 
 ## Development
+
+Tests create and remove random schemas in `KANBAN_TEST_DATABASE_URL`
+(default `postgresql:///postgres`). Use a test database with schema creation
+privileges. For the Compose service use the separate `postgres` database
+with the same credentials. The suite ignores the application database URL.
 
 Install the regular development tools and run the fast checks:
 

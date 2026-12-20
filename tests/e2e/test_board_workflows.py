@@ -40,7 +40,9 @@ def page(browser: Browser) -> Page:
 @pytest.fixture(scope="session")
 def live_server(tmp_path_factory: pytest.TempPathFactory):
     runtime_dir = tmp_path_factory.mktemp("playwright-server")
-    db_path = runtime_dir / "kanban.db"
+    import pg_support
+
+    test_url = pg_support.isolated_url()
     home_path = runtime_dir / "home"
     home_path.mkdir()
 
@@ -51,7 +53,7 @@ def live_server(tmp_path_factory: pytest.TempPathFactory):
     env = os.environ.copy()
     env.update(
         {
-            "DATABASE_URL": f"sqlite+aiosqlite:///{db_path}",
+            "DATABASE_URL": test_url,
             "HOME": str(home_path),
             "KANBAN_TESTING": "1",
             "KANBAN_REGISTER_ALL_ADAPTERS": "0",
@@ -678,9 +680,8 @@ def test_card_overflow_menu_focus_visibility_and_start(page: Page, live_server: 
     more = card.locator(".task-menu-btn")
     assert actions.evaluate("el => parseFloat(getComputedStyle(el).opacity)") == 0
     more.focus()
-    # The reveal animates over 0.2s; wait for the transition to finish.
-    page.wait_for_timeout(300)
-    assert actions.evaluate("el => parseFloat(getComputedStyle(el).opacity)") == 1
+    # A board refresh can restart the reveal transition after focus is restored.
+    expect(actions).to_have_css("opacity", "1")
 
     # Destructive action sits in an accessible overflow menu.
     more.press("Enter")

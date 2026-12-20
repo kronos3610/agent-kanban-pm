@@ -4,7 +4,7 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import or_, select
 
 from agent_kanban_pm.models import AgentSession, QuotaSnapshot, UsageRecord
 from agent_kanban_pm.runtime.model_selection import model_id
@@ -54,9 +54,8 @@ async def changes(project_id):
 
 
 async def write_usage(db, sid, cli, source, external_id, values, *, models=(), quotas=(), local=False):  # noqa: PLR0913
-    """Serialize by session on SQLite and PostgreSQL before checking report identity."""
-    await db.execute(update(AgentSession).where(AgentSession.id == sid).values(last_seen_at=AgentSession.last_seen_at))
-    session = await db.get(AgentSession, sid, populate_existing=True)
+    """Serialize by session with a PostgreSQL row lock before checking report identity."""
+    session = await db.get(AgentSession, sid, populate_existing=True, with_for_update=True)
     if not session:
         raise UsageConflictError("Session no longer exists")
     if local:

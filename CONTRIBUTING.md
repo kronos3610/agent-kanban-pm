@@ -5,7 +5,9 @@ Thanks for helping improve Agent Kanban PM.
 1. Open an issue for substantial behavioral or schema changes.
 2. Create a focused branch from `main`.
 3. Install development dependencies with `pip install -e ".[dev]"`.
-4. Run `pytest --timeout=60 --timeout-method=thread`.
+4. Set up [PostgreSQL](README.md#set-up-postgresql). Set `KANBAN_TEST_DATABASE_URL`
+   to a test database with schema creation privileges and run
+   `pytest --timeout=60 --timeout-method=thread`.
 5. Run `pre-commit install` once. Every commit then runs Ruff (lint and
    format), whitespace and file checks, the lockfile check and a JavaScript
    syntax check. Run them by hand with `pre-commit run --all-files`, or only
@@ -32,9 +34,8 @@ uv run alembic revision --autogenerate -m "describe the change"
 ```
 
 Review the generated file in `src/agent_kanban_pm/db_migrations/versions/`
-(SQLite needs `op.batch_alter_table` for most alterations; batch mode is on by
-default), then run the tests. `tests/test_db_upgrade.py::test_models_match_migrated_schema`
-fails if the models and the migrated schema disagree. New databases are built
-from the models and stamped at head, so a revision only has to upgrade from the
-previous one. Do not edit `db_migrations/legacy.py`; it is the frozen
-pre-Alembic chain.
+and run the PostgreSQL tests in `tests/test_postgresql.py`. New installations
+create tables from the models and stamp the Alembic head. Test upgrades from
+the previous revision separately. Preserve the frozen pre-Alembic upgrade
+chain in `db_migrations/legacy.py` for the SQLite importer. Its regression
+tests live in `tests/test_db_upgrade.py`.
