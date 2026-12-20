@@ -39,10 +39,13 @@ POPULAR_CLI_TOOLS = [
     ("opencode", "OpenCode"),
     ("aider", "Aider"),
     ("cursor-agent", "Cursor Agent"),
+    ("qwen", "Qwen Code"),
+    ("goose", "Goose"),
+    ("droid", "Droid"),
 ]
 
 # Adapters that shipped only as unverified stubs and are no longer bundled.
-RETIRED_STUB_ADAPTERS = ("continue", "crush", "goose")
+RETIRED_STUB_ADAPTERS = ("continue", "crush")
 
 
 # ---------------------------------------------------------------------------

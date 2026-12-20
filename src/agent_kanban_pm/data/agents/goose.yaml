@@ -1,0 +1,54 @@
+name: goose
+display_name: "Goose (Block)"
+version: "1.1"
+
+# Flags are taken from goose's published CLI reference (goose-docs.ai,
+# "CLI commands" and "Running tasks"), not from a local install.
+# --model and --provider exist only on `goose run`, not `goose session`, so
+# no model flag is declared: choose the model with `goose configure` or the
+# GOOSE_PROVIDER / GOOSE_MODEL environment variables.
+invoke:
+  command: goose
+  mcp_flag: ""
+  info_flag: "--version"
+
+capabilities: [code, automation, debugging, testing]
+
+models:
+  - id: goose-default
+    context_window: 128000
+
+protocol: stdio
+
+auth:
+  type: none
+roles: [worker, test]
+modes: [supervised, auto]
+
+reporting:
+  heartbeat_interval: 30
+
+chat_designer:
+  # `goose run --text <text>` runs one prompt and exits.
+  prompt_flag: "--text"
+  extra_args: ["run", "--no-session"]
+  stdin: false
+  output_format: "stdout"
+  timeout_seconds: 300
+
+# A role has no prompt, so it opens the plain interactive chat.
+role_command:
+  args: ["session"]
+  auto_args: []
+
+task_command:
+  # --interactive keeps the chat open after the first prompt, so approval
+  # prompts render in the tmux pane.
+  # goose has no launch flag for approvals: GOOSE_MODE (auto, approve,
+  # smart_approve) decides, and goose's own default is auto. Set
+  # GOOSE_MODE=approve for supervised runs.
+  args: ["run", "--interactive", "--text", "{prompt}"]
+  auto_args: []
+
+owns: ['*']
+review_only: false

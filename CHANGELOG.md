@@ -35,11 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- The `goose`, `crush` and `continue` adapters. They were stubs with no task
-  command and were never verified. An unmodified copy in `~/.kanban/agents`
-  is renamed to `.yaml.bak-retired` on the next start; one you completed and
-  gave a newer version keeps loading. CLI discovery also no longer lists Amp
-  or Qwen Code, which never had adapters.
+- The `crush` and `continue` adapters. They were stubs with no task command
+  and were never verified. An unmodified copy in `~/.kanban/agents` is renamed
+  to `.yaml.bak-retired` on the next start; one you completed and gave a newer
+  version keeps loading. CLI discovery also no longer lists Amp.
+
+### Added
+
+- Adapters for Qwen Code (`qwen`), Goose (`goose`, replacing the old stub) and
+  Factory's Droid (`droid`). Their flags come from each tool's published CLI
+  reference and have not been run against a live install. Droid is supervised
+  only, and Goose takes its approval mode from `GOOSE_MODE`.
 
 ## [0.9.0] — 2026-12-19
 

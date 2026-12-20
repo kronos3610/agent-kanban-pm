@@ -283,6 +283,9 @@ file there without touching Python.
 | `codex` | `codex` | Supported |
 | `opencode` | `opencode` | Supported |
 | `aider` | `aider` | Supported |
+| `qwen` | `qwen` | New — flags from the published reference, not yet run live |
+| `goose` | `goose run` / `goose session` | New — as above; approvals follow `GOOSE_MODE` |
+| `droid` | `droid` | New — as above; supervised only |
 
 ### Token dashboard and fallback routing
 
