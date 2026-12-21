@@ -53,23 +53,26 @@
       <div class="content-grid">
         <article class="prose">
           <h2>What you need</h2>
-          <p>Agent Kanban PM supports Python 3.11 or newer on Linux and macOS. Windows users can run it through WSL. You also need Git and at least one command-line coding agent such as Claude Code, Codex, OpenCode, Aider, or Antigravity CLI. Tmux is recommended for detachable sessions but is not required.</p>
+          <p>Agent Kanban PM supports Python 3.11 or newer on Linux and macOS. Windows users can run it through WSL. You also need Git, a local PostgreSQL database (the <a href="https://github.com/Raman369AI/agent-kanban-pm#set-up-postgresql">README shows a one-command Docker setup</a>), and at least one command-line coding agent such as Claude Code, Codex, OpenCode, Aider, or Antigravity CLI. Tmux is recommended for detachable sessions but is not required.</p>
 
           <h2>Run it without installing</h2>
-          <p>The quickest start uses <code>uvx</code>. It downloads the published Python package into an isolated environment and starts the local server:</p>
-          <pre class="code-block"><code>uvx agent-kanban-pm
-# Open the URL printed in your terminal,
-# normally http://127.0.0.1:8000</code></pre>
+          <p>The quickest start uses <code>uvx</code>. It downloads the published Python package into an isolated environment. Set <code>DATABASE_URL</code> to your PostgreSQL database first, then:</p>
+          <pre class="code-block"><code>uvx --from agent-kanban-pm kanban init
+uvx --from agent-kanban-pm kanban run
+# Open the URL printed in your terminal. The port depends on
+# the directory you ran it from, so do not assume 8000.</code></pre>
           <p>Your board, tasks, agent sessions, and review evidence stay local. The server is designed for one trusted operator; do not expose it to an untrusted network.</p>
 
           <h2>Install a persistent command</h2>
-          <p>If you want the <code>agent-kanban</code> command available every day, install it with <code>uv tool</code> or <code>pipx</code>:</p>
+          <p>If you want the <code>kanban</code> command available every day, install it with <code>uv tool</code> or <code>pipx</code>:</p>
           <pre class="code-block"><code>uv tool install agent-kanban-pm
-agent-kanban
+kanban init
+kanban run
 
 # Or:
 pipx install agent-kanban-pm
-agent-kanban</code></pre>
+kanban init
+kanban run</code></pre>
 
           <div class="free-callout">
             <strong>Free forever means free forever.</strong>
@@ -92,7 +95,8 @@ agent-kanban</code></pre>
           <pre class="code-block"><code>git clone https://github.com/Raman369AI/agent-kanban-pm.git
 cd agent-kanban-pm
 uv sync --locked
-uv run agent-kanban</code></pre>
+uv run kanban init
+uv run kanban run</code></pre>
           <p>For architecture, security boundaries, and development commands, continue to the project README and contributor documentation on GitHub.</p>
 
           <div class="page-cta">

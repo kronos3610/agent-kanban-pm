@@ -31,7 +31,7 @@
     "url": "https://raman369ai.github.io/agent-kanban-pm/",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS, Windows via WSL",
-    "softwareVersion": "0.9.0",
+    "softwareVersion": "0.10.0",
     "description": "Free and open-source local-first Kanban project management and orchestration for humans and command-line coding agents.",
     "isAccessibleForFree": true,
     "license": "https://opensource.org/license/mit",
@@ -82,9 +82,9 @@
       <div class="hero-glow" aria-hidden="true"></div>
       <div class="shell hero-grid">
         <div class="hero-copy" data-reveal>
-          <a class="eyebrow" href="https://github.com/Raman369AI/agent-kanban-pm/releases/tag/v0.9.0">
+          <a class="eyebrow" href="https://github.com/Raman369AI/agent-kanban-pm/releases/tag/v0.10.0">
             <span class="status-dot"></span>
-            v0.9.0 stable local release
+            v0.10.0 stable local release
             <span aria-hidden="true">→</span>
           </a>
           <h1><span class="hero-product">Agent Kanban PM</span>Your agents<br>can code.<br><span>Now they can<br>coordinate.</span></h1>
@@ -229,7 +229,7 @@
             <span class="card-index">02</span>
             <span class="feature-icon" aria-hidden="true">⌂</span>
             <h3>Local by design</h3>
-            <p>SQLite-backed state, local process supervision, and no external API are required. Your code and agent credentials remain on your machine.</p>
+            <p>A local PostgreSQL database, local process supervision, and no hosted service are required. Your code and agent credentials remain on your machine.</p>
           </article>
 
           <article class="bento" data-reveal data-delay="1">
@@ -283,10 +283,11 @@
           <div>
             <p class="overline">Start local</p>
             <h2>Give your agent work<br>and a place to land.</h2>
-            <p>Agent Kanban PM is free forever under the MIT license: no paid plan, account, hosted service, or usage fee. Run it instantly with uvx, initialize your workspace, and open the board. Use pipx when you want a persistent CLI install.</p>
+            <p>Agent Kanban PM is free forever under the MIT license: no paid plan, account, hosted service, or usage fee. Point it at a local PostgreSQL database, run it instantly with uvx, initialize your workspace, and open the board. Use pipx when you want a persistent CLI install.</p>
             <div class="install-links">
               <a href="https://pypi.org/project/agent-kanban-pm/" target="_blank" rel="noreferrer">View on PyPI ↗</a>
               <a href="https://github.com/Raman369AI/agent-kanban-pm#install" target="_blank" rel="noreferrer">Installation guide ↗</a>
+              <a href="https://github.com/Raman369AI/agent-kanban-pm#set-up-postgresql" target="_blank" rel="noreferrer">PostgreSQL setup ↗</a>
             </div>
           </div>
           <div class="terminal-card" aria-label="Installation commands">
@@ -294,10 +295,10 @@
             <pre id="install-command"><code><span>$</span> uvx --from agent-kanban-pm kanban init
 <span>$</span> uvx --from agent-kanban-pm kanban run
 
-<em>● Running at http://localhost:8000</em></code></pre>
+<em>● Prints the local URL when the board is ready</em></code></pre>
           </div>
         </div>
-        <p class="compatibility">Requires Python 3.11+, Git, and a supported coding CLI. Windows users can run it through WSL.</p>
+        <p class="compatibility">Requires Python 3.11+, Git, PostgreSQL, and a supported coding CLI. Windows users can run it through WSL.</p>
       </div>
     </section>
   </main>

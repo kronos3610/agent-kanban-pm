@@ -6,7 +6,7 @@ Local-first Kanban project management for humans and headless CLI agents.
 [Getting started](https://raman369ai.github.io/agent-kanban-pm/getting-started/) ·
 [PyPI](https://pypi.org/project/agent-kanban-pm/)
 
-Status: `0.9.0` is the latest release on PyPI, for local, single-user development.
+Status: stable release (`0.10.0`) for local, single-user development.
 The local runtime, board UI, per-task agent sessions, and MCP surface work and
 are covered by tests, including a database upgrade path. It is a single-operator
 tool by design: one shared token guards the local server, so do not expose it to
@@ -19,16 +19,9 @@ no paid plan, hosted dependency, account requirement, or usage fee.
 The version in this checkout can be newer than the latest published package;
 use the matching Git tag when you need to reproduce a particular release.
 
-<!-- Remove this notice when the release after 0.9.0 is published to PyPI. -->
-> **`main` is ahead of PyPI.** The `0.9.0` package on PyPI is the last release
-> that stores data in SQLite. PostgreSQL storage, the redesigned UI, per-agent
-> token tracking and the Qwen Code, Goose and Droid adapters are on `main` but
-> not published yet, and this README describes `main`. Until the next release,
-> [install from source](#install). `pip install agent-kanban-pm` installs a
-> build that does not match these instructions: with a PostgreSQL
-> `DATABASE_URL` it stops with `No module named 'psycopg'`. For the PyPI
-> build, read the
-> [`v0.9.0` README](https://github.com/Raman369AI/agent-kanban-pm/blob/v0.9.0/README.md).
+> **Upgrading from 0.9.0 or earlier?** Storage moved from SQLite to PostgreSQL.
+> Import your data before you start the new server, as described in
+> [Upgrade an existing SQLite installation](#upgrade-an-existing-sqlite-installation).
 
 The server stores state, starts assigned local agents, streams terminal output,
 and advances cards through the standard execution/review handoff. The selected
@@ -56,7 +49,7 @@ system diagram.
 
 ## Set up PostgreSQL
 
-This checkout requires a dedicated PostgreSQL database per running instance.
+Agent Kanban PM requires a dedicated PostgreSQL database per running instance.
 Use a database you own with permission to create tables and types. The default
 `postgresql:///kanban` uses the current OS account and a local Unix socket.
 With a configured local PostgreSQL installation, run `createdb kanban` once.
@@ -70,6 +63,16 @@ export DATABASE_URL="postgresql://kanban:${POSTGRES_PASSWORD}@127.0.0.1:55432/ka
 docker compose up -d --wait postgres
 ```
 
+Without a checkout (a `pipx` or `pip` install), run the same image directly:
+
+```bash
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+docker run -d --name kanban-postgres \
+  -e POSTGRES_USER=kanban -e POSTGRES_DB=kanban -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+  -p 127.0.0.1:55432:5432 -v kanban-postgres:/var/lib/postgresql/data postgres:17
+export DATABASE_URL="postgresql://kanban:${POSTGRES_PASSWORD}@127.0.0.1:55432/kanban"
+```
+
 Keep these variables in your shell or a private, untracked `.env` in the
 launch directory. Use the same `DATABASE_URL` for the server, CLI and MCP.
 Use a separate URL for concurrent worktrees. The Compose port binds to
@@ -78,15 +81,24 @@ loopback. `docker compose down` retains the database volume.
 ### Upgrade an existing SQLite installation
 
 Stop the previous server and any writers first. Keep the original database
-and a backup. Install the new code with the migration extra. **Import before
-starting the new server** because startup creates tables in an empty schema.
+and a backup. Install the new release with the migration extra, which adds
+`kanban-import-sqlite`. **Import before starting the new server** because
+startup creates tables in an empty schema.
 
 ```bash
-pip install -e ".[migration]"
+pip install --upgrade "agent-kanban-pm[migration]"   # from a checkout: pip install -e ".[migration]"
 kanban-import-sqlite --dry-run /path/to/kanban.db
 kanban-import-sqlite /path/to/kanban.db
 kanban run
 ```
+
+Version 0.9.0 and earlier kept the database at
+`~/.kanban/instances/<instance>/kanban.db` (list them with
+`ls ~/.kanban/instances/*/kanban.db`). If a `kanban.db` already sat in the
+directory where you ran `kanban run`, or `KANBAN_DEV` was set, that file in the
+working directory was used instead, and `DATABASE_URL` overrode both. Create an
+empty PostgreSQL database for the import first (`createdb kanban`, or the
+Docker commands above).
 
 The importer opens the source read-only, upgrades a temporary snapshot,
 copies application rows, restores task relationships and ID sequences, and
@@ -100,35 +112,39 @@ PostgreSQL data first. There is no automatic reverse migration.
 
 ## Install
 
-Install from source until the next release is published (see the note at the
-top). A virtual environment keeps the install isolated, and recent Debian and
-Ubuntu releases refuse `pip install` outside one.
+[Set up PostgreSQL](#set-up-postgresql) first, then install the CLI. `pipx` and
+`uvx` need no virtual environment; recent Debian and Ubuntu releases refuse a
+bare `pip install` outside one.
+
+```bash
+pipx install agent-kanban-pm
+kanban init
+kanban run
+```
+
+Or run from an ephemeral environment without installing the CLI:
+
+```bash
+uvx --from agent-kanban-pm kanban init
+uvx --from agent-kanban-pm kanban run
+```
+
+Or with `pip`, inside a virtual environment:
+
+```bash
+python -m venv .venv && . .venv/bin/activate
+pip install agent-kanban-pm
+kanban init
+```
+
+From source:
 
 ```bash
 git clone https://github.com/Raman369AI/agent-kanban-pm.git
 cd agent-kanban-pm
 python -m venv .venv && . .venv/bin/activate
-pip install -e .
-```
-
-If you have not yet, [set up PostgreSQL](#set-up-postgresql) and export
-`DATABASE_URL`. Then run `kanban init` and `kanban run`. To work on the code,
-install with `pip install -e ".[dev]"` instead (see [Development](#development)).
-
-### Published `0.9.0` (SQLite)
-
-The packages on PyPI are the last SQLite release. These commands install that
-release, not the build this README describes, and they do not use PostgreSQL:
-
-```bash
-pip install agent-kanban-pm      # or: pipx install agent-kanban-pm
+pip install -e .                  # or ".[dev]" to work on the code, see Development
 kanban init
-kanban run
-```
-
-```bash
-uvx --from agent-kanban-pm kanban init
-uvx --from agent-kanban-pm kanban run
 ```
 
 ## Run

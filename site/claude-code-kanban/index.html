@@ -58,6 +58,7 @@ kanban init
 kanban agents discover        # finds local CLIs, including claude
 kanban roles assign worker claude --mode headless
 kanban run                    # server + UI; agents start per task</code></pre>
+          <p>Data is stored in a local PostgreSQL database; the <a href="../getting-started/">getting-started guide</a> links the one-command setup. Set <code>DATABASE_URL</code> before <code>kanban init</code>.</p>
           <p>Then open the board, create a card and assign it. The full walkthrough is in the <a href="../getting-started/">getting-started guide</a>.</p>
           <h2>Claude Code as worker, orchestrator or reviewer</h2>
           <p>Roles are assignable, so Claude Code can be the worker on implementation cards while another agent reviews, or the other way round. Claude Code can also talk to the board directly over <a href="../mcp-kanban-server/">MCP</a> to read and update its own cards.</p>

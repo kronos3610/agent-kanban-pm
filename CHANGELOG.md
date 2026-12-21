@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-12-20
+
 ### Breaking changes
 
 - PostgreSQL is now required for application storage. Before starting the
@@ -29,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   must submit the returned `landing`, `session_id` and `version` values.
 - Task creation derives status from the selected stage. Complete tasks
   through a separate decision instead of creating them directly in Done.
+- `kanban init` marks which agent CLIs are installed and defaults the
+  orchestrator to an installed one instead of the first listed. It says so
+  when no worker is configured, and `kanban doctor` warns about the same.
+- Task scheduling is bounded and is woken by PostgreSQL notifications.
 
 ### Fixed
 
@@ -46,9 +52,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and were never verified. An unmodified copy in `~/.kanban/agents` is renamed
   to `.yaml.bak-retired` on the next start; one you completed and gave a newer
   version keeps loading. CLI discovery also no longer lists Amp.
+- The `gemini` adapter. Google ended Gemini CLI for consumer accounts on
+  2026-06-18 and replaced it with Antigravity CLI. Reassign any role that
+  names it, for example `kanban roles assign worker antigravity`.
 
 ### Added
 
+- Per-agent token and cost tracking. The project workbench has a **Usage**
+  tab with input, output, reasoning and cache tokens, cost and quota headroom;
+  estimated and reported costs are kept apart. Agents and collectors report
+  through `/agents/sessions/{id}/usage`, `/agents/usage`, `/agents/quota` and
+  `/pricing`, and a report never carries prompts or responses.
+- CLI model discovery: `GET /clis/models` and `GET /agents/{agent_id}/models`
+  list what each CLI offers, and `PUT /clis/{cli}/models` edits the choices.
+- Searchable logs, with `/logs/export` streaming the filtered result as NDJSON.
 - Adapters for Qwen Code (`qwen`), Goose (`goose`, replacing the old stub) and
   Factory's Droid (`droid`). Their flags come from each tool's published CLI
   reference and have not been run against a live install. Droid is supervised

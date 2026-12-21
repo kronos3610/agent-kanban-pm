@@ -50,6 +50,7 @@
 <pre><code>pip install agent-kanban-pm
 kanban init
 KANBAN_AGENT_NAME=codex KANBAN_AGENT_ROLE=worker kanban-mcp</code></pre>
+          <p>Data is stored in a local PostgreSQL database; the <a href="../getting-started/">getting-started guide</a> links the one-command setup. Set <code>DATABASE_URL</code> before <code>kanban init</code>.</p>
           <p>The server identifies the agent through local process identity, so cards record which agent did what. Point your agent's MCP configuration at the <code>kanban-mcp</code> command. Ready-made configurations ship with the package.</p>
           <h2>Not only MCP</h2>
           <p>The same board is reachable through the web UI, a REST API and the <code>kanban</code> CLI, so agents without MCP support can still participate. Supported agents include Claude Code, Codex, OpenCode, Aider, Antigravity CLI, Cursor and Copilot; see <a href="../integrations/">integrations</a>.</p>
