@@ -189,4 +189,8 @@ def run_doctor() -> tuple[list[Finding], list[RoleReport]]:
         reports.append(check_role(role, assignment, adapter))
     if not reports:
         general.append(Finding(WARN, "No roles are assigned. Run: kanban roles assign worker <agent>"))
+    elif not any(report.role == "worker" for report in reports):
+        general.append(
+            Finding(WARN, "No worker role is assigned, so no task can start. Run: kanban roles assign worker <agent>")
+        )
     return general, reports

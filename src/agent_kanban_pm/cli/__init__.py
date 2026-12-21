@@ -51,6 +51,11 @@ from agent_kanban_pm.runtime.preferences import (
 )
 
 
+def _cli_installed(adapter) -> bool:
+    """Whether the adapter's CLI is on PATH."""
+    return shutil.which(adapter.invoke.command) is not None
+
+
 def cmd_init(args):
     print("=" * 60)
     print("KANBAN INITIALIZATION WIZARD")
@@ -75,7 +80,8 @@ def cmd_init(args):
         roles = ", ".join(a.roles)
         is_mgr = bool({"manager", "orchestrator"} & set(a.roles))
         marker = " [can be manager]" if is_mgr else ""
-        print(f"  {i}. {a.display_name} (roles: {roles}){marker}")
+        found = "[installed]" if _cli_installed(a) else "[not installed]"
+        print(f"  {i}. {a.display_name} (roles: {roles}){marker} {found}")
         if is_mgr:
             manager_candidates.append(a)
 
@@ -87,6 +93,15 @@ def cmd_init(args):
     if not manager_candidates:
         print("\nNo agent declares 'manager' or 'orchestrator' role. Using first agent as fallback.")
         manager_candidates = adapters[:1]
+
+    installed_managers = [a for a in manager_candidates if _cli_installed(a)]
+    if installed_managers:
+        # Default to a CLI that can actually launch, not just the first one listed.
+        manager_candidates = installed_managers + [a for a in manager_candidates if a not in installed_managers]
+    else:
+        names = ", ".join(a.display_name for a in manager_candidates)
+        print(f"\nNone of the agents that can be orchestrator ({names}) is installed.")
+        print("The orchestrator cannot start until you install one of them.")
 
     print(f"\nSelect orchestrator agent (default: {manager_candidates[0].display_name}):")
     choice = input(f"Enter number or name [{manager_candidates[0].display_name}]: ").strip()
@@ -207,6 +222,12 @@ def cmd_init(args):
                 break
         print(f"  {rk:16s} -> {display} (mode: {ra.mode}, autonomy: {ra.autonomy})")
     print(f"  Config: {PREFERENCES_PATH}")
+
+    if "worker" not in role_configs:
+        suggestion = next((a for a in adapters if "worker" in a.roles and _cli_installed(a)), None)
+        print("\nNo worker agent is configured yet, so no task can start. Add one in the UI")
+        print("(Agents & roles) or run:")
+        print(f"  kanban roles assign worker {suggestion.name if suggestion else '<agent>'}")
 
     # Setup itself never touches the database, so a problem here only warns.
     from agent_kanban_pm.runtime.db_preflight import check_database
