@@ -53,6 +53,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Factory's Droid (`droid`). Their flags come from each tool's published CLI
   reference and have not been run against a live install. Droid is supervised
   only, and Goose takes its approval mode from `GOOSE_MODE`.
+- `kanban run`, `kanban doctor` and `kanban init` check that PostgreSQL is
+  reachable. `kanban run` now exits with the reason (server down, database
+  missing, wrong login, timeout) and the fix instead of a SQLAlchemy
+  traceback, and `kanban doctor` lists the database first.
 
 ## [0.9.0] — 2026-12-19
 

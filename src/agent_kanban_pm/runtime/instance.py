@@ -237,16 +237,22 @@ def get_tmux_prefix() -> str:
     return f"kanban-{instance_id}"
 
 
-def get_database_url() -> str:
-    """Use a dedicated PostgreSQL database. Never silently open a local SQLite file."""
-    from dotenv import load_dotenv
+def normalize_database_url(raw: str) -> str:
+    """Return *raw* as a psycopg SQLAlchemy URL. Raise ValueError unless it names a PostgreSQL database."""
     from sqlalchemy.engine import make_url
 
-    load_dotenv(Path.cwd() / ".env")
-    url = make_url(os.getenv("DATABASE_URL") or "postgresql:///kanban")
+    url = make_url(raw)
     if url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"} or not url.database:
         raise ValueError("Set DATABASE_URL to a PostgreSQL database. Use kanban-import-sqlite for legacy data.")
     return url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
+
+
+def get_database_url() -> str:
+    """Use a dedicated PostgreSQL database. Never silently open a local SQLite file."""
+    from dotenv import load_dotenv
+
+    load_dotenv(Path.cwd() / ".env")
+    return normalize_database_url(os.getenv("DATABASE_URL") or "postgresql:///kanban")
 
 
 def get_mcp_config_dir() -> Path:

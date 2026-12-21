@@ -6,7 +6,7 @@ Local-first Kanban project management for humans and headless CLI agents.
 [Getting started](https://raman369ai.github.io/agent-kanban-pm/getting-started/) ·
 [PyPI](https://pypi.org/project/agent-kanban-pm/)
 
-Status: stable release (`0.9.0`) for local, single-user development.
+Status: `0.9.0` is the latest release on PyPI, for local, single-user development.
 The local runtime, board UI, per-task agent sessions, and MCP surface work and
 are covered by tests, including a database upgrade path. It is a single-operator
 tool by design: one shared token guards the local server, so do not expose it to
@@ -18,6 +18,17 @@ no paid plan, hosted dependency, account requirement, or usage fee.
 
 The version in this checkout can be newer than the latest published package;
 use the matching Git tag when you need to reproduce a particular release.
+
+<!-- Remove this notice when the release after 0.9.0 is published to PyPI. -->
+> **`main` is ahead of PyPI.** The `0.9.0` package on PyPI is the last release
+> that stores data in SQLite. PostgreSQL storage, the redesigned UI, per-agent
+> token tracking and the Qwen Code, Goose and Droid adapters are on `main` but
+> not published yet, and this README describes `main`. Until the next release,
+> [install from source](#install). `pip install agent-kanban-pm` installs a
+> build that does not match these instructions: with a PostgreSQL
+> `DATABASE_URL` it stops with `No module named 'psycopg'`. For the PyPI
+> build, read the
+> [`v0.9.0` README](https://github.com/Raman369AI/agent-kanban-pm/blob/v0.9.0/README.md).
 
 The server stores state, starts assigned local agents, streams terminal output,
 and advances cards through the standard execution/review handoff. The selected
@@ -89,33 +100,35 @@ PostgreSQL data first. There is no automatic reverse migration.
 
 ## Install
 
-```bash
-pip install agent-kanban-pm
-kanban init
-```
-
-For an isolated CLI installation:
-
-```bash
-pipx install agent-kanban-pm
-kanban init
-kanban run
-```
-
-Or run from an ephemeral environment without installing the CLI:
-
-```bash
-uvx --from agent-kanban-pm kanban init
-uvx --from agent-kanban-pm kanban run
-```
-
-From source:
+Install from source until the next release is published (see the note at the
+top). A virtual environment keeps the install isolated, and recent Debian and
+Ubuntu releases refuse `pip install` outside one.
 
 ```bash
 git clone https://github.com/Raman369AI/agent-kanban-pm.git
 cd agent-kanban-pm
-pip install -e ".[dev]"
+python -m venv .venv && . .venv/bin/activate
+pip install -e .
+```
+
+If you have not yet, [set up PostgreSQL](#set-up-postgresql) and export
+`DATABASE_URL`. Then run `kanban init` and `kanban run`. To work on the code,
+install with `pip install -e ".[dev]"` instead (see [Development](#development)).
+
+### Published `0.9.0` (SQLite)
+
+The packages on PyPI are the last SQLite release. These commands install that
+release, not the build this README describes, and they do not use PostgreSQL:
+
+```bash
+pip install agent-kanban-pm      # or: pipx install agent-kanban-pm
 kanban init
+kanban run
+```
+
+```bash
+uvx --from agent-kanban-pm kanban init
+uvx --from agent-kanban-pm kanban run
 ```
 
 ## Run
@@ -129,8 +142,29 @@ kanban doctor             # check that each assigned agent CLI can be launched
 `kanban run` does not open any agent session by itself. Add `--supervisor` for
 a standing orchestrator, and `--all-roles` with it for one session per role.
 
-- UI: `http://localhost:8000/ui/projects`
-- API docs: `http://localhost:8000/docs`
+`kanban run` prints the URL it chose. It uses port 8000 when you start it from
+the primary git worktree of a checkout and that port is free. From any other
+directory (a linked worktree, or a folder that is not a git repository) it
+starts from a port between 8000 and 8099 derived from the directory path, and
+moves up if that port is taken. Set `KANBAN_PORT` to pin one. Below, `<port>`
+is the port it printed.
+
+- UI: `http://localhost:<port>/ui/projects`
+- API docs: `http://localhost:<port>/docs`. Open the UI first: the docs, like
+  every non-page route, need the token that the UI stores in a cookie (see
+  [UI & token security](#ui--token-security)).
+
+`kanban init`, `kanban doctor` and `kanban run` check that PostgreSQL is
+reachable. If it is not, `kanban run` stops before it starts the server and
+says why (server not running, database missing, wrong login, no answer within
+five seconds) and what to do about it.
+
+`kanban init` asks for an orchestrator and, optionally, an agent for each
+role. It lists every supported agent whether or not it is installed; run
+`kanban doctor` afterwards to see which ones can launch. Pressing Enter at
+every prompt configures only the orchestrator (Antigravity CLI). Add a worker
+in **Agents & roles**, or with `kanban roles assign worker <agent>`, before you
+start a task.
 
 ## Using the UI
 
@@ -207,11 +241,11 @@ kanban worktrees list                             # task worktrees, size and sta
 kanban worktrees prune                            # delete those whose task is done
 ```
 
-`kanban doctor` runs each assigned CLI's `--version` and `--help` (it never
-sends a prompt) and warns when an adapter passes a flag the CLI no longer
-lists. `kanban worktrees prune` asks before deleting, keeps anything with
-uncommitted changes, and leaves folders it cannot tie to this database alone
-unless you pass `--force`.
+`kanban doctor` checks that PostgreSQL is reachable, then runs each assigned
+CLI's `--version` and `--help` (it never sends a prompt) and warns when an
+adapter passes a flag the CLI no longer lists. `kanban worktrees prune` asks
+before deleting, keeps anything with uncommitted changes, and leaves folders it
+cannot tie to this database alone unless you pass `--force`.
 
 A launch that cannot start (no workspace folder, no adapter, a role that does
 not run in the task's stage, or five failed attempts) stops as **failed** and

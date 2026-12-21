@@ -208,6 +208,15 @@ def cmd_init(args):
         print(f"  {rk:16s} -> {display} (mode: {ra.mode}, autonomy: {ra.autonomy})")
     print(f"  Config: {PREFERENCES_PATH}")
 
+    # Setup itself never touches the database, so a problem here only warns.
+    from agent_kanban_pm.runtime.db_preflight import check_database
+
+    database = check_database()
+    if database.ok:
+        print(f"  Database: connected to {database.target}")
+    else:
+        print(f"\nWARNING: {database.report()}\n  `kanban run` will not start until this is fixed.")
+
     print("\nStart the full system with: kanban run")
     print("Or start just the daemon: kanban daemon start")
 
@@ -283,6 +292,14 @@ def cmd_run(args):
     with_supervisor = bool(getattr(args, "supervisor", False) or getattr(args, "all_roles", False))
     all_roles = bool(getattr(args, "all_roles", False))
 
+    # Fail here, in one readable message, instead of inside uvicorn's startup traceback.
+    from agent_kanban_pm.runtime.db_preflight import check_database
+
+    database = check_database()
+    if not database.ok:
+        print(f"ERROR: {database.report()}", file=sys.stderr)
+        sys.exit(1)
+
     from agent_kanban_pm.runtime.adapter_loader import copy_bundled_adapters
 
     copy_bundled_adapters()
@@ -294,7 +311,7 @@ def cmd_run(args):
     print(f"Port:        {port}")
     print(f"API base:    {api_base}")
     print(f"tmux prefix: {info['tmux_prefix']}")
-    print("Database:    PostgreSQL")
+    print(f"Database:    PostgreSQL ({database.target})")
     if port != 8000:
         print(f"Note: worktree-detected port (probed {port} as available)")
     print("=" * 60)
@@ -605,10 +622,13 @@ def cmd_audit(args):
 
 def cmd_doctor(args):
     """Check that every assigned agent CLI can be launched."""
-    from agent_kanban_pm.runtime.doctor import FAIL, OK, WARN, run_doctor
+    from agent_kanban_pm.runtime.db_preflight import check_database
+    from agent_kanban_pm.runtime.doctor import FAIL, OK, WARN, Finding, run_doctor
 
     marks = {OK: "ok  ", WARN: "warn", FAIL: "FAIL"}
+    database = check_database()
     general, reports = run_doctor()
+    general.insert(0, Finding(OK if database.ok else FAIL, database.line()))
     print("Environment")
     for finding in general:
         print(f"  [{marks[finding.level]}] {finding.message}")
