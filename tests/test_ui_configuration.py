@@ -48,7 +48,14 @@ def role_settings(monkeypatch):
         for name, model in [("first", "large"), ("second", "small")]
     ]
     monkeypatch.setattr(preferences, "load_preferences", lambda: prefs)
-    monkeypatch.setattr(preferences, "save_preferences", lambda value: None)
+
+    def save(value):
+        # Mirror the disk-backed store. A successful save publishes the new snapshot.
+        prefs.roles = value.roles
+        prefs.manager = value.manager
+        prefs.custom_roles = value.custom_roles
+
+    monkeypatch.setattr(preferences, "save_preferences", save)
     monkeypatch.setattr(adapter_loader, "load_all_adapters", lambda: adapters)
     monkeypatch.setattr(adapter_loader, "discover_popular_clis", list)
     monkeypatch.setattr("shutil.which", lambda command: "/usr/bin/" + command)
@@ -176,3 +183,72 @@ def test_renaming_stage_preserves_transition_semantics():
         assert client.get(f"/tasks/{task['id']}").json()["status"] == "completed"
         board = client.get(f"/ui/projects/{project_id}/board").text
         assert 'data-stage-name="Shipped" data-stage-key="done" data-stage-status="completed"' in board
+
+
+async def test_visible_codex_models_follow_cache_and_validate_launch(role_settings, tmp_path, monkeypatch):
+    prefs, adapters = role_settings
+    adapter = AdapterSpec(
+        name="codex",
+        display_name="Codex",
+        invoke=InvokeSpec(command="codex", model_flag="--model"),
+        models=[ModelSpec(id="codex-default")],
+    )
+    adapters.append(adapter)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text('model = "local-a"')
+    cache = tmp_path / "models_cache.json"
+
+    async def candidate():
+        payload = await _role_assignment_payload()
+        return next(c for c in payload["candidates"] if c["agent"] == "codex")
+
+    assert (await candidate())["models"] == ["codex-default"]
+    cache.write_text(
+        json.dumps(
+            {
+                "identity": "secret",
+                "models": [
+                    {"slug": "local-a", "visibility": "list"},
+                    {"slug": "local-b", "visibility": "list"},
+                    {"slug": "local-b", "visibility": "list"},
+                    {"slug": "private", "visibility": "hide"},
+                    {"slug": "--invalid", "visibility": "list"},
+                    None,
+                ],
+            }
+        )
+    )
+    choice = await candidate()
+    assert choice["models"] == ["codex-default", "local-a", "local-b"]
+    assert choice["default_model"] == "local-a"
+    owner = Entity(id=1, name="Owner", entity_type=EntityType.HUMAN, role=Role.OWNER)
+    await ui_assign_cli_to_role(request({"role": "worker", "agent": "codex", "model": "local-b"}), owner)
+    saved = prefs.roles.worker
+    assert saved.model == "local-b"
+    assert saved.models == ["codex-default"]
+    args = _build_agent_command(adapter, str(tmp_path), "task", model=saved.model)
+    assert args[args.index("--model") + 1] == "local-b"
+    assert "--model" not in _build_agent_command(adapter, str(tmp_path), "task", model="codex-default")
+    with pytest.raises(HTTPException) as error:
+        await ui_assign_cli_to_role(request({"role": "worker", "agent": "codex", "model": "private"}), owner)
+    assert error.value.status_code == 422
+    cache.write_text('{"models":[{"slug":"local-c","visibility":"list"}]}')
+    assert (await candidate())["models"] == ["codex-default", "local-c"]
+    cache.write_text("{")
+    assert (await candidate())["models"] == ["codex-default"]
+    assert prefs.roles.worker.model == "local-b"
+
+
+@pytest.mark.asyncio
+async def test_failed_role_save_leaves_active_settings_unchanged(role_settings, monkeypatch):
+    prefs, _ = role_settings
+    before = prefs.model_dump()
+    owner = Entity(id=1, name="Owner", entity_type=EntityType.HUMAN, role=Role.OWNER)
+
+    def fail(_):
+        raise OSError("storage unavailable")
+
+    monkeypatch.setattr(preferences, "save_preferences", fail)
+    with pytest.raises(OSError, match="storage unavailable"):
+        await ui_assign_cli_to_role(request({"role": "worker", "agent": "second", "model": "small"}), owner)
+    assert prefs.model_dump() == before

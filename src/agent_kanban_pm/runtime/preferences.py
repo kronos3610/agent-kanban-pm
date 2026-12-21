@@ -7,6 +7,7 @@ Legacy `manager` and `workers` keys are auto-migrated to the new shape.
 """
 
 import re
+import tempfile
 import time
 from enum import Enum
 from pathlib import Path
@@ -228,8 +229,14 @@ def load_preferences() -> Optional["Preferences"]:
 def save_preferences(prefs: Preferences):
     global _cache, _cache_ts, _cache_mtime
     PREFERENCES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with open(PREFERENCES_PATH, "w", encoding="utf-8") as f:
-        yaml.safe_dump(prefs.model_dump(exclude_none=True), f, sort_keys=False, allow_unicode=True)
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=PREFERENCES_PATH.parent, delete=False) as f:
+        pending = Path(f.name)
+        try:
+            yaml.safe_dump(prefs.model_dump(exclude_none=True), f, sort_keys=False, allow_unicode=True)
+            f.close()
+            pending.replace(PREFERENCES_PATH)
+        finally:
+            pending.unlink(missing_ok=True)
     _cache = prefs
     _cache_ts = time.monotonic()
     try:

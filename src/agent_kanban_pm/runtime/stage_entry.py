@@ -1,5 +1,7 @@
 """Stage-entry assignments shared by manual moves and automatic handoffs."""
 
+import asyncio
+
 from sqlalchemy import select
 
 from agent_kanban_pm.events import EventType, event_bus
@@ -16,7 +18,7 @@ async def assign_stage_entry_roles(db, task: Task, stage: Stage, *, skip_agent_i
     if not roles:
         return []
 
-    prefs = load_preferences()
+    prefs = await asyncio.to_thread(load_preferences)
     assignments = prefs.get_role_assignments() if prefs else {}
     assigned: list[dict] = []
     for role_name in roles:

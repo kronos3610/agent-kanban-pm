@@ -24,6 +24,7 @@ from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.models import AgentSession, Entity, QuotaSnapshot, UsageRecord
 from agent_kanban_pm.runtime import native_usage
 from agent_kanban_pm.runtime.adapter_loader import RETIRED_CLIS
+from agent_kanban_pm.runtime.concurrency import run_ordered
 from agent_kanban_pm.runtime.pricing import estimate
 from agent_kanban_pm.services import telemetry
 
@@ -442,8 +443,7 @@ async def sweep_usage():
                 )
             )
         ).all()
-    for sid, _, _, _ in sessions:
-        await collect_session_usage(sid)
+    await run_ordered(((sid, (agent,)) for sid, _, agent, _ in sessions), collect_session_usage, limit=4, name="usage")
     async with async_session_maker() as db:
         agy_agents = (
             await db.execute(
@@ -507,8 +507,7 @@ async def recover_usage():
                 .limit(30)
             )
         )
-    for sid in missing:
-        await collect_session_usage(sid)
+    await run_ordered(((sid, ()) for sid in missing), collect_session_usage, limit=4, name="usage")
 
 
 async def usage_sweeper():

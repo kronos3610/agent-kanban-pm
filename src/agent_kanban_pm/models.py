@@ -746,3 +746,14 @@ class LaunchRequest(Base):
     claimed_at = Column(DateTime(timezone=True), nullable=True, index=True)
     claim_token = Column(String(64), nullable=True)
     archived_at = Column(DateTime(timezone=True), nullable=True, index=True)
+
+
+class ServerLog(Base):
+    """Redacted application and HTTP server events."""
+
+    __tablename__ = "server_logs"
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, index=True)
+    severity = Column(String(12), nullable=False)
+    logger = Column(String(200), nullable=False)
+    message = Column(Text, nullable=False)

@@ -368,6 +368,11 @@ def test_codex_live_binding_and_reconciliation(tmp_path, monkeypatch):
                 return ids
 
         pid, sid = asyncio.run(seed())
+        (tmp_path / "models_cache.json").write_text(
+            json.dumps(
+                {"models": [{"slug": "catalog-only", "visibility": "list"}, {"slug": "hidden", "visibility": "hide"}]}
+            )
+        )
         write("correct", 50, marker)
         write("other", 9999, "unrelated")
         now = datetime.now(UTC)
@@ -395,6 +400,11 @@ def test_codex_live_binding_and_reconciliation(tmp_path, monkeypatch):
         usage = client.get(f"/agents/usage?project_id={pid}", headers=headers).json()
         item = next(r for r in usage if r["cli"] == "codex")
         assert item["models"] == ["future-live", "gpt-5.4"]
+        assert item["available_models"] == ["catalog-only"]
+        catalog = client.get(f"/agents/{item['agent_id']}/models?project_id={pid}", headers=headers).json()
+        assert catalog["models"] == item["models"]
+        assert catalog["available_models"] == item["available_models"]
+        assert catalog["adapter_models"] == []
         assert item["total_tokens"] == 110
         sessions = client.get(f"/agents/sessions?project_id={pid}", headers=headers).json()
         assert next(s for s in sessions if s["id"] == sid)["observed_models"] == item["models"]

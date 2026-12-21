@@ -16,7 +16,7 @@ from agent_kanban_pm.adapters import register_adapters
 from agent_kanban_pm.db import async_session_maker, engine, init_db
 from agent_kanban_pm.events import EventType, event_bus
 from agent_kanban_pm.models import Entity, EntityType, Role
-from agent_kanban_pm.routers import agent_activity, entities, projects, stages, tasks, ui, websockets
+from agent_kanban_pm.routers import agent_activity, cli_models, entities, logs, projects, stages, tasks, ui, websockets
 from agent_kanban_pm.runtime._version import __version__
 from agent_kanban_pm.runtime.adapter_loader import init_adapter_registry
 from agent_kanban_pm.runtime.assignment_launcher import assignment_launcher
@@ -135,7 +135,7 @@ async def _heartbeat_sweeper():
     adapter_thresholds = {}
     global_default = 60
     try:
-        for spec in load_all_adapters():
+        for spec in await asyncio.to_thread(load_all_adapters):
             interval = spec.reporting.heartbeat_interval if spec.reporting else 30
             threshold = max(interval * 2, global_default)  # 2x interval, at least 60s
             adapter_thresholds[spec.name] = threshold
@@ -349,7 +349,9 @@ async def _orphaned_session_sweeper(staleness_seconds: int = 300, interval_secon
                 if session.command and session.task_id and agent_name:
                     if session.launch_spec_json and session.status == AgentSessionStatus.STARTING:
                         continue
-                    tmux_name = runner_name(session, _tmux_session_name(agent_name, session.task_id))
+                    tmux_name = runner_name(
+                        session, await asyncio.to_thread(_tmux_session_name, agent_name, session.task_id)
+                    )
                     state = await asyncio.to_thread(receipt_state, session)
                     if state is None or state.status == "missing":
                         state = await asyncio.to_thread(session_state, tmux_name)
@@ -414,7 +416,7 @@ async def lifespan(app: FastAPI):
     event_bus.start()
     # Register event adapters (WebSocket, Webhook broadcast)
     register_adapters()
-    assignment_launcher.api_base = os.getenv("KANBAN_API_BASE", get_api_base())
+    assignment_launcher.api_base = os.getenv("KANBAN_API_BASE") or await asyncio.to_thread(get_api_base)
     from agent_kanban_pm.runtime.scheduler import recover_legacy_assignments, request_launch, scheduler_loop
 
     event_bus.subscribe(EventType.TASK_ASSIGNED.value, request_launch)
@@ -436,7 +438,13 @@ async def lifespan(app: FastAPI):
     from agent_kanban_pm.runtime.pull_request_watch import pull_request_watch_loop
 
     pull_request_watch_task = asyncio.create_task(pull_request_watch_loop())
-    yield
+    from agent_kanban_pm.runtime import concurrency, wakeups
+    from agent_kanban_pm.services.observability import server_logging
+
+    listener = asyncio.create_task(wakeups.listen())
+    lag_monitor = asyncio.create_task(concurrency.monitor_lag())
+    async with server_logging():
+        yield
     # Shutdown
     for t in (
         scheduler_task,
@@ -447,6 +455,8 @@ async def lifespan(app: FastAPI):
         session_sweeper_task,
         outbox_sweeper_task,
         pull_request_watch_task,
+        listener,
+        lag_monitor,
     ):
         t.cancel()
         with suppress(asyncio.CancelledError):
@@ -486,7 +496,7 @@ async def reference_handler(request, exc):
 app.mount("/static", StaticFiles(directory=str(static_dir())), name="static")
 
 _SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
-_HTML_PAGE_RE = re.compile(r"^/(?:$|ui/(?:projects(?:/\d+/(?:board|workbench|git|settings))?|users)/?$)")
+_HTML_PAGE_RE = re.compile(r"^/(?:$|ui/(?:projects(?:/\d+/(?:board|workbench|git|settings))?|users|logs)/?$)")
 
 
 def _unauthorized(detail: str = "Unauthorized: Invalid or missing Kanban Auth Token") -> JSONResponse:
@@ -527,7 +537,7 @@ async def token_auth_middleware(request: Request, call_next):
     token_required = not (is_html_route and is_safe)
 
     if token_required:
-        expected_token = get_auth_token()
+        expected_token = await asyncio.to_thread(get_auth_token)
 
         # Header credentials (X-Kanban-Token / Authorization) cannot be set by
         # a cross-origin webpage without passing CORS preflight, so they do
@@ -542,7 +552,7 @@ async def token_auth_middleware(request: Request, call_next):
                 return _unauthorized()
         else:
             cookie_token = request.cookies.get("kanban-token")
-            browser_token = get_browser_cookie_token()
+            browser_token = await asyncio.to_thread(get_browser_cookie_token)
             if not (tokens_match(cookie_token, browser_token) or tokens_match(cookie_token, expected_token)):
                 return _unauthorized()
             # Cookie-only auth is ambient (browsers attach cookies to any
@@ -550,7 +560,7 @@ async def token_auth_middleware(request: Request, call_next):
             # must also present the per-page CSRF token.
             if not is_safe:
                 csrf_header = request.headers.get("x-csrf-token", "")
-                if not tokens_match(csrf_header, get_csrf_token()):
+                if not tokens_match(csrf_header, await asyncio.to_thread(get_csrf_token)):
                     return JSONResponse(
                         status_code=403,
                         content={"detail": "Forbidden: missing or invalid CSRF token"},
@@ -566,7 +576,7 @@ async def token_auth_middleware(request: Request, call_next):
     if is_html_route and is_safe:
         response.set_cookie(
             key="kanban-token",
-            value=get_browser_cookie_token(),
+            value=await asyncio.to_thread(get_browser_cookie_token),
             path="/",
             samesite="strict",
             httponly=True,
@@ -609,6 +619,8 @@ if os.getenv("KANBAN_TESTING") != "1":
     )
 
 # Include routers
+app.include_router(cli_models.router)
+app.include_router(logs.router)
 app.include_router(ui.router)
 app.include_router(entities.router)
 app.include_router(projects.router)

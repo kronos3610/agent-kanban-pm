@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}Logs &amp; observability · Agent Kanban PM{% endblock %}
+{% block page_title %}Logs{% endblock %}
+{% block extra_css %}<link rel="stylesheet" href="/static/css/logs.css?v=1">{% endblock %}
+{% block content %}
+<section class="log-view">
+    <div class="log-bar">
+        <div>
+            <h2>Logs &amp; observability</h2>
+            <p class="log-muted">Search activity, approvals, decisions and server events.</p>
+        </div>
+        <div class="log-tools">
+            <button class="btn btn-secondary btn-sm" type="button" id="log-live">Pause live updates</button>
+            <a class="btn btn-primary btn-sm" href="/logs/export" id="log-export" download>Export NDJSON</a>
+        </div>
+    </div>
+    <form class="log-filters" id="log-filters">
+        <label class="log-search">Search<input class="form-input" type="search" name="q" maxlength="200" placeholder="Message, event, project or agent"></label>
+        <label>Source<select class="form-input" name="source">
+            <option value="">All sources</option>
+            {% for source in ['agent','task','server','approval','decision','checkpoint'] %}
+            <option value="{{ source }}">{{ source|capitalize }}</option>
+            {% endfor %}
+        </select></label>
+        <label>Severity<select class="form-input" name="severity">
+            <option value="">All levels</option>
+            {% for severity in ['info','warning','error','critical'] %}
+            <option value="{{ severity }}">{{ severity|capitalize }}</option>
+            {% endfor %}
+        </select></label>
+        <label>Project<select class="form-input" name="project_id"><option value="">All projects</option></select></label>
+        <label>Agent<select class="form-input" name="agent_id"><option value="">All agents</option></select></label>
+        <label>Model<input class="form-input" name="model" maxlength="200" placeholder="Model ID"></label>
+        <label>Task<input class="form-input" type="number" min="1" name="task_id" placeholder="Task ID"></label>
+        <label>Session<input class="form-input" type="number" min="1" name="session_id" placeholder="Session ID"></label>
+        <label>From<input class="form-input" type="datetime-local" name="since"></label>
+        <label>Until<input class="form-input" type="datetime-local" name="until"></label>
+        <div class="log-tools">
+            <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+            <button type="reset" class="btn btn-secondary btn-sm">Clear</button>
+        </div>
+    </form>
+    <details id="log-archives">
+        <summary>Terminal transcripts</summary>
+        <p class="log-muted">Compressed output from new runs. Only the session filter applies here. Downloads may contain sensitive text.</p>
+        <div id="log-files"></div>
+    </details>
+    <div class="log-bar">
+        <span id="log-status" role="status">Connecting…</span>
+        <small class="log-muted" id="log-retention"></small>
+    </div>
+    <div class="log-feed" id="log-feed"></div>
+    <div class="log-bar">
+        <button id="log-newer" class="btn btn-secondary btn-sm" disabled>Newer</button>
+        <span class="log-muted" id="log-range"></span>
+        <button id="log-older" class="btn btn-secondary btn-sm" disabled>Older</button>
+    </div>
+</section>
+{% endblock %}
+{% block extra_js %}<script src="/static/js/logs.js?v=1"></script>{% endblock %}

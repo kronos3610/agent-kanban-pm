@@ -367,13 +367,45 @@ from API authentication. Never include prompts, commands or credentials in a rep
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /agents/{agent_id}/models` | Observed, requested, role-configured, CLI default and adapter-declared models |
+| `GET /clis/models` | List known CLI tools, installation status, discovery results and editable choices |
+| `GET /clis/{cli}/models` | Get one catalog by tool name or command, such as `antigravity` or `agy` |
+| `PUT /clis/{cli}/models` | Replace human-configured model IDs for a tool, preserving discovered and adapter IDs |
+| `GET /agents/{agent_id}/models` | Available, observed, requested, role-configured, CLI default and adapter-declared models |
 | `GET /agents/{agent_id}/capabilities` | Roles, modes, capabilities, model selection and available telemetry |
 | `POST /agents/sessions/{session_id}/usage` | Cumulative snapshot or one immutable usage event |
 | `GET /agents/usage` | Current totals, coverage, model IDs, quota and costs |
 | `GET /agents/usage/stream` | Server-sent `usage` events containing complete snapshots |
 | `POST /agents/quota`, `GET /agents/quota` | Account quota observations and latest windows |
 | `GET /pricing` | Dated standard USD rates per million tokens, including applicable context tiers |
+
+### Configure CLI models
+
+Open **Agents & roles → Configure CLI models**, select a tool, and enter
+one custom model ID per line. Save the list, then open **Configure roles**
+to pin a model for a role. **CLI default** lets the CLI choose the model.
+You can configure tools before installation or their first session.
+
+Codex and Claude read local model caches. Antigravity and OpenCode use
+`agy models` and `opencode models` with a 60-second cache. Other tools
+use adapter declarations and the IDs you enter. Availability depends on
+the provider account. The catalog does not test a model by sending a prompt.
+
+The authenticated CLI endpoints work without an agent ID. For example,
+send the following JSON to `PUT /clis/claude/models` to replace its custom
+list. Send `{"custom_models":[]}` to clear it.
+
+```json
+{"custom_models": ["sonnet", "opus"]}
+```
+
+When no native flag is known, include `"model_flag":"--model"` or
+`"model_flag":"-m"` only if the CLI supports that argument. The flag and
+custom list are replaced together. This setting applies to future launches.
+A catalog update never rewrites an existing role assignment.
+
+The CLI catalog's `models` includes the default option. On the usage and
+agent model endpoints, `models` means observed IDs. `available_models` lists
+named options separately from usage and pricing.
 
 Usage totals and the stream accept `agent_id`, `project_id` and `task_id` filters.
 Model discovery accepts project and task filters. Each new stream starts with a
@@ -497,6 +529,36 @@ is not running. The same data is available over HTTP at `GET /agents/activity`
 (filters: `agent_id`, `project_id`, `task_id`, `session_id`, `activity_type`,
 `has_command`, `limit`), which requires the Kanban token like every other API
 route.
+
+### Logs and terminal transcripts
+
+Open **Logs** at `/ui/logs` to search activity, task history, approval requests
+and resolutions, decisions, checkpoints and server diagnostics. Pause live
+updates to inspect older events. Export NDJSON includes every matching event.
+Use **Terminal transcripts** to download compressed text from new managed
+tmux and PTY runs. Only the session filter applies to these downloads.
+Earlier runs retain whatever history was already recorded.
+
+Transcripts live under `$KANBAN_DATA_HOME/transcripts` (normally
+`~/.kanban/transcripts`, or `$XDG_DATA_HOME/agent-kanban-pm/transcripts`).
+Set these environment variables before starting Kanban.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `KANBAN_TRANSCRIPTS` | 1 | Set to 0 to disable new transcript files. |
+| `KANBAN_LOG_RETENTION_DAYS` | 0 | Positive days expire server events and agent activity, including CLI audit entries. |
+| `KANBAN_TRANSCRIPT_RETENTION_DAYS` | 0 | Positive days expire transcript files by last modification. |
+
+Check `GET /logs/runtime` as a human operator for worker activity, queue
+depth, notification status and event loop lag. See the
+[concurrency and recovery guide](ARCHITECTURE.md#concurrency-and-recovery)
+for worker limits and fallback intervals.
+
+Zero days keeps history indefinitely. Cleanup runs at startup and hourly.
+Task logs, approval records, decisions and checkpoints are independent of this
+cleanup. Common credentials are masked in the viewer, exports, new server
+events and transcripts. Redaction is best effort. Treat files and downloads
+as sensitive. Existing database records are unchanged by masking.
 
 ## UI & token security
 

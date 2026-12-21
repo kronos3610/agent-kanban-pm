@@ -7,6 +7,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -212,6 +213,19 @@ def start_tmux_session(
         command = f"exec {command}"
         if env_prefix:
             command = f"{env_prefix} {command}"
+        from agent_kanban_pm.runtime import transcripts
+
+        path = transcripts.archive_path(env)
+        if path:
+            pipe = shlex.join([sys.executable, str(Path(transcripts.__file__).resolve()), str(path)])
+            try:
+                subprocess.run(
+                    ["tmux", "pipe-pane", "-O", "-t", session_name, pipe], check=True, capture_output=True, timeout=5
+                )
+            except (OSError, subprocess.SubprocessError):
+                logger.warning("Could not attach terminal archive")
+            else:
+                command = r"printf '\036kanban-output\037'; " + command
         tmux_send_literal(session_name, command, check=True)
         subprocess.run(
             ["tmux", "send-keys", "-t", session_name, "Enter"],

@@ -1,6 +1,10 @@
+import asyncio
+import contextlib
 import logging
 
 from fastapi import WebSocket
+
+from agent_kanban_pm.runtime.concurrency import stats
 
 logger = logging.getLogger(__name__)
 
@@ -9,6 +13,9 @@ class ConnectionManager:
     """Manages WebSocket connections for real-time updates."""
 
     def __init__(self):
+        self.queues = {}
+        self.closing = set()
+        self.writers = {}
         # Store connections by project_id
         self.active_connections: dict[int, set[WebSocket]] = {}
         # Store all connections
@@ -18,6 +25,7 @@ class ConnectionManager:
         """Accept a new WebSocket connection."""
         await websocket.accept()
         self.all_connections.add(websocket)
+        self.queues[websocket] = asyncio.Queue(maxsize=64)
 
         if project_id:
             if project_id not in self.active_connections:
@@ -26,6 +34,10 @@ class ConnectionManager:
 
     def disconnect(self, websocket: WebSocket, project_id: int | None = None):
         """Remove a WebSocket connection."""
+        self.queues.pop(websocket, None)
+        writer = self.writers.pop(websocket, None)
+        if writer and writer is not asyncio.current_task():
+            writer.cancel()
         self.all_connections.discard(websocket)
 
         if project_id and project_id in self.active_connections:
@@ -39,43 +51,55 @@ class ConnectionManager:
                 if not self.active_connections[pid]:
                     del self.active_connections[pid]
 
-    async def send_personal_message(self, message: dict, websocket: WebSocket):
-        """Send a message to a specific connection."""
+    async def _drain(self, socket, queue):
         try:
-            await websocket.send_json(message)
-        except Exception as e:
-            logger.warning("Error sending personal message: %s", e)
+            while not queue.empty():
+                async with asyncio.timeout(5):
+                    await socket.send_json(queue.get_nowait())
+        except Exception:
+            stats["ws_send_failures"] += 1
+            self.disconnect(socket)
+            await self._close(socket)
+        finally:
+            if self.writers.get(socket) is asyncio.current_task():
+                self.writers.pop(socket, None)
+
+    async def _close(self, socket):
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(1):
+                await socket.close(code=1013, reason="Reconnect to refresh state")
+
+    def _enqueue(self, socket, message):
+        queue = self.queues.get(socket)
+        if queue is None:
+            return
+        if queue.full():
+            stats["ws_overflows"] += 1
+            self.disconnect(socket)
+            task = asyncio.create_task(self._close(socket))
+            self.closing.add(task)
+            task.add_done_callback(self.closing.discard)
+            return
+        queue.put_nowait(message)
+        stats["ws_peak_queue"] = max(stats["ws_peak_queue"], queue.qsize())
+        if socket not in self.writers:
+            self.writers[socket] = asyncio.create_task(self._drain(socket, queue))
+
+    async def send_personal_message(self, message: dict, websocket: WebSocket):
+        self._enqueue(websocket, message)
+        await asyncio.sleep(0)
 
     async def broadcast_to_project(self, message: dict, project_id: int):
-        """Broadcast a message to all connections watching a project."""
-        project_connections = self.active_connections.get(project_id, set())
-        scoped = set().union(*self.active_connections.values()) if self.active_connections else set()
-        recipients = project_connections | (self.all_connections - scoped)
-        disconnected = set()
-        for connection in tuple(recipients):
-            try:
-                await connection.send_json(message)
-            except Exception as e:
-                logger.warning("Error broadcasting to project %s: %s", project_id, e)
-                disconnected.add(connection)
-
-        # Clean up disconnected connections
-        for connection in disconnected:
-            self.disconnect(connection, project_id)
+        scoped = set().union(*self.active_connections.values())
+        recipients = self.active_connections.get(project_id, set()) | (self.all_connections - scoped)
+        for socket in recipients:
+            self._enqueue(socket, message)
+        await asyncio.sleep(0)
 
     async def broadcast_to_all(self, message: dict):
-        """Broadcast a message to all connections."""
-        disconnected = set()
-        for connection in tuple(self.all_connections):
-            try:
-                await connection.send_json(message)
-            except Exception as e:
-                logger.warning("Error broadcasting to all: %s", e)
-                disconnected.add(connection)
-
-        # Clean up disconnected connections
-        for connection in disconnected:
-            self.disconnect(connection)
+        for socket in tuple(self.all_connections):
+            self._enqueue(socket, message)
+        await asyncio.sleep(0)
 
 
 # Global instance

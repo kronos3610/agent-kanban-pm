@@ -8,6 +8,7 @@ starts the already-assigned local adapter so the assignment is not inert.
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -15,6 +16,7 @@ import re
 import shutil
 import subprocess
 import uuid
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -508,6 +510,21 @@ class AssignmentLauncher:
         """Reset process-local admission state for test isolation."""
         self._admission_lock = None
 
+    @asynccontextmanager
+    async def independent_batch(self):
+        """Exclude ordinary admission while the scheduler orders conflicting resources."""
+        if self._admission_lock is None:
+            self._admission_lock = asyncio.Lock()
+        async with self._admission_lock:
+
+            def isolated():
+                worker = copy.copy(self)
+                worker.reset()
+                worker.last_skip = None
+                return worker
+
+            yield isolated
+
     async def handle_event(self, payload: dict) -> None:
         data = payload.get("data") or {}
         task_id = data.get("task_id")
@@ -566,8 +583,8 @@ class AssignmentLauncher:
             logger.warning("Cannot auto-start assigned agent: no process runner available")
             return None
 
-        adapters = {a.name: a for a in load_all_adapters()}
-        prefs = load_preferences()
+        adapters = {a.name: a for a in await asyncio.to_thread(load_all_adapters)}
+        prefs = await asyncio.to_thread(load_preferences)
         role_assignments = prefs.get_role_assignments() if prefs else {}
 
         async with async_session_maker() as db:
@@ -911,7 +928,7 @@ class AssignmentLauncher:
                 .order_by(AgentSession.started_at.desc())
             )
             existing_sessions = existing_result.scalars().all()
-            session_name = _tmux_session_name(agent.name, task.id)
+            session_name = await asyncio.to_thread(_tmux_session_name, agent.name, task.id)
             active_session = None
             stale_sessions = []
             for candidate_session in existing_sessions:
@@ -995,7 +1012,7 @@ class AssignmentLauncher:
             assignment = role_assignments.get(matching_role_name)
             configured_model = None if routed_to_fallback else (assignment.model if assignment else None)
             model = routed_model or configured_model or (adapter.models[0].id if adapter.models else None)
-            model = effective_model(adapter, model)
+            model = await asyncio.to_thread(effective_model, adapter, model)
             prompt = _build_prompt(task, project, agent, workspace_path, checkpoint, isolated_workspace, autonomy)
             from agent_kanban_pm.runtime.stage_policy import get_stage_policy_for_stage, policy_outputs
 

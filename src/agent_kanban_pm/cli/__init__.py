@@ -33,6 +33,8 @@ from agent_kanban_pm.runtime.handoff_protocol import (
     profile_for_agent,
     read_status_file,
 )
+from agent_kanban_pm.runtime.model_catalog import model_choices
+from agent_kanban_pm.runtime.model_selection import configured_defaults
 from agent_kanban_pm.runtime.preferences import (
     AUTONOMY_AUTO,
     AUTONOMY_SUPERVISED,
@@ -218,11 +220,15 @@ def cmd_agents_list(args):
 
     print(f"{'Name':<20} {'Display Name':<25} {'Roles':<20} {'Default Model':<24} {'Active'}")
     print("-" * 110)
+    defaults = configured_defaults([a.name for a in adapters])
     for a in adapters:
         available = shutil.which(a.invoke.command) is not None
         status = "deprecated" if a.deprecated else "yes" if available else "no (CLI missing)"
-        default_model = a.models[0].id if a.models else "default"
+        default_model = defaults.get(a.name) or (a.models[0].id if a.models else "default")
+        available_ids = model_choices(a)
         print(f"{a.name:<20} {a.display_name:<25} {', '.join(a.roles):<20} {default_model:<24} {status}")
+        if len(available_ids) > 1:
+            print("  Models: " + ", ".join(available_ids))
 
 
 def cmd_agents_discover(args):
@@ -443,7 +449,7 @@ def cmd_roles_assign(args):
             chat_timeout_seconds=getattr(args, "chat_timeout", None),
         )
     else:
-        available_models = [m.id for m in adapter.models]
+        available_models = model_choices(adapter)
         if selected_model and available_models and selected_model not in available_models:
             print(f"Model '{selected_model}' is not in adapter model list: {', '.join(available_models)}")
             return
@@ -451,7 +457,7 @@ def cmd_roles_assign(args):
             agent=args.agent,
             mode=mode,
             model=selected_model or (available_models[0] if available_models else None),
-            models=available_models,
+            models=[m.id for m in adapter.models],
             prompt_flag=getattr(args, "prompt_flag", None),
             chat_stdin=getattr(args, "chat_stdin", None),
             chat_timeout_seconds=getattr(args, "chat_timeout", None),
@@ -874,8 +880,7 @@ def cmd_sheet(args):
             print("-" * 120)
             for role_name, assignment in assignments.items():
                 adapter = adapters.get(assignment.agent)
-                adapter_models = [m.id for m in adapter.models] if adapter else []
-                models = assignment.models or adapter_models
+                models = model_choices(adapter) if adapter else assignment.models
                 model = assignment.model or (models[0] if models else "default")
                 source = f"standalone:{assignment.command}" if assignment.command else "adapter"
                 print(

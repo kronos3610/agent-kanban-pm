@@ -133,9 +133,12 @@ def check_role(role: str, assignment, adapter) -> RoleReport:
             )
 
     model = getattr(assignment, "model", None)
-    known = {m.id for m in adapter.models}
+    from agent_kanban_pm.runtime.model_catalog import model_choices
+    from agent_kanban_pm.runtime.model_selection import selection_flag
+
+    known = set(model_choices(adapter))
     if (
-        adapter.invoke.model_flag
+        selection_flag(adapter)
         and model
         and model != "default"
         and not model.endswith("-default")

@@ -49,6 +49,7 @@ from agent_kanban_pm.models import (
     TaskStatus,
 )
 from agent_kanban_pm.runtime.assignment_launcher import _tmux_session_name
+from agent_kanban_pm.runtime.concurrency import run_ordered
 from agent_kanban_pm.runtime.handoff_protocol import read_status_file, status_matches_session
 from agent_kanban_pm.runtime.process_launcher import (
     RunnerState,
@@ -62,6 +63,7 @@ from agent_kanban_pm.runtime.process_launcher import (
 from agent_kanban_pm.runtime.prompt_patterns import (
     detect_prompt,
 )
+from agent_kanban_pm.runtime.transcripts import redact
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +128,7 @@ def _checkpoint_summary(pane: str) -> str:
 async def _upsert_checkpoint(session: AgentSession, pane: str, status_type: AgentStatusType) -> None:
     if not session.task_id:
         return
-    terminal_tail = pane[-5000:] if pane else ""
+    terminal_tail = redact(pane)[-5000:] if pane else ""
     signature = f"{status_type.value}:{terminal_tail[-500:]}"
     if _checkpoint_cursor.get(session.id) == signature:
         return
@@ -154,7 +156,7 @@ async def _upsert_checkpoint(session: AgentSession, pane: str, status_type: Agen
         )
         if checkpoint:
             checkpoint.workspace_path = session.workspace_path
-            checkpoint.summary = _checkpoint_summary(pane)
+            checkpoint.summary = _checkpoint_summary(terminal_tail)
             checkpoint.terminal_tail = terminal_tail
             checkpoint.payload_json = payload
             checkpoint.updated_at = now
@@ -166,7 +168,7 @@ async def _upsert_checkpoint(session: AgentSession, pane: str, status_type: Agen
                     task_id=session.task_id,
                     session_id=session.id,
                     workspace_path=session.workspace_path,
-                    summary=_checkpoint_summary(pane),
+                    summary=_checkpoint_summary(terminal_tail),
                     terminal_tail=terminal_tail,
                     payload_json=payload,
                     created_at=now,
@@ -640,7 +642,7 @@ async def _finalize_failed_session(session: AgentSession, pane: str, exit_code: 
                 source="session_streamer",
                 message=reason,
                 workspace_path=session.workspace_path,
-                payload_json=json.dumps({"exit_code": exit_code, "terminal_tail": pane[-2000:]}),
+                payload_json=json.dumps({"exit_code": exit_code, "terminal_tail": redact(pane)[-2000:]}),
                 created_at=now,
             )
         )
@@ -720,7 +722,7 @@ async def gc_leak_worktrees() -> None:
                         if (
                             wt_path != project_path_resolved
                             and wt_path not in recorded_worktree_paths
-                            and owns_workspace(project.path, wt_path, minimum_age=86400)
+                            and await asyncio.to_thread(owns_workspace, project.path, wt_path, minimum_age=86400)
                         ):
                             logger.info("GC pruning orphaned worktree: %s", wt_path_str)
                             await loop.run_in_executor(None, prune_git_worktree, project.path, wt_path_str)
@@ -856,7 +858,7 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
     new_text = _new_text_since_cursor(pane, cursor)
 
     if new_text.strip():
-        truncated = new_text[-4000:]  # keep activity rows bounded
+        truncated = (await asyncio.to_thread(redact, new_text))[-4000:]  # keep activity rows bounded
         async with async_session_maker() as db:
             db.add(
                 AgentActivity(
@@ -895,13 +897,13 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
 
     if not pane.strip():
         return  # Empty captures can be transport errors, never acknowledgements.
-    detection = detect_prompt(pane)
+    detection = await asyncio.to_thread(detect_prompt, pane)
     line, kind = detection[:2] if detection else (None, None)
     auto = False
     if kind == "system":
         from agent_kanban_pm.runtime.preferences import AUTONOMY_AUTO, load_preferences
 
-        prefs = load_preferences()
+        prefs = await asyncio.to_thread(load_preferences)
         auto = bool(prefs and prefs.autonomy_for_role(session.assigned_role) == AUTONOMY_AUTO)
     from agent_kanban_pm.runtime.prompt_patterns import deliver_if_current
     from agent_kanban_pm.services.prompt_delivery import observe_prompt, record_delivery
@@ -977,14 +979,18 @@ async def session_streamer_loop(poll_seconds: int = 2):
                     for e in e_result.scalars().all():
                         names[e.id] = e.name
 
-            for s in sessions:
-                agent_name = names.get(s.agent_id)
-                if not agent_name:
-                    continue
+            async def monitor(session, names=names):
                 try:
-                    await _stream_one_session(s, agent_name)
+                    await _stream_one_session(session, names[session.agent_id])
                 except Exception as exc:
-                    logger.warning("Session streamer error for #%s: %s", s.id, exc)
+                    logger.warning("Session streamer error for #%s: %s", session.id, exc)
+
+            jobs = [
+                (s, (("task", s.task_id), ("agent", s.agent_id)))
+                for s in sorted(sessions, key=lambda s: s.id)
+                if names.get(s.agent_id)
+            ]
+            await run_ordered(jobs, monitor, limit=8, name="monitor")
         except asyncio.CancelledError:
             break
         except Exception as exc:
