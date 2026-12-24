@@ -372,9 +372,10 @@ def test_phase2_setup_guide_and_unified_navigation():
         # Board page shows setup checklist with missing prerequisites
         assert "project-setup-checklist" in board_html
         assert "Choose folder" in board_html
-        assert "Configure worker" in board_html
+        assert "Pick your worker" in board_html
+        assert "Configure global worker role" in board_html
         assert "Create task" in board_html
-        assert "Start work" in board_html
+        assert 'id="step-start-work"' in board_html
         assert "Missing prerequisite" in board_html or "Prerequisite" in board_html
 
         # Assignment modal in the board scripts: Configure agents action in empty state & unavailable explanation

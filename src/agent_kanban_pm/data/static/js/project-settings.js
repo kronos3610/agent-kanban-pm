@@ -11,7 +11,15 @@ function showSettingsToast(message, type) {
     var feedback = document.getElementById('settings-feedback');
     var name = document.getElementById('settings-name').value;
     var desc = document.getElementById('settings-desc').value;
-    var path = document.getElementById('settings-path').value;
+    var pathInput = document.getElementById('settings-path');
+    var path = pathInput.value.trim();
+    var problem = folderPathProblem(path);
+    if (problem) {
+      setFolderPathError('settings-path-error', problem);
+      pathInput.focus();
+      return;
+    }
+    setFolderPathError('settings-path-error', '');
     btn.disabled = true;
     try {
       await apiFetch('/ui/projects/' + PROJECT_ID + '/edit', {
@@ -24,11 +32,24 @@ function showSettingsToast(message, type) {
         setTimeout(function() { feedback.style.display = 'none'; }, 3000);
       }
     } catch (err) {
-      showSettingsToast('Error saving settings: ' + err.message, 'error');
+      if (isFolderPathError(err.message)) {
+        setFolderPathError('settings-path-error', err.message);
+        pathInput.focus();
+      } else {
+        showSettingsToast('Error saving settings: ' + err.message, 'error');
+      }
     } finally {
       btn.disabled = false;
     }
   }
+
+  document.addEventListener('DOMContentLoaded', function() {
+    var pathInput = document.getElementById('settings-path');
+    if (!pathInput) return;
+    ['input', 'change'].forEach(function(type) {
+      pathInput.addEventListener(type, function() { setFolderPathError('settings-path-error', ''); });
+    });
+  });
 
   async function deleteThisProject() {
     var confirmed = await confirmAction({

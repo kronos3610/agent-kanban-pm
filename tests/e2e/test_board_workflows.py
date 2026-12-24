@@ -307,22 +307,98 @@ def test_role_editor_updates_models_and_preserves_other_drafts(page: Page, live_
     page.route("**/ui/api/roles/assign", save)
     page.goto(f"{live_server}/ui/users")
     page.get_by_role("button", name="Configure roles", exact=True).click()
+    editor = page.locator("#role-editor-container")
+    save = editor.get_by_role("button", name="Save changes")
+    status = editor.get_by_role("status")
     expect(page.locator("#role-mode-worker")).to_have_value("interactive")
     expect(page.locator("#role-autonomy-worker")).to_have_value("auto")
+    expect(save).to_be_disabled()  # nothing changed yet
+
+    # The worker leads; other roles sit in the collapsed Advanced section.
+    advanced = editor.locator(".role-settings-advanced")
+    expect(page.locator("#role-autonomy-security")).to_be_hidden()
+    advanced.get_by_text("Advanced: more roles").click()
     page.locator("#role-autonomy-security").select_option("supervised")
     page.locator("#role-agent-worker").select_option("second")
     expect(page.locator("#role-model-worker")).to_have_value("small")
-    row = page.locator(".role-settings-row").filter(has=page.locator("#role-agent-worker"))
-    row.get_by_role("button", name="Save role").click()
-    expect(row.get_by_role("status")).to_have_text("Saved")
+    expect(save).to_be_enabled()
+
+    # One Save writes every changed row, in order, and keeps unedited options.
+    save.click()
+    expect(status).to_have_text("Saved")
+    assert [payload["role"] for payload in saved] == ["worker", "security"]
     assert saved[0]["model"] == "small"
     assert saved[0]["mode"] == "interactive"
     assert saved[0]["autonomy"] == "auto"
+    assert saved[1]["autonomy"] == "supervised"
     expect(page.locator("#role-autonomy-security")).to_have_value("supervised")
+    expect(save).to_be_disabled()
     page.set_viewport_size({"width": 390, "height": 844})
-    editor = page.locator("#role-editor-container")
     assert editor.evaluate("el => el.scrollWidth <= el.clientWidth")
-    expect(row.get_by_role("button", name="Save role")).to_be_in_viewport()
+    expect(save).to_be_in_viewport()
+
+
+def test_role_save_failure_names_the_role_and_keeps_other_drafts(page: Page, live_server: str, api: httpx.Client):
+    roles = [
+        {
+            "role": name,
+            "agent": "first",
+            "display_name": "First",
+            "command": "first",
+            "model": "large",
+            "models": ["large"],
+            "mode": "headless",
+            "autonomy": "supervised",
+            "installed": True,
+        }
+        for name in ["worker", "ui"]
+    ]
+    data = {
+        "roles": roles,
+        "role_names": ["worker", "ui"],
+        "candidates": [
+            {"agent": "first", "display_name": "First", "command": "first", "models": ["large"], "installed": True},
+            {"agent": "second", "display_name": "Second", "command": "second", "models": ["small"], "installed": True},
+        ],
+    }
+    saved = []
+    page.route("**/ui/api/roles", lambda route: route.fulfill(json=data))
+
+    def save(route):
+        payload = route.request.post_data_json
+        if payload["role"] == "ui":
+            route.fulfill(status=422, json={"detail": "Model must be one of: large"})
+            return
+        saved.append(payload)
+        route.fulfill(json=data)
+
+    page.route("**/ui/api/roles/assign", save)
+    page.goto(f"{live_server}/ui/users")
+    page.get_by_role("button", name="Configure roles", exact=True).click()
+    editor = page.locator("#role-editor-container")
+    editor.get_by_text("Advanced: more roles").click()
+    page.locator("#role-agent-worker").select_option("second")
+    page.locator("#role-autonomy-ui").select_option("auto")
+    editor.get_by_role("button", name="Save changes").click()
+    status = editor.get_by_role("status")
+    expect(status).to_contain_text("Saved worker")
+    expect(status).to_contain_text("Could not save ui: Model must be one of: large")
+    assert [payload["role"] for payload in saved] == ["worker"]
+    # The failed row keeps its draft and stays savable; the saved one is clean.
+    expect(page.locator("#role-autonomy-ui")).to_have_value("auto")
+    expect(editor.get_by_role("button", name="Save changes")).to_be_enabled()
+
+
+def test_strict_workflow_toggle_in_role_panel(page: Page, live_server: str, api: httpx.Client):
+    page.goto(f"{live_server}/ui/users")
+    page.get_by_role("button", name="Configure roles", exact=True).click()
+    editor = page.locator("#role-editor-container")
+    editor.get_by_text("Advanced: more roles").click()
+    toggle = editor.get_by_label("Strict workflow")
+    # The harness forces strict mode through the environment, so the switch is locked.
+    expect(toggle).to_be_checked()
+    expect(toggle).to_be_disabled()
+    expect(editor.locator("#workflow-strict-status")).to_contain_text("KANBAN_STRICT_WORKFLOW")
 
 
 def test_edit_modal_focus_and_detailed_error_toast(page: Page, live_server: str, api: httpx.Client):
@@ -1892,3 +1968,65 @@ def test_log_stream_filters_export_and_mobile(page: Page, live_server: str, api:
     page.set_viewport_size({"width": 390, "height": 844})
     feed.locator("summary").first.click()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def test_project_folder_accepts_typed_path_and_shows_server_error(
+    page: Page, live_server: str, api: httpx.Client, tmp_path: Path
+):
+    board = _prepare_board(api)
+    edits = []
+    page.on(
+        "request",
+        lambda request: edits.append(request) if request.method == "PATCH" and "/edit" in request.url else None,
+    )
+    page.goto(f"{live_server}/ui/projects/{board['project_id']}/board")
+    page.get_by_role("button", name="Edit project").click()
+    dialog = page.get_by_role("dialog", name="Edit Project")
+    path = dialog.locator("#project-form-path")
+    error = dialog.locator("#project-form-path-error")
+    save = dialog.get_by_role("button", name="Save", exact=True)
+    expect(path).to_be_editable()
+    expect(dialog).to_contain_text("Paste a full path or click Browse")
+
+    # A half-typed relative path is stopped before anything is sent.
+    path.fill("projects/demo")
+    save.click()
+    expect(error).to_contain_text("full path")
+    page.wait_for_timeout(200)
+    assert edits == []
+
+    # The server's reason for rejecting a missing folder shows beside the field.
+    path.fill(str(tmp_path / "missing"))
+    save.click()
+    expect(error).to_contain_text("Folder not found")
+    expect(dialog).to_be_visible()
+    path.fill(str(tmp_path / "missing") + "x")
+    expect(error).to_be_hidden()
+
+    path.fill(str(tmp_path))
+    save.click()
+    expect(page.locator("#project-path-label")).to_have_text(str(tmp_path))
+
+
+def test_create_project_dialog_validates_typed_path(page: Page, live_server: str, api: httpx.Client, tmp_path: Path):
+    page.goto(f"{live_server}/ui/projects")
+    page.get_by_role("button", name="+ New Project").click()
+    dialog = page.get_by_role("dialog", name="Create Project")
+    path = dialog.locator("#project-path-input")
+    error = dialog.locator("#project-path-error")
+    expect(path).to_be_editable()
+    dialog.locator("input[name=name]").fill(f"Typed path {uuid.uuid4().hex[:6]}")
+
+    path.fill("not/absolute")
+    dialog.get_by_role("button", name="Create Project", exact=True).click()
+    expect(error).to_contain_text("full path")
+
+    path.fill(str(tmp_path / "nope"))
+    dialog.get_by_role("button", name="Create Project", exact=True).click()
+    expect(error).to_contain_text("Folder not found")
+    assert page.url.endswith("/ui/projects")
+
+    path.fill(str(tmp_path))
+    dialog.get_by_role("button", name="Create Project", exact=True).click()
+    page.wait_for_url("**/board")
+    expect(page.locator("#project-path-label")).to_have_text(str(tmp_path))

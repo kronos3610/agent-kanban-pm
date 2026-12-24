@@ -125,14 +125,30 @@
 
     // --- Project ---
     window.editProject = function() { openModal('project-modal'); };
+    window.clearProjectPathError = function() { setFolderPathError('project-form-path-error', ''); };
     window.submitProjectEdit = function() {
         var name = document.getElementById('project-form-name').value.trim();
         var desc = document.getElementById('project-form-desc').value.trim();
-        var path = document.getElementById('project-form-path').value.trim();
-        if (!name) return;
+        var pathInput = document.getElementById('project-form-path');
+        var path = pathInput.value.trim();
+        if (!name) { showToast('Project name is required', 'error'); return; }
+        var problem = folderPathProblem(path);
+        if (problem) {
+            setFolderPathError('project-form-path-error', problem);
+            pathInput.focus();
+            return;
+        }
+        clearProjectPathError();
         apiFetch('/ui/projects/' + PROJECT_ID + '/edit', { method: 'PATCH', headers: window.entityHeaders({ 'Content-Type': 'application/json' }), body: JSON.stringify({ name: name, description: desc, path: path }) }, 'Failed to update project')
             .then(function() { location.reload(); })
-            .catch(function(err) { showToast('Error: ' + err.message, 'error'); });
+            .catch(function(err) {
+                if (isFolderPathError(err.message)) {
+                    setFolderPathError('project-form-path-error', err.message);
+                    pathInput.focus();
+                } else {
+                    showToast('Error: ' + err.message, 'error');
+                }
+            });
     };
     window.openStagePolicyModal = function() {
         openModal('stage-policy-modal');

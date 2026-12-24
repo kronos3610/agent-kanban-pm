@@ -4,6 +4,7 @@
 
 {% block extra_css %}
 <link rel="stylesheet" href="/static/css/users.css?v=7">
+<link rel="stylesheet" href="/static/css/role-settings.css?v=1">
 {% endblock %}
 
 {% block content %}
@@ -87,7 +88,7 @@
     <!-- Interactive Role Editor (using role-settings.js) -->
     <div id="role-editor-container" style="display:none; border-top: 1px solid var(--border-color); padding-top: 1.25rem; margin-top: 1rem;">
         <h4 style="margin: 0 0 0.5rem 0; font-size: 1rem;">Edit Role Assignments</h4>
-        <small class="text-secondary d-block mb-3">Assign installed CLI tools to each role. Saving one role preserves settings on others.</small>
+        <small class="text-secondary d-block mb-3">Pick the agent that does your tasks, then save. Other roles are optional and live under Advanced.</small>
         <div id="team-list" class="team-list">
             <p class="text-secondary">Loading role settings...</p>
         </div>
@@ -176,9 +177,9 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/role-settings.js?v=9"></script>
+<script src="/static/js/role-settings.js?v=10"></script>
 <script>
 window.CURRENT_ENTITY_ID = {{ (current_entity.id if current_entity else 'null') }};
 </script>
-<script src="/static/js/users.js?v=8"></script>
+<script src="/static/js/users.js?v=9"></script>
 {% endblock %}

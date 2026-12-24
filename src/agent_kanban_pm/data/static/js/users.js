@@ -14,6 +14,9 @@ var roleEditorLoaded = false;
         var row = document.querySelector('.role-settings-row[data-role="' +
             CSS.escape(requestedRole) + '"]');
         if (!row) return;
+        // Optional roles sit in the collapsed "Advanced" section: open it before focusing.
+        var hidden = row.closest('details');
+        if (hidden) hidden.open = true;
         row.classList.add('role-settings-focus');
         row.scrollIntoView({block: 'center'});
         var select = row.querySelector('select');

@@ -103,6 +103,23 @@
             });
     };
 
+    // Typed or pasted paths: reject a half-typed relative path before it is sent.
+    window.folderPathProblem = function (path) {
+        const value = (path || '').trim();
+        if (!value || value[0] === '/' || value[0] === '~' || /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')) return '';
+        return 'Use a full path starting with / or ~ (got "' + value + '"), or click Browse.';
+    };
+    // Server path complaints are shown beside the field; anything else is not about the field.
+    window.isFolderPathError = function (message) {
+        return /^(folder not found|use a full path)/i.test(message || '');
+    };
+    window.setFolderPathError = function (errorId, message) {
+        const node = document.getElementById(errorId);
+        if (!node) return;
+        node.textContent = message || '';
+        node.style.display = message ? '' : 'none';
+    };
+
     window.selectCurrentFolder = function () {
         if (target && current) {
             target.value = current;

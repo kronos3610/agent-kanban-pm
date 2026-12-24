@@ -1,0 +1,43 @@
+/* Role settings panel: shared by the board's "Global agent roles" dialog and the Agents & roles page. */
+.role-settings-modal { width: min(720px, calc(100vw - 2rem)); max-width: 720px; background: var(--bg-secondary); }
+.role-settings-modal > .modal-header, .role-settings-modal > .modal-footer { flex-shrink: 0; }
+.role-settings-modal > .modal-footer { padding: 0.75rem 1rem; }
+.role-settings-list { min-height: 0; max-height: 65vh; overflow: auto; overscroll-behavior: contain; }
+
+.role-settings-panel { display: block; min-width: 0; }
+.role-settings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; padding: 1rem; border-bottom: 1px solid var(--border-color); }
+.role-settings-row > .role-row-head,
+.role-settings-row > .role-row-more { grid-column: 1 / -1; }
+.role-row-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.6rem; }
+.role-row-head > .role-help { flex-basis: 100%; }
+.role-unsaved { font-size: 0.72rem; font-weight: 600; color: var(--accent-primary); }
+.role-help { margin: 0; color: var(--text-secondary); font-size: 0.82rem; overflow-wrap: anywhere; }
+.role-settings-primary > .role-row-head > strong { font-size: 1.05rem; }
+.role-row-more > summary { cursor: pointer; font-size: 0.82rem; color: var(--text-secondary); }
+.role-row-more > .role-field { margin-top: 0.5rem; max-width: 50%; }
+.role-empty { margin: 0; padding: 0 1rem 0.75rem; font-size: 0.85rem; }
+
+.role-field { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; font-size: 0.85rem; }
+.role-field .form-input { width: 100%; min-width: 0; }
+
+.role-settings-advanced { border-bottom: 1px solid var(--border-color); }
+.role-settings-advanced > summary { cursor: pointer; padding: 0.85rem 1rem; font-weight: 600; font-size: 0.9rem; }
+.role-settings-advanced > .role-advanced-intro { padding: 0 1rem 0.75rem; }
+.role-settings-advanced .role-settings-row { border-top: 1px solid var(--border-color); border-bottom: 0; }
+.role-settings-advanced .role-settings-row:last-of-type { border-bottom: 0; }
+
+.role-workflow { padding: 1rem; border-top: 1px solid var(--border-color); display: grid; gap: 0.35rem; }
+.role-workflow-toggle { display: flex; align-items: center; gap: 0.5rem; cursor: pointer; }
+.role-workflow-toggle input { width: 1.05rem; height: 1.05rem; }
+.role-workflow-status { margin: 0; min-height: 1.1em; font-size: 0.82rem; overflow-wrap: anywhere; }
+
+.role-settings-actions {
+  position: sticky; bottom: 0; z-index: 1; display: flex; align-items: center; gap: 0.75rem;
+  padding: 0.75rem 1rem; background: var(--bg-secondary); border-top: 1px solid var(--border-color);
+}
+.role-feedback { margin: 0; min-width: 0; flex: 1; overflow-wrap: anywhere; }
+
+@media (max-width: 480px) {
+  .role-settings-row { grid-template-columns: 1fr; }
+  .role-row-more > .role-field { max-width: none; }
+}

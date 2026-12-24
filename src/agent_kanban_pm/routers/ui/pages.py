@@ -422,6 +422,9 @@ async def project_kanban_board(
                     "agent_id": active_agents[0].id,
                     "agent_name": active_agents[0].name,
                 }
+            elif not active_agents and has_worker:
+                # One configured, installed worker: Start assigns it and queues the card.
+                state = {"state": "default_worker", "label": "Start", "agent_name": worker_role["agent"]}
             elif not active_agents:
                 state = {"state": "needs_assignment", "label": "Assign agent"}
             else:
@@ -566,6 +569,7 @@ async def project_kanban_board(
         None,
     )
     completed_count = sum((has_folder, has_worker, bool(all_tasks), has_started))
+    first_backlog_start_state = start_state_by_task.get(first_backlog_task_id, {}).get("state")
     setup_checklist = {
         "has_folder": has_folder,
         "has_worker": has_worker,
@@ -577,6 +581,7 @@ async def project_kanban_board(
         "has_started": has_started,
         "execution_message": execution_message,
         "first_backlog_task_id": first_backlog_task_id,
+        "first_backlog_start_state": first_backlog_start_state,
         "todo_stage_id": todo_stage_id,
         "first_todo_unassigned_task_id": first_todo_unassigned_task_id,
         "first_todo_assigned_task_id": first_todo_assigned_task_id,
