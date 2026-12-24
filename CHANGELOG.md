@@ -7,15 +7,116 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+This is the `0.10.0` release candidate (`0.10.0rc1`).
+
+### Upgrading from 0.9.0
+
+- **Your data stays where it is.** 0.9.0 stored the board in SQLite, and so does
+  this release: the same `kanban.db` (under `~/.kanban/instances/<id>/`, or in
+  the working directory if you used `./kanban.db`) is upgraded in place on first
+  start. If the upgrade has to remove orphaned rows it first copies the file to
+  `kanban.pre-orphan-purge-<time>.db`. Back up the file first if the board
+  matters.
+- **Workflow gates are off by default now.** If you relied on the 0.9.0 gates
+  (task split and role hints in Backlog, plan, acceptance criteria and test plan
+  in To Do, review evidence before Done, orchestrator-only moves), turn on
+  [strict workflow](docs/configuration.md#strict-workflow) (see below).
+- **Role assignments are untouched.** Nothing in `~/.kanban/preferences.yaml` is
+  rewritten; a worker is assigned automatically only if none is set.
+- If you ran an unreleased build from `main` that required PostgreSQL, install
+  `agent-kanban-pm[postgres]` and keep your `DATABASE_URL`; no data migration is
+  needed.
+
 ### Breaking changes
 
-- PostgreSQL is now required for application storage. Before starting the
-  server, [import the existing SQLite database](README.md#upgrade-an-existing-sqlite-installation)
-  into an empty PostgreSQL database. Local agent telemetry readers continue
-  to support agents' own SQLite files.
+- **Workflow gates are now opt-in.** The board is plain by default: cards move
+  freely, a worker's verified handoff moves its card to Review, and nothing
+  demands a plan, a test plan, review evidence, an orchestrator move or an
+  override reason. The 0.9.0 behaviour is available as **strict workflow**. Turn
+  it on with `workflow: {strict: true}` in `~/.kanban/preferences.yaml`, the
+  **Strict workflow** switch under **Agents & roles → Advanced**, or
+  `KANBAN_STRICT_WORKFLOW=1` (which overrides the file; `0` forces it off). In
+  strict mode the stage policies apply as before: required outputs,
+  independent review, orchestrator-only moves, and an override reason when a
+  human moves past a gate. The policies themselves are unchanged.
+- Outside strict mode, review roles you never assigned (for example `test`,
+  `diff_review`, `git_pr`) are no longer waited for before a card can leave
+  Review. Reviewers you did assign, a stale review and an open pull request
+  still hold the card.
+
+### Added
+
+- An `agent-kanban-pm` console script, so `uvx agent-kanban-pm` and
+  `pipx run agent-kanban-pm` work (the only script used to be `kanban`), and
+  `python -m agent_kanban_pm`. `kanban`, `kanban-cli` and `agent-kanban-pm` are
+  the same program; the release workflow smoke-tests both `kanban` and
+  `agent-kanban-pm`.
+- Zero-config start: running `kanban` (or `agent-kanban-pm`) with no arguments
+  starts the board. On first run it looks for installed agent CLIs on `PATH`
+  (`claude`, `codex`, `opencode`, `cursor-agent`, `copilot`, `qwen`, `goose`,
+  `droid`, `aider`, `agy`, in that order), assigns the best one as the `worker`
+  when none is set, waits for the server's `/health` check and opens the
+  browser. An existing assignment is never changed. `--no-browser` or
+  `KANBAN_NO_BROWSER=1` skips the browser, which is also skipped on a headless
+  Linux machine.
+- Strict workflow (see Breaking changes), switchable from the UI without
+  editing a file.
+- `agent-kanban-pm[postgres]` extra for the optional PostgreSQL backend.
+- Database problems print one line saying what to fix (missing PostgreSQL
+  driver, unreachable server, locked or unwritable SQLite file, malformed
+  `DATABASE_URL`) instead of a Python traceback.
+- A launch that fails now says why on the card. A CLI that exits because it is
+  not signed in is reported as such, quoting its own last output ("claude is not
+  signed in. Its last output: … Sign in to it once in a terminal, then retry"),
+  and a usage or billing limit is named too, instead of "CLI exited with status
+  1".
+- `docs/`: the README's reference material now lives in
+  [docs/](docs/README.md): CLI reference, configuration, agents, database,
+  handoff protocol, security and audit, telemetry API and development.
+- Adapters for Qwen Code (`qwen`), Goose (`goose`, replacing the old stub) and
+  Factory's Droid (`droid`). Their flags come from each tool's published CLI
+  reference and have not been run against a live install. Droid is supervised
+  only, and Goose takes its approval mode from `GOOSE_MODE`.
 
 ### Changed
 
+- **SQLite is the default storage again; PostgreSQL is optional.** The
+  unreleased builds on `main` that made PostgreSQL mandatory are reverted: with
+  no `DATABASE_URL` the board uses a SQLite file at
+  `<data home>/instances/<instance-id>/kanban.db` (data home `~/.kanban`, or
+  `$KANBAN_DATA_HOME`), or an existing `./kanban.db` in the working directory.
+  Set `DATABASE_URL=postgresql://…` and install the `postgres` extra to use
+  PostgreSQL instead. `kanban-import-sqlite` still copies a SQLite board into an
+  empty PostgreSQL database; it reads the target from `DATABASE_URL`.
+  Compose and `.env.example` describe PostgreSQL as optional. See
+  [docs/database.md](docs/database.md).
+- First-run setup needs one role, `worker`. `kanban init` is an optional, short
+  wizard (pick the worker; more roles are optional; `--yes` accepts the detected
+  defaults) and no longer requires an orchestrator. Its defaults now come from
+  the CLIs that are installed rather than from the alphabetical adapter list,
+  which could pick Antigravity over an installed Claude and then report "SETUP
+  COMPLETE" with no worker. With no CLI installed it says so and exits with an
+  error. The other six roles (`orchestrator`, `ui`, `architecture`, `test`,
+  `diff_review`, `git_pr`) are optional and live under **Agents & roles →
+  Advanced**, one section instead of seven stacked forms. Assigning a worker no
+  longer also makes that CLI the board's manager.
+- The board's setup checklist is: choose folder, pick your worker, create a
+  task, Start. **Start** on a Backlog card with a configured worker assigns it
+  and queues the launch.
+- The project folder field accepts a typed or pasted path (`~` is expanded; it
+  must be an existing folder) instead of being read-only.
+- **Retry** on a failed launch no longer supplies a workflow override. A retry
+  replays the original request: only an override reason a person gave earlier
+  carries over, and the retry note is recorded separately. In strict workflow,
+  the reason a person types when they override a gate on a move now travels with
+  the launch that move queues, so the launch is not blocked by the gate they
+  just overrode. Automatic moves and retries never carry one.
+- Links now point at `https://github.com/kronos3610/agent-kanban-pm` and
+  `https://kronos3610.github.io/agent-kanban-pm/` (package metadata, README,
+  marketing site, sitemap, security-advisory link). The README is a short
+  first-visit guide: quickstart, how it works, troubleshooting.
+- The marketing site's install commands now match the shipped ones and no longer
+  mention the PostgreSQL requirement or per-role setup.
 - Restyle the app shell and the board: flatter surfaces, no gradients or
   glow, JetBrains Mono for paths and IDs, a plain project title row in place
   of the header card, an unlabelled one-line filter row, and neutral columns
@@ -32,6 +133,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `uvx agent-kanban-pm` failed on the website quickstart because no
+  `agent-kanban-pm` command existed.
+- A board started from a folder that is not a Git repository used a port hashed
+  from the folder name (for example 8037) instead of 8000. Only a secondary
+  `git worktree` of a repository starts from a hashed port (8000-8099); a busy
+  port moves to the next free one, and the URL is printed on start.
+- Starting without a reachable database dumped a Python traceback.
 - Plan work with Codex: the adapter passed the prompt with `-p`, which Codex
   reads as `--profile`, so the planning chat failed. It now runs `codex exec`.
 - The Antigravity adapter accepts a model: set any id from `agy models` as
@@ -46,13 +154,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and were never verified. An unmodified copy in `~/.kanban/agents` is renamed
   to `.yaml.bak-retired` on the next start; one you completed and gave a newer
   version keeps loading. CLI discovery also no longer lists Amp.
-
-### Added
-
-- Adapters for Qwen Code (`qwen`), Goose (`goose`, replacing the old stub) and
-  Factory's Droid (`droid`). Their flags come from each tool's published CLI
-  reference and have not been run against a live install. Droid is supervised
-  only, and Goose takes its approval mode from `GOOSE_MODE`.
 
 ## [0.9.0] — 2026-12-19
 

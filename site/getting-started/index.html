@@ -9,9 +9,9 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="Getting Started with Agent Kanban PM">
   <meta property="og:description" content="Install a free local-first Kanban board for coding agents in minutes.">
-  <meta property="og:url" content="https://raman369ai.github.io/agent-kanban-pm/getting-started/">
-  <meta property="og:image" content="https://raman369ai.github.io/agent-kanban-pm/assets/og-card.png">
-  <link rel="canonical" href="https://raman369ai.github.io/agent-kanban-pm/getting-started/">
+  <meta property="og:url" content="https://kronos3610.github.io/agent-kanban-pm/getting-started/">
+  <meta property="og:image" content="https://kronos3610.github.io/agent-kanban-pm/assets/og-card.png">
+  <link rel="canonical" href="https://kronos3610.github.io/agent-kanban-pm/getting-started/">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../styles.css">
   <script type="application/ld+json">
@@ -20,8 +20,8 @@
     "@type": "TechArticle",
     "headline": "Getting Started with Agent Kanban PM",
     "description": "Install and run the free local-first Kanban board for coding agents.",
-    "dateModified": "2026-09-20",
-    "mainEntityOfPage": "https://raman369ai.github.io/agent-kanban-pm/getting-started/",
+    "dateModified": "2026-12-23",
+    "mainEntityOfPage": "https://kronos3610.github.io/agent-kanban-pm/getting-started/",
     "isAccessibleForFree": true,
     "author": {"@type": "Organization", "name": "Agent Kanban PM contributors"}
   }
@@ -38,7 +38,7 @@
       <nav class="site-nav" aria-label="Main navigation">
         <a href="../coding-agent-kanban/">How it works</a>
         <a href="../integrations/">Integrations</a>
-        <a href="https://github.com/Raman369AI/agent-kanban-pm">GitHub</a>
+        <a href="https://github.com/kronos3610/agent-kanban-pm">GitHub</a>
       </nav>
     </div>
   </header>
@@ -53,23 +53,30 @@
       <div class="content-grid">
         <article class="prose">
           <h2>What you need</h2>
-          <p>Agent Kanban PM supports Python 3.11 or newer on Linux and macOS. Windows users can run it through WSL. You also need Git and at least one command-line coding agent such as Claude Code, Codex, OpenCode, Aider, or Antigravity CLI. Tmux is recommended for detachable sessions but is not required.</p>
+          <p>Agent Kanban PM supports Python 3.11 or newer on Linux and macOS. Windows users can run it through WSL. You also need Git and at least one command-line coding agent such as Claude Code, Codex, OpenCode, Cursor, Copilot, Aider, or Antigravity CLI, <strong>installed and signed in</strong>. Kanban never signs in for you: start the agent once in an ordinary terminal and finish its sign-in there. Tmux is optional; without it, agents run in a built-in pseudo-terminal. There is no database server to install.</p>
 
           <h2>Run it without installing</h2>
           <p>The quickest start uses <code>uvx</code>. It downloads the published Python package into an isolated environment and starts the local server:</p>
           <pre class="code-block"><code>uvx agent-kanban-pm
-# Open the URL printed in your terminal,
-# normally http://127.0.0.1:8000</code></pre>
+# Your browser opens at http://localhost:8000
+# (headless machine: open the URL printed in the terminal)</code></pre>
+          <p>On first run it looks for the coding agents installed on your <code>PATH</code> (Claude Code, Codex, OpenCode, Cursor, Copilot, Qwen Code, Goose, Droid, Aider, Antigravity), makes the best one your <em>worker</em> if none is set, creates a local SQLite database, starts the server on port 8000 (or the next free port) and opens the board. Pass <code>--no-browser</code> to skip the browser.</p>
           <p>Your board, tasks, agent sessions, and review evidence stay local. The server is designed for one trusted operator; do not expose it to an untrusted network.</p>
+          <!-- Remove this note when 0.10.0 final is published to PyPI. -->
+          <p><strong>Release candidate.</strong> The newest stable release on PyPI may be older than this guide. While 0.10 is a release candidate, add <code>--prerelease allow</code> to <code>uvx</code> (<code>pip install --pre</code>), or <a href="https://github.com/kronos3610/agent-kanban-pm#quickstart">install from a checkout</a>.</p>
 
           <h2>Install a persistent command</h2>
-          <p>If you want the <code>agent-kanban</code> command available every day, install it with <code>uv tool</code> or <code>pipx</code>:</p>
+          <p>If you want the command available every day, install it with <code>uv tool</code>, <code>pipx</code> or <code>pip</code>. <code>kanban</code> and <code>agent-kanban-pm</code> are the same command:</p>
           <pre class="code-block"><code>uv tool install agent-kanban-pm
-agent-kanban
+kanban
 
 # Or:
 pipx install agent-kanban-pm
-agent-kanban</code></pre>
+kanban
+
+# Or:
+pip install agent-kanban-pm
+kanban</code></pre>
 
           <div class="free-callout">
             <strong>Free forever means free forever.</strong>
@@ -78,26 +85,33 @@ agent-kanban</code></pre>
 
           <h2>Your first four steps</h2>
           <ol>
-            <li><strong>Create a project.</strong> Point it at a Git repository you want your agents to work in.</li>
+            <li><strong>Create a project.</strong> Type or paste the path of a Git repository you want your agents to work in.</li>
             <li><strong>Add a task.</strong> Write the objective, acceptance criteria, and useful context just as you would for a human contributor.</li>
-            <li><strong>Assign and launch.</strong> Choose an installed CLI agent. Agent Kanban PM keeps the run attached to the task and can isolate work in a Git worktree.</li>
-            <li><strong>Review the evidence.</strong> Inspect output, diffs, tests, commits, and approval gates before accepting the result.</li>
+            <li><strong>Press Start.</strong> Your worker, the agent chosen on first run, is assigned and launched. Agent Kanban PM keeps the run attached to the task and isolates its work in a Git worktree. Change the worker any time under Agents &amp; roles.</li>
+            <li><strong>Review the evidence.</strong> Inspect output and the diff, resolve any approval requests, then accept and merge or send the work back with a note.</li>
           </ol>
+          <p>A worker is all you need. Extra roles such as an orchestrator, tester or reviewer are optional and live under <em>Advanced</em>. The board is a plain Kanban board by default; teams that want stage gates (plan, test plan, review evidence, override reasons) can switch on <em>Strict workflow</em> there.</p>
+
+          <h2>Where your data lives</h2>
+          <p>Everything is stored in a SQLite file under <code>~/.kanban</code>, one board per folder you start the command in. PostgreSQL is optional: install <code>agent-kanban-pm[postgres]</code> and set <code>DATABASE_URL</code>. See the <a href="https://github.com/kronos3610/agent-kanban-pm/blob/main/docs/database.md">database guide</a>.</p>
+
+          <h2>If a task fails to start</h2>
+          <p>The card says why. If the agent says it is not signed in, sign in once in a terminal and press Retry. Run <code>kanban doctor</code> to check that each assigned agent is installed and launchable.</p>
 
           <h2>Choose how agents connect</h2>
           <p>Local agents can work through the browser-managed runtime, the command-line interface, a REST API, or the MCP server. The board remains the shared source of truth whichever surface you choose. Read the <a href="../integrations/">integration guide</a> for supported agent CLIs and connection options.</p>
 
           <h2>Build from source</h2>
           <p>Contributors can clone the repository and use the locked development environment:</p>
-          <pre class="code-block"><code>git clone https://github.com/Raman369AI/agent-kanban-pm.git
+          <pre class="code-block"><code>git clone https://github.com/kronos3610/agent-kanban-pm.git
 cd agent-kanban-pm
 uv sync --locked
-uv run agent-kanban</code></pre>
-          <p>For architecture, security boundaries, and development commands, continue to the project README and contributor documentation on GitHub.</p>
+uv run kanban</code></pre>
+          <p>For configuration, the CLI reference, architecture, security boundaries, and development commands, continue to the <a href="https://github.com/kronos3610/agent-kanban-pm/blob/main/docs/README.md">documentation index</a> on GitHub.</p>
 
           <div class="page-cta">
             <a class="button button-primary" href="https://pypi.org/project/agent-kanban-pm/">View on PyPI <span aria-hidden="true">→</span></a>
-            <a class="button button-quiet" href="https://github.com/Raman369AI/agent-kanban-pm">Read the README</a>
+            <a class="button button-quiet" href="https://github.com/kronos3610/agent-kanban-pm">Read the README</a>
           </div>
         </article>
         <aside class="content-aside" aria-label="Guide summary">
@@ -108,6 +122,7 @@ uv run agent-kanban</code></pre>
             <li>Python 3.11+</li>
             <li>Linux, macOS, or WSL</li>
             <li>No cloud account</li>
+            <li>No database server</li>
           </ul>
         </aside>
       </div>

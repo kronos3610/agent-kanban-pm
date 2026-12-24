@@ -4,7 +4,7 @@
 
 1. Create the `agent-kanban-pm` project on PyPI, or configure a pending
    Trusted Publisher for the first publication.
-2. Configure the PyPI publisher with owner `Raman369AI`, repository
+2. Configure the PyPI publisher with owner `kronos3610`, repository
    `agent-kanban-pm`, workflow `release.yml`, and environment `pypi`.
 3. Create a protected GitHub environment named `pypi`; require approval if
    desired.
@@ -20,7 +20,9 @@ enabled by the official publishing action.
    section and set the release date.
 2. Set `__version__` in
    `src/agent_kanban_pm/runtime/_version.py`; prereleases use PEP 440 forms
-   such as `0.4.0rc1`.
+   such as `0.4.0rc1`. Update the version text on the website
+   (`site/index.html`: the release badge and `softwareVersion`), and for a
+   final release delete the "Release candidate" note in the README quickstart.
 3. Run:
 
    ```bash

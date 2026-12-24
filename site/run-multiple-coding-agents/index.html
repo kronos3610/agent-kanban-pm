@@ -9,14 +9,14 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="How to run multiple coding agents in parallel">
   <meta property="og:description" content="A practical workflow for running several CLI coding agents at once without collisions: one card per task, separate worktrees, explicit assignment and a review gate.">
-  <meta property="og:url" content="https://raman369ai.github.io/agent-kanban-pm/run-multiple-coding-agents/">
-  <meta property="og:image" content="https://raman369ai.github.io/agent-kanban-pm/assets/og-card.png">
+  <meta property="og:url" content="https://kronos3610.github.io/agent-kanban-pm/run-multiple-coding-agents/">
+  <meta property="og:image" content="https://kronos3610.github.io/agent-kanban-pm/assets/og-card.png">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="canonical" href="https://raman369ai.github.io/agent-kanban-pm/run-multiple-coding-agents/">
+  <link rel="canonical" href="https://kronos3610.github.io/agent-kanban-pm/run-multiple-coding-agents/">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../styles.css">
   <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"Article","headline":"How to run multiple coding agents in parallel","description":"A practical workflow for running several CLI coding agents at once without collisions: one card per task, separate worktrees, explicit assignment and a review gate.","dateModified":"2026-09-28","mainEntityOfPage":"https://raman369ai.github.io/agent-kanban-pm/run-multiple-coding-agents/","isAccessibleForFree":true,"author":{"@type":"Organization","name":"Agent Kanban PM contributors"}}
+  {"@context":"https://schema.org","@type":"Article","headline":"How to run multiple coding agents in parallel","description":"A practical workflow for running several CLI coding agents at once without collisions: one card per task, separate worktrees, explicit assignment and a review gate.","dateModified":"2026-12-23","mainEntityOfPage":"https://kronos3610.github.io/agent-kanban-pm/run-multiple-coding-agents/","isAccessibleForFree":true,"author":{"@type":"Organization","name":"Agent Kanban PM contributors"}}
   </script>
 </head>
 <body>
@@ -30,7 +30,7 @@
       <nav class="site-nav" aria-label="Main navigation">
         <a href="../getting-started/">Get started</a>
         <a href="../integrations/">Integrations</a>
-        <a href="https://github.com/Raman369AI/agent-kanban-pm">GitHub</a>
+        <a href="https://github.com/kronos3610/agent-kanban-pm">GitHub</a>
       </nav>
     </div>
   </header>
@@ -47,13 +47,14 @@
           <h2>1. Split the work into independent cards</h2>
           <p>Each card should touch a separable area and state its acceptance criteria. Overlapping cards are the main cause of merge pain, so sequence them with dependencies instead of running them together.</p>
           <h2>2. Give every agent its own workspace</h2>
-          <p>Agents sharing one checkout will clobber each other's files. Run each in its own Git worktree; Agent Kanban PM supports worktree isolation and uses explicit leases so two workers cannot claim the same task.</p>
+          <p>Agents sharing one checkout will clobber each other's files. Run each in its own Git worktree; Agent Kanban PM supports worktree isolation and uses explicit leases so two workers cannot claim the same task. By default it runs one implementation task per project and one task per agent at a time, and queues the rest; to run tasks truly in parallel, raise the <code>scheduling</code> limits in <code>~/.kanban/preferences.yaml</code> (see the <a href="https://github.com/kronos3610/agent-kanban-pm/blob/main/docs/configuration.md">configuration guide</a>).</p>
           <h2>3. Assign by role, not by habit</h2>
+          <p>On first run <code>kanban</code> makes the best installed CLI your worker. Change it, or add roles, when you want different agents on different jobs:</p>
 <pre><code>kanban agents discover
 kanban roles list
 kanban roles assign worker claude --mode headless
 kanban run</code></pre>
-          <p>Choose an agent per role. You might use one CLI for implementation and another for review.</p>
+          <p>A worker is enough to start; roles beyond it are optional. You might use one CLI for implementation and another for review.</p>
           <h2>4. Watch progress in one place</h2>
           <p>The board streams each session's terminal output and shows card state. <code>kanban sheet</code> gives a compact status from the terminal.</p>
           <h2>5. Gate on review</h2>
@@ -63,7 +64,7 @@ kanban run</code></pre>
           <p>New here? Start with <a href="../getting-started/">getting started</a>, or read <a href="../coding-agent-kanban/">why coding agents need a board</a>.</p>
           <div class="page-cta">
             <a class="button button-primary" href="../getting-started/">Start locally <span aria-hidden="true">→</span></a>
-            <a class="button button-quiet" href="https://github.com/Raman369AI/agent-kanban-pm">Explore the source</a>
+            <a class="button button-quiet" href="https://github.com/kronos3610/agent-kanban-pm">Explore the source</a>
           </div>
         </article>
         <aside class="content-aside" aria-label="Related pages">

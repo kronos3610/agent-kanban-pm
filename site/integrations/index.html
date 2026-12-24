@@ -9,9 +9,9 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="Coding-agent integrations for Agent Kanban PM">
   <meta property="og:description" content="Coordinate popular coding-agent CLIs from one free local-first Kanban board.">
-  <meta property="og:url" content="https://raman369ai.github.io/agent-kanban-pm/integrations/">
-  <meta property="og:image" content="https://raman369ai.github.io/agent-kanban-pm/assets/og-card.png">
-  <link rel="canonical" href="https://raman369ai.github.io/agent-kanban-pm/integrations/">
+  <meta property="og:url" content="https://kronos3610.github.io/agent-kanban-pm/integrations/">
+  <meta property="og:image" content="https://kronos3610.github.io/agent-kanban-pm/assets/og-card.png">
+  <link rel="canonical" href="https://kronos3610.github.io/agent-kanban-pm/integrations/">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../styles.css">
   <script type="application/ld+json">
@@ -20,8 +20,8 @@
     "@type": "TechArticle",
     "headline": "Coding-agent integrations for Agent Kanban PM",
     "description": "Connect Claude Code, Codex, OpenCode, Aider, Antigravity CLI, and custom agents.",
-    "dateModified": "2026-09-20",
-    "mainEntityOfPage": "https://raman369ai.github.io/agent-kanban-pm/integrations/",
+    "dateModified": "2026-12-23",
+    "mainEntityOfPage": "https://kronos3610.github.io/agent-kanban-pm/integrations/",
     "isAccessibleForFree": true,
     "author": {"@type": "Organization", "name": "Agent Kanban PM contributors"}
   }
@@ -38,7 +38,7 @@
       <nav class="site-nav" aria-label="Main navigation">
         <a href="../getting-started/">Get started</a>
         <a href="../coding-agent-kanban/">How it works</a>
-        <a href="https://github.com/Raman369AI/agent-kanban-pm">GitHub</a>
+        <a href="https://github.com/kronos3610/agent-kanban-pm">GitHub</a>
       </nav>
     </div>
   </header>
@@ -48,7 +48,7 @@
       <section class="content-hero">
         <p class="overline">Agent integrations</p>
         <h1>One Kanban board for the coding agents you use</h1>
-        <p>Coordinate Claude Code, Codex, OpenCode, Aider, Antigravity CLI, and custom command-line workers without locking the project to one model provider or hosted platform.</p>
+        <p>Coordinate Claude Code, Codex, OpenCode, Cursor, Copilot, Aider, Antigravity CLI, and custom command-line workers without locking the project to one model provider or hosted platform.</p>
       </section>
       <div class="content-grid">
         <article class="prose">
@@ -58,8 +58,10 @@
             <li><strong>Claude Code</strong> for Anthropic-powered repository work.</li>
             <li><strong>Codex</strong> for OpenAI coding-agent sessions.</li>
             <li><strong>OpenCode</strong> for provider-flexible terminal workflows.</li>
+            <li><strong>Cursor Agent</strong> and <strong>GitHub Copilot CLI</strong> for editor-vendor agents in the terminal.</li>
             <li><strong>Aider</strong> for Git-aware pair programming.</li>
-            <li><strong>Antigravity CLI</strong> and custom shell adapters for additional runtimes.</li>
+            <li><strong>Antigravity CLI</strong> for Google's agent.</li>
+            <li><strong>Qwen Code</strong>, <strong>Goose</strong> and <strong>Droid</strong>, newer adapters built from each tool's published CLI reference, and custom shell adapters for additional runtimes.</li>
           </ul>
 
           <h2>Four ways to connect</h2>
@@ -76,7 +78,7 @@
           <p>The CLI supports terminal-first operators and automation. It is also the simplest bridge for shell scripts that need to inspect or update board state without embedding an HTTP client.</p>
 
           <h2>Integration boundaries</h2>
-          <p>Installing Agent Kanban PM does not install or subscribe you to third-party agent services. Install and authenticate each coding-agent CLI according to its provider's instructions, then configure the executable locally. Provider charges, if any, are separate from this project.</p>
+          <p>Installing Agent Kanban PM does not install or subscribe you to third-party agent services. Install each coding-agent CLI and sign in to it once in an ordinary terminal, following its provider's instructions. The board finds installed CLIs on your <code>PATH</code> and assigns one as your worker on first run. If a CLI is not signed in, the card says so and you can retry after signing in. Provider charges, if any, are separate from this project.</p>
 
           <div class="free-callout">
             <strong>The Kanban layer is always free.</strong>
@@ -88,7 +90,7 @@
           <p>That contract is intentionally independent of the prompt syntax or model vendor. You can change the assigned CLI without replacing the project-management layer or losing the task's history.</p>
 
           <h2>Start with one agent</h2>
-          <p>You do not need a multi-agent setup on day one. Start the local board, connect the coding CLI you already use, and run one well-scoped task through review. Add orchestrators, MCP clients, or concurrent worktrees after the basic loop is comfortable.</p>
+          <p>You do not need a multi-agent setup on day one. Run <code>uvx agent-kanban-pm</code>, let the board pick the coding CLI you already use as your worker, and run one well-scoped task through review. Add other roles, MCP clients, or concurrent worktrees after the basic loop is comfortable.</p>
 
           <div class="page-cta">
             <a class="button button-primary" href="../getting-started/">Install Agent Kanban PM <span aria-hidden="true">→</span></a>
