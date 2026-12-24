@@ -1079,8 +1079,11 @@ class AssignmentLauncher:
 
             # Recheck capacity after workspace setup. Always lock project before
             # agent and release both at the end of the reservation transaction.
-            await db.execute(select(func.pg_advisory_xact_lock(1, task.project_id)))
-            await db.execute(select(func.pg_advisory_xact_lock(2, agent.id)))
+            # SQLite has no advisory locks; the admission lock above serializes
+            # this process and the unique partial indexes guard the rest.
+            if db.get_bind().dialect.name == "postgresql":
+                await db.execute(select(func.pg_advisory_xact_lock(1, task.project_id)))
+                await db.execute(select(func.pg_advisory_xact_lock(2, agent.id)))
             blocker = await _scheduling_blocker(db, task, agent, matching_role_name, prefs)
             if blocker:
                 self.last_skip = (blocker, True)

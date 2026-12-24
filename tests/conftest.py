@@ -16,8 +16,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))  # tests dir
 
 import pg_support
 
+# KANBAN_TEST_BACKEND=sqlite (default) or postgresql: see pg_support. The whole
+# session shares one throwaway database; it is never the developer's own.
 os.environ["DATABASE_URL"] = pg_support.isolated_url()
 os.environ["KANBAN_TESTING"] = "1"
+# The shipped default is a plain board; the existing workflow-gate tests exercise
+# strict mode. Tests of the default set KANBAN_STRICT_WORKFLOW=0 explicitly.
+os.environ.setdefault("KANBAN_STRICT_WORKFLOW", "1")
 
 
 # Playwright installs browsers under the developer/runner cache. Preserve that

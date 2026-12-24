@@ -1,10 +1,12 @@
-"""PostgreSQL storage invariants, using only randomly generated test schemas."""
+"""PostgreSQL-only storage invariants, using only randomly generated test schemas.
+
+These need a server (``KANBAN_TEST_BACKEND=postgresql``) and are skipped on SQLite.
+Backend selection, URL handling and start-up errors are in test_database_backends.py.
+"""
 
 import asyncio
 
 import pytest
-from alembic.autogenerate import compare_metadata
-from alembic.migration import MigrationContext
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -13,25 +15,33 @@ from agent_kanban_pm import db, events
 from agent_kanban_pm.db_migrations.import_sqlite import import_sqlite
 from agent_kanban_pm.models import Base, Entity, EntityType, LaunchRequest, OutboxEvent, Task
 from agent_kanban_pm.runtime import scheduler
-from agent_kanban_pm.runtime.instance import get_database_url
+
+pytestmark = pg_support.requires_postgresql
 
 
-def test_runtime_requires_postgresql(monkeypatch):
-    monkeypatch.setenv("DATABASE_URL", "sqlite:///old.db")
-    with pytest.raises(ValueError, match="PostgreSQL"):
-        get_database_url()
-    monkeypatch.setenv("DATABASE_URL", "postgresql://localhost/test")
-    assert get_database_url() == "postgresql+psycopg://localhost/test"
-
-
-async def test_concurrent_startup_and_schema(monkeypatch):
+async def test_unmanaged_schema_is_refused(monkeypatch):
     engine = create_async_engine(pg_support.isolated_url())
     monkeypatch.setattr(db, "engine", engine)
     try:
-        await asyncio.gather(db.init_db(), db.init_db())
-        async with engine.connect() as conn:
-            assert await conn.scalar(text("SELECT count(*) FROM alembic_version")) == 1
-            assert await conn.run_sync(lambda c: compare_metadata(MigrationContext.configure(c), Base.metadata)) == []
+        async with engine.begin() as conn:
+            await conn.execute(text("CREATE TABLE projects (id integer primary key)"))
+        with pytest.raises(RuntimeError, match="empty PostgreSQL schema"):
+            await db.init_db()
+    finally:
+        await engine.dispose()
+
+
+async def test_schema_setup_takes_the_advisory_lock(monkeypatch):
+    engine = create_async_engine(pg_support.isolated_url())
+    monkeypatch.setattr(db, "engine", engine)
+    try:
+        async with engine.connect() as holder:
+            await holder.execute(text("SELECT pg_advisory_lock(:key)"), {"key": db.SCHEMA_LOCK})
+            starting = asyncio.create_task(db.init_db())
+            await asyncio.sleep(0.5)
+            assert not starting.done()  # waiting for the lock, not racing the schema
+            await holder.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": db.SCHEMA_LOCK})
+        await asyncio.wait_for(starting, 30)
     finally:
         await engine.dispose()
 

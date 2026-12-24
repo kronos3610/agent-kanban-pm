@@ -4,12 +4,13 @@ When running multiple copies of the Kanban server from different git
 worktrees, each instance needs its own:
 
   - HTTP port (uvicorn)
-  - PostgreSQL database URL
+  - database (a SQLite file per project by default, or a PostgreSQL URL)
   - tmux session name prefix
   - MCP config directory
 
-Use a separate DATABASE_URL for each instance. The remaining defaults
-are derived from the project root.
+All of these are derived from the project root. SQLite is the zero-config
+default (``<data home>/instances/<id>/kanban.db``); set DATABASE_URL to a
+``postgresql://`` URL to opt into PostgreSQL instead.
 
 Port selection probes for availability. The algorithm:
 
@@ -23,7 +24,7 @@ Override any value via environment variables:
 
   KANBAN_PORT        — force a specific port (e.g. 8001)
   KANBAN_INSTANCE_ID — force a specific instance tag (e.g. "review")
-  DATABASE_URL       — force a specific database URL
+  DATABASE_URL       — force a database: sqlite:///path/kanban.db or postgresql://...
   KANBAN_API_BASE    — force the API base URL (e.g. http://localhost:8001)
   KANBAN_PROJECT_ROOT — force the project root path
 """
@@ -140,7 +141,10 @@ def _is_primary_worktree() -> bool:
             (line.removeprefix("worktree ") for line in result.stdout.splitlines() if line.startswith("worktree ")),
             None,
         )
-        is_primary = result.returncode == 0 and first is not None and Path(first).resolve() == root
+        # Outside a git repository there is only one tree, so it is the primary
+        # one. Treating it as a secondary worktree moved the port to a hash of
+        # the folder name (8037, say) instead of the documented 8000.
+        is_primary = result.returncode != 0 or first is None or Path(first).resolve() == root
     except Exception:
         is_primary = True
     _WORKTREE_CACHE[cache_key] = (str(root), is_primary)
@@ -238,15 +242,63 @@ def get_tmux_prefix() -> str:
 
 
 def get_database_url() -> str:
-    """Use a dedicated PostgreSQL database. Never silently open a local SQLite file."""
+    """Return the SQLAlchemy URL for this instance, with an async driver.
+
+    Priority:
+      1. DATABASE_URL (also read from ./.env). ``sqlite:///...`` becomes
+         ``sqlite+aiosqlite:///...``; ``postgres://`` and ``postgresql://``
+         become ``postgresql+psycopg://`` (PostgreSQL is opt-in and needs the
+         ``postgres`` extra).
+      2. ``./kanban.db`` in explicit development mode (KANBAN_DEV) or when a
+         database from an earlier release already sits in the working directory
+      3. Per-project SQLite file beneath the user data home
+
+    Raises ``DatabaseSetupError`` for a URL that is neither SQLite nor PostgreSQL.
+    """
     from dotenv import load_dotenv
     from sqlalchemy.engine import make_url
 
+    from agent_kanban_pm.db_errors import DatabaseSetupError
+
     load_dotenv(Path.cwd() / ".env")
-    url = make_url(os.getenv("DATABASE_URL") or "postgresql:///kanban")
-    if url.drivername not in {"postgres", "postgresql", "postgresql+psycopg"} or not url.database:
-        raise ValueError("Set DATABASE_URL to a PostgreSQL database. Use kanban-import-sqlite for legacy data.")
-    return url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
+    env_url = os.getenv("DATABASE_URL")
+    if env_url:
+        try:
+            url = make_url(env_url)
+            backend = url.get_backend_name()
+        except Exception as exc:
+            raise DatabaseSetupError(
+                "DATABASE_URL is not a valid database URL. Use sqlite:///path/to/kanban.db "
+                "or postgresql://user:password@host/dbname, or unset it to use the built-in SQLite database."
+            ) from exc
+        if backend == "sqlite":
+            if not url.database or url.database == ":memory:":
+                raise DatabaseSetupError(
+                    "DATABASE_URL must name a SQLite file (sqlite:///path/to/kanban.db); an in-memory "
+                    "database would be empty on every connection."
+                )
+            return url.set(drivername="sqlite+aiosqlite").render_as_string(hide_password=False)
+        if backend in {"postgres", "postgresql"}:
+            if not url.database:
+                raise DatabaseSetupError(
+                    "DATABASE_URL must name a PostgreSQL database (postgresql://user:password@host/dbname), "
+                    "or unset it to use the built-in SQLite database."
+                )
+            return url.set(drivername="postgresql+psycopg").render_as_string(hide_password=False)
+        raise DatabaseSetupError(
+            f"DATABASE_URL uses the unsupported '{backend}' database. Use sqlite:///path/to/kanban.db "
+            "or postgresql://user:password@host/dbname, or unset it to use the built-in SQLite database."
+        )
+
+    legacy_db = Path.cwd() / "kanban.db"
+    development = os.getenv("KANBAN_DEV", "").lower() in {"1", "true", "yes", "on"}
+    if development or legacy_db.exists():
+        return "sqlite+aiosqlite:///./kanban.db"
+
+    instance_id = _derive_instance_id(_project_root())
+    db_dir = get_data_home() / "instances" / instance_id
+    db_dir.mkdir(parents=True, exist_ok=True)
+    return f"sqlite+aiosqlite:///{db_dir / 'kanban.db'}"
 
 
 def get_mcp_config_dir() -> Path:

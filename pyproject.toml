@@ -34,7 +34,7 @@ dependencies = [
   "pydantic-settings>=2.1.0",
   "python-multipart>=0.0.6",
   "websockets>=12.0",
-  "psycopg[binary]>=3.2.3",
+  "aiosqlite>=0.19.0",
   "python-dotenv>=1.0.0",
   "httpx>=0.27.0",
   "jinja2>=3.1.6",
@@ -47,18 +47,21 @@ dependencies = [
 ]
 
 [project.urls]
-Homepage = "https://raman369ai.github.io/agent-kanban-pm/"
-Documentation = "https://raman369ai.github.io/agent-kanban-pm/getting-started/"
-Repository = "https://github.com/Raman369AI/agent-kanban-pm"
-Issues = "https://github.com/Raman369AI/agent-kanban-pm/issues"
-Changelog = "https://github.com/Raman369AI/agent-kanban-pm/blob/main/CHANGELOG.md"
-Architecture = "https://github.com/Raman369AI/agent-kanban-pm/blob/main/ARCHITECTURE.md"
+Homepage = "https://kronos3610.github.io/agent-kanban-pm/"
+Documentation = "https://kronos3610.github.io/agent-kanban-pm/getting-started/"
+Repository = "https://github.com/kronos3610/agent-kanban-pm"
+Issues = "https://github.com/kronos3610/agent-kanban-pm/issues"
+Changelog = "https://github.com/kronos3610/agent-kanban-pm/blob/main/CHANGELOG.md"
+Architecture = "https://github.com/kronos3610/agent-kanban-pm/blob/main/ARCHITECTURE.md"
 
 [project.optional-dependencies]
-migration = ["aiosqlite>=0.19.0"]
+# SQLite is built in and needs nothing extra. PostgreSQL is opt-in: install this
+# extra and set DATABASE_URL=postgresql://... (kanban-import-sqlite needs it too).
+postgres = ["psycopg[binary]>=3.2.3"]
+migration = ["psycopg[binary]>=3.2.3"]
 
 dev = [
-  "aiosqlite>=0.19.0",
+  "psycopg[binary]>=3.2.3",
   "build>=1.2.0",
   "twine>=5.0.0",
   "pytest>=8.0.0",
@@ -75,6 +78,8 @@ e2e = [
 ]
 
 [project.scripts]
+# `uvx agent-kanban-pm` / `pipx run agent-kanban-pm` run the script named after the package.
+agent-kanban-pm = "agent_kanban_pm.cli:main"
 kanban = "agent_kanban_pm.cli:main"
 kanban-cli = "agent_kanban_pm.cli:main"
 kanban-mcp = "agent_kanban_pm.mcp.server:cli_main"

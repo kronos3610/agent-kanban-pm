@@ -57,6 +57,7 @@ jobs:
     - name: Run release tests
       run: |
         pytest -q --timeout=60 --timeout-method=thread
+        KANBAN_TEST_BACKEND=postgresql pytest -q --timeout=60 --timeout-method=thread
         ruff check src tests
         ruff format --check src tests
 
@@ -118,6 +119,9 @@ jobs:
         done
         pipx run --spec "agent-kanban-pm==$version" kanban --help
         uvx --from "agent-kanban-pm==$version" kanban --help
+        # The documented quickstart runs the script named after the package.
+        pipx run --spec "agent-kanban-pm==$version" agent-kanban-pm --help
+        uvx --from "agent-kanban-pm==$version" agent-kanban-pm --help
 
   github-release:
     name: Create GitHub Release
