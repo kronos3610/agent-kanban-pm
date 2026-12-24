@@ -158,3 +158,66 @@ def test_buffered_transcript_preserves_split_secrets(tmp_path):
         stream.write(b"two\n")
     stream.finish()
     assert gzip.decompress(path.read_bytes()).decode().splitlines() == [f"{n} token=[REDACTED]" for n in range(150)]
+
+
+@pytest.mark.parametrize("worker", ["scheduler", "outbox"])
+async def test_shutdown_during_renewal_cleanup(monkeypatch, worker):
+    """Stopping a worker while a lease task exits must still stop the parent."""
+    started, cleaning, released = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def claim():
+        return [17], "lease"
+
+    async def renew(ids, token):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cleaning.set()
+            await asyncio.Event().wait()
+
+    async def dispatch(*args):
+        await started.wait()
+
+    async def release(ids, token):
+        assert (ids, token) == ([17], "lease")
+        released.set()
+
+    if worker == "scheduler":
+        monkeypatch.setattr(scheduler, "_claim_launches", claim)
+        monkeypatch.setattr(scheduler, "_renew_launch_claim", renew)
+        monkeypatch.setattr(scheduler, "_dispatch_one", dispatch)
+        monkeypatch.setattr(scheduler, "_release_unprocessed_launch_claims", release)
+        work = scheduler.dispatch_launches(object())
+    else:
+        from agent_kanban_pm.models import OutboxEvent
+
+        await init_db()
+        bus = EventBus()
+        async with async_session_maker() as db:
+            event = bus.enqueue(db, "shutdown_test", {})
+            event.claim_token = "lease"
+            await db.commit()
+
+        async def claim_event():
+            return [event.id], "lease"
+
+        monkeypatch.setattr(bus, "_claim_pending", claim_event)
+        monkeypatch.setattr(bus, "_renew_claim", renew)
+        monkeypatch.setattr(bus, "_handle_event", dispatch)
+        work = bus.dispatch_pending()
+
+    async with asyncio.timeout(3):
+        task = asyncio.create_task(work)
+        await cleaning.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        if worker == "scheduler":
+            assert released.is_set()
+        else:
+            async with async_session_maker() as db:
+                pending = await db.get(OutboxEvent, event.id)
+                assert pending.claim_token is None and pending.delivered_at is None
+                await db.delete(pending)
+                await db.commit()

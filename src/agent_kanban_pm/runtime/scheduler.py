@@ -1,7 +1,6 @@
 """One server consumes durable launch requests; MCP only writes intent."""
 
 import asyncio
-import contextlib
 import logging
 import os
 import uuid
@@ -257,9 +256,11 @@ async def dispatch_launches(launcher):
             await run_ordered(jobs, dispatch, limit=4, name="launch")
     finally:
         renewal.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await renewal
-        await _release_unprocessed_launch_claims(request_ids, token)
+        try:
+            # Collect the child's cancellation without suppressing scheduler shutdown.
+            await asyncio.gather(renewal, return_exceptions=True)
+        finally:
+            await _release_unprocessed_launch_claims(request_ids, token)
 
 
 async def scheduler_loop(launcher):

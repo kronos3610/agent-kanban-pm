@@ -278,8 +278,8 @@ class EventBus:
                     logger.exception("Event %s delivery failed", event_id)
                 finally:
                     renewal.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await renewal
+                    # A simultaneous dispatcher cancellation must reach the claim-release handler.
+                    await asyncio.gather(renewal, return_exceptions=True)
                 async with async_session_maker() as db:
                     saved = await db.get(OutboxEvent, event_id)
                     if saved is None or saved.claim_token != token:
