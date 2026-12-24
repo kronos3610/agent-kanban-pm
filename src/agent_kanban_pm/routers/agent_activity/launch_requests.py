@@ -166,8 +166,12 @@ async def retry_launch_request(
         source_session_id=old.source_session_id,
         stage_id=task.stage_id,
         status="queued",
-        override_reason=action.reason,
-        last_error=f"Retried from request #{old.id} by {current_entity.name}",
+        # A retry replays the original intent. It must never mint a new workflow
+        # override: only the reason a person gave when they overrode the gate
+        # carries over, and the retry note is recorded separately.
+        override_reason=old.override_reason,
+        last_error=f"Retried from request #{old.id} by {current_entity.name}"
+        + (f": {action.reason}" if action.reason else ""),
     )
     db.add(retried)
     await db.commit()

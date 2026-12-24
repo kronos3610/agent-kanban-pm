@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import re
 from datetime import UTC, datetime
@@ -104,6 +105,11 @@ async def _notify_stage_policy_for_todo(
     """
     if not _stage_name_matches(task.stage, "to do", "todo"):
         return None
+
+    from agent_kanban_pm.runtime.preferences import is_strict_workflow
+
+    if not await asyncio.to_thread(is_strict_workflow):
+        return None  # Role expectations are a strict-workflow concept.
 
     try:
         from agent_kanban_pm.runtime.stage_policy import get_stage_policy_for_stage, policy_roles

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 
@@ -18,6 +19,7 @@ from agent_kanban_pm.models import (
     Stage,
     StagePolicy,
 )
+from agent_kanban_pm.runtime.preferences import is_strict_workflow, load_preferences
 from agent_kanban_pm.runtime.workspaces import WorkspacePreparationError, git_revision
 
 
@@ -59,7 +61,18 @@ async def completion_blocker(  # noqa: PLR0911
     actor=None,
     precomputed_evidence=_UNSET,
 ):
-    """Return a reason rather than silently treating configured gates as passed."""
+    """Return a reason rather than silently treating configured gates as passed.
+
+    By default the board is plain: people and agents move cards freely, and the
+    automatic hand-offs only wait for work that is genuinely still in flight
+    (a stale review, a configured reviewer that has not finished, a pull
+    request that is still open). Strict workflow mode (``workflow.strict`` in
+    preferences.yaml) also enforces the stage policies: orchestrator-only moves,
+    human review stages, required outputs and diff-review approval.
+    """
+    strict = await asyncio.to_thread(is_strict_workflow)
+    if not strict and actor is not None:
+        return None  # A person or agent moving a card on a plain board is never gated.
     policies = list(
         (
             await db.execute(
@@ -74,13 +87,13 @@ async def completion_blocker(  # noqa: PLR0911
     target_policy = next((p for p in policies if p.stage_id == target_stage.id), None)
     human = actor is not None and actor.entity_type == EntityType.HUMAN
     orchestrator = actor is not None and actor.role in (Role.OWNER, Role.MANAGER)
-    if target_policy and target_policy.requires_orchestrator_move and not (human or orchestrator):
+    if strict and target_policy and target_policy.requires_orchestrator_move and not (human or orchestrator):
         return "Stage requires an explicit orchestrator or human move"
-    if target_policy and target_policy.review_mode == ReviewMode.HUMAN and not human:
+    if strict and target_policy and target_policy.review_mode == ReviewMode.HUMAN and not human:
         return "Stage requires human review"
     if is_reopening(current_stage, target_stage):
         return None  # Reopening work does not require completion evidence.
-    if target_stage.key == "done" and (not current_stage or current_stage.key != "review"):
+    if strict and target_stage.key == "done" and (not current_stage or current_stage.key != "review"):
         return "Complete review before marking the task Done"
     if target_stage.key == "review" and session is None:
         return "Missing implementation handoff for review"
@@ -105,11 +118,20 @@ async def completion_blocker(  # noqa: PLR0911
             ).scalars()
         )
         roles = set(json.loads(source_policy.on_enter_roles_json or "[]")) if source_policy else {session.assigned_role}
+        if not strict:
+            # Wait only for the reviewers the user actually set up.
+            prefs = await asyncio.to_thread(load_preferences)
+            configured = set(prefs.get_role_assignments()) if prefs else set()
+            roles &= configured | {session.assigned_role}
         completed_roles = {
             s.assigned_role for s in relevant if s.handoff_received_at and s.work_revision == session.work_revision
         }
         if not roles <= completed_roles:
             return "Waiting for required review roles: " + ", ".join(sorted(roles - completed_roles))
+    if not strict:
+        if any(row.assigned_role == "git_pr" and pull_request_state(row) == "open" for row in relevant):
+            return "Waiting for the pull request to be merged on GitHub"
+        return None
     if source_policy and source_policy.review_mode == ReviewMode.HUMAN and not human:
         return "Review stage requires a human decision"
     # Entering Review starts its reviewers; its conditional outcome gate applies

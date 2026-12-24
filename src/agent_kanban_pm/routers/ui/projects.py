@@ -1,4 +1,6 @@
+import os
 from datetime import UTC, datetime
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ValidationError
@@ -25,6 +27,18 @@ async def _parse_json_dict(request: Request) -> dict:
     return body
 
 
+def _checked_folder(path: str | None) -> str | None:
+    """Accept a typed or pasted workspace path: expand ``~``, require an existing folder."""
+    if not path or not path.strip():
+        return None
+    folder = Path(path.strip()).expanduser()
+    if not folder.is_absolute():
+        raise HTTPException(status_code=422, detail=f"Use a full path to the folder (got '{path.strip()}')")
+    if not folder.is_dir():
+        raise HTTPException(status_code=422, detail=f"Folder not found: {folder}")
+    return os.path.normpath(folder)
+
+
 @router.patch("/ui/projects/{project_id}/edit")
 async def ui_edit_project(
     project_id: int,
@@ -45,6 +59,8 @@ async def ui_edit_project(
         raise HTTPException(status_code=404, detail="Project not found")
 
     update_data = project_update.model_dump(exclude_unset=True)
+    if "path" in update_data:
+        update_data["path"] = _checked_folder(update_data["path"])
     for field, value in update_data.items():
         setattr(project, field, value)
     if "path" in update_data:
@@ -99,7 +115,7 @@ async def ui_create_project(
     body = await _parse_json_dict(request)
     name = str(body.get("name") or "").strip()
     description = str(body.get("description") or "").strip()
-    path = str(body.get("path") or "").strip() or None
+    path = _checked_folder(str(body.get("path") or ""))
     if not name:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Project name is required")
     try:

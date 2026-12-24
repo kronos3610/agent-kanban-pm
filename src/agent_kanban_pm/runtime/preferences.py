@@ -6,6 +6,7 @@ Supports the 7-role taxonomy from AGENTS.md:
 Legacy `manager` and `workers` keys are auto-migrated to the new shape.
 """
 
+import os
 import re
 import tempfile
 import time
@@ -113,6 +114,19 @@ class SchedulingConfig(BaseModel):
     allow_parallel_implementation: bool = False
 
 
+class WorkflowConfig(BaseModel):
+    """Board workflow policy.
+
+    The default is a plain Kanban board: a human moves cards freely and a
+    worker's finished handoff moves its card on to Review. Strict mode is an
+    opt-in that enforces the stage policies (required outputs such as a plan
+    and a test plan, diff review before Done, orchestrator-only moves) and
+    asks for an override reason when a human skips one.
+    """
+
+    strict: bool = False
+
+
 class ManagerConfig(BaseModel):
     agent: str
     model: str
@@ -126,6 +140,7 @@ class Preferences(BaseModel):
     custom_roles: dict[str, RoleAssignment] = Field(default_factory=dict)
     autonomy: AutonomyConfig = Field(default_factory=AutonomyConfig)
     scheduling: SchedulingConfig = Field(default_factory=SchedulingConfig)
+    workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
 
     def get_roles(self) -> RoleConfig:
         if self.roles:
@@ -244,6 +259,33 @@ def save_preferences(prefs: Preferences):
     except OSError:
         _cache_mtime = 0.0
     logger.info(f"Preferences saved to {PREFERENCES_PATH}")
+
+
+STRICT_WORKFLOW_ENV = "KANBAN_STRICT_WORKFLOW"
+_TRUTHY = {"1", "true", "yes", "on"}
+_FALSY = {"0", "false", "no", "off"}
+
+
+def is_strict_workflow() -> bool:
+    """True when the board enforces stage policies. Off unless explicitly enabled.
+
+    ``KANBAN_STRICT_WORKFLOW`` overrides ``workflow.strict`` in preferences.yaml
+    so a CI job or a one-off run can force either mode.
+    """
+    forced = os.getenv(STRICT_WORKFLOW_ENV, "").strip().lower()
+    if forced in _TRUTHY:
+        return True
+    if forced in _FALSY:
+        return False
+    prefs = load_preferences()
+    return bool(prefs and prefs.workflow.strict)
+
+
+def set_strict_workflow(strict: bool) -> None:
+    """Persist the strict-workflow switch, creating preferences.yaml if needed."""
+    prefs = load_preferences() or Preferences()
+    prefs.workflow = WorkflowConfig(strict=bool(strict))
+    save_preferences(prefs)
 
 
 def get_manager_agent_name() -> str | None:

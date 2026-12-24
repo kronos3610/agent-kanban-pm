@@ -7,6 +7,7 @@ UI, and MCP moves cannot drift.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -14,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_kanban_pm.models import Entity, Stage, Task, TaskStatus
+from agent_kanban_pm.runtime.preferences import is_strict_workflow
 
 
 @dataclass(frozen=True)
@@ -78,6 +80,8 @@ async def validate_task_transition(
 
     if new_stage_id is None or new_stage_id == task.stage_id:
         return None
+    if not await asyncio.to_thread(is_strict_workflow):
+        return None  # Plain board: only the reference and predecessor checks above apply.
 
     from agent_kanban_pm.models import AgentSession, AgentSessionStatus
     from agent_kanban_pm.runtime.review_gate import completion_blocker, implementation_for_task, is_reopening
@@ -101,8 +105,6 @@ async def validate_task_transition(
             .limit(1)
         )
     if implementation and not is_reopening(current, target):
-        import asyncio
-
         from agent_kanban_pm.runtime.workspaces import WorkspacePreparationError, git_revision
 
         try:

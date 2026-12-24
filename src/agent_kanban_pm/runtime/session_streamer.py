@@ -780,12 +780,12 @@ async def _stream_one_session(session: AgentSession, agent_name: str) -> None:
             )
             await asyncio.to_thread(kill_session, tmux_session)
         elif runner.status == "exited":
-            await _finalize_failed_session(
-                session,
-                pane,
-                runner.exit_code,
-                f"CLI exited with status {runner.exit_code}.",
+            from agent_kanban_pm.runtime.failure_hints import explain_exit
+
+            reason = await asyncio.to_thread(
+                explain_exit, pane, runner.exit_code, agent=agent_name, session_id=session.id
             )
+            await _finalize_failed_session(session, pane, runner.exit_code, reason)
             await asyncio.to_thread(kill_session, tmux_session)
         elif runner.status == "missing":
             await _finalize_failed_session(

@@ -38,6 +38,20 @@ def archive_dir():
     return get_data_home() / "transcripts"
 
 
+def read_tail(session_id, *, max_bytes=16384):
+    """The end of a session's archived terminal output, or "" when none was kept.
+
+    Used when a CLI dies before the live pane can be captured: the archive still
+    holds what it printed, for example a "Please run /login" line.
+    """
+    try:
+        newest = max(archive_dir().glob(f"session-{int(session_id)}-*.txt.gz"), key=lambda p: p.stat().st_mtime)
+        with gzip.open(newest, "rb") as stream:
+            return stream.read()[-max_bytes:].decode("utf-8", "replace")
+    except (OSError, EOFError, ValueError):
+        return ""
+
+
 def archive_path(env):
     if not env or os.getenv("KANBAN_TRANSCRIPTS", "1") == "0":
         return None
