@@ -19,6 +19,11 @@ For implementation details, follow the source links in each section.
 
 ## Processes and ownership
 
+![Agent Kanban PM system architecture](docs/architecture.svg)
+
+<details>
+<summary>Compact process flow</summary>
+
 ```mermaid
 flowchart TB
     UI["Browser"] <-->|"HTTP, WebSocket, SSE"| API["FastAPI server"]
@@ -35,6 +40,8 @@ flowchart TB
     R -->|"Verify revision"| W
     R -->|"Check pull request"| GH["GitHub"]
 ```
+
+</details>
 
 The **human** sets project intent, configures roles, resolves sensitive
 prompts and makes required review decisions. The **orchestrator** splits and
