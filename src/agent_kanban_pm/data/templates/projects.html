@@ -3,7 +3,7 @@
 {% block title %}Projects{% endblock %}
 
 {% block extra_css %}
-<link rel="stylesheet" href="/static/css/projects.css?v=7">
+<link rel="stylesheet" href="/static/css/projects.css?v=8">
 {% endblock %}
 
 {% block content %}
@@ -114,11 +114,13 @@
                 <div class="path-picker-control">
                     <div class="path-display">
                         <input type="text" name="path" id="project-path-input" class="project-input"
-                            placeholder="Choose a local folder" readonly onclick="openFolderPicker('project-path-input')">
+                            placeholder="/home/you/code/my-project" autocomplete="off" spellcheck="false"
+                            aria-describedby="project-path-hint project-path-error">
                     </div>
                     <button type="button" class="btn" onclick="openFolderPicker('project-path-input')">Browse</button>
                 </div>
-                <div class="field-hint">Agents use this folder as the workspace for commands, logs, and file context.</div>
+                <div class="field-hint" id="project-path-hint">Paste a full path or click Browse. Agents use this folder as the workspace for commands, logs, and file context.</div>
+                <div class="field-error" id="project-path-error" role="alert" style="display:none;"></div>
             </div>
                 </div>
             </div>
@@ -138,9 +140,9 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/folder-picker.js?v=7"></script>
+<script src="/static/js/folder-picker.js?v=8"></script>
 <script>
 window.CURRENT_ENTITY_ID = {{ current_entity.id if current_entity else 'null' }};
 </script>
-<script src="/static/js/projects.js?v=7"></script>
+<script src="/static/js/projects.js?v=8"></script>
 {% endblock %}

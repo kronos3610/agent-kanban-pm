@@ -1,3 +1,13 @@
+# OPTIONAL. Agent Kanban PM needs no database server: by default it stores
+# everything in a SQLite file under the user data home. Use this file only to run
+# PostgreSQL instead:
+#
+#   POSTGRES_PASSWORD=choose-one docker compose up -d
+#   pip install "agent-kanban-pm[postgres]"
+#   export DATABASE_URL=postgresql://kanban:choose-one@127.0.0.1:55432/kanban
+#
+# Move an existing SQLite board over once, before the first start on PostgreSQL:
+#   kanban-import-sqlite path/to/kanban.db
 services:
   postgres:
     image: postgres:17

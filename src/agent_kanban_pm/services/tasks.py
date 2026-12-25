@@ -260,5 +260,12 @@ async def update_task_record(
         if stage:
             from agent_kanban_pm.runtime.stage_entry import enqueue_stage_entry
 
-            await enqueue_stage_entry(db, task, stage, actor_id=actor.id)
+            await enqueue_stage_entry(
+                db,
+                task,
+                stage,
+                actor_id=actor.id,
+                # Only a person's reason for overriding a gate on this very move is carried along.
+                override_reason=reason if warning and human_override else None,
+            )
     return TaskMutationResult(transition=transition, warning=warning)

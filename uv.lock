@@ -11,12 +11,12 @@ resolution-markers = [
 name = "agent-kanban-pm"
 source = { editable = "." }
 dependencies = [
+    { name = "aiosqlite" },
     { name = "alembic" },
     { name = "fastapi" },
     { name = "httpx" },
     { name = "jinja2" },
     { name = "mcp" },
-    { name = "psycopg", extra = ["binary"] },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
@@ -29,10 +29,10 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
-    { name = "aiosqlite" },
     { name = "build" },
     { name = "httpx" },
     { name = "pre-commit" },
+    { name = "psycopg", extra = ["binary"] },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-timeout" },
@@ -45,13 +45,15 @@ e2e = [
     { name = "pytest-timeout" },
 ]
 migration = [
-    { name = "aiosqlite" },
+    { name = "psycopg", extra = ["binary"] },
+]
+postgres = [
+    { name = "psycopg", extra = ["binary"] },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "aiosqlite", marker = "extra == 'dev'", specifier = ">=0.19.0" },
-    { name = "aiosqlite", marker = "extra == 'migration'", specifier = ">=0.19.0" },
+    { name = "aiosqlite", specifier = ">=0.19.0" },
     { name = "alembic", specifier = ">=1.13.0" },
     { name = "build", marker = "extra == 'dev'", specifier = ">=1.2.0" },
     { name = "fastapi", specifier = ">=0.110.0" },
@@ -61,7 +63,9 @@ requires-dist = [
     { name = "mcp", specifier = ">=1.0" },
     { name = "playwright", marker = "extra == 'e2e'", specifier = ">=1.49.0" },
     { name = "pre-commit", marker = "extra == 'dev'", specifier = ">=4.0.0" },
-    { name = "psycopg", extras = ["binary"], specifier = ">=3.2.3" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'dev'", specifier = ">=3.2.3" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'migration'", specifier = ">=3.2.3" },
+    { name = "psycopg", extras = ["binary"], marker = "extra == 'postgres'", specifier = ">=3.2.3" },
     { name = "pydantic", specifier = ">=2.5.0" },
     { name = "pydantic-settings", specifier = ">=2.1.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
@@ -78,7 +82,7 @@ requires-dist = [
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.24.0" },
     { name = "websockets", specifier = ">=12.0" },
 ]
-provides-extras = ["migration", "dev", "e2e"]
+provides-extras = ["postgres", "migration", "dev", "e2e"]
 
 [[package]]
 name = "aiosqlite"

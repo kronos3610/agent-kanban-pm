@@ -240,8 +240,13 @@
             latest && latest.status === 'blocked' ? 'Agent session blocked' :
             task.status === 'blocked' ? 'Task marked blocked' : 'None';
         updateReviewGateBadge(taskId, completion);
+        var startState = (card && card.dataset.startState) || '';
+        var inBacklog = Boolean(stage && stage.dataset.stageKey === 'backlog');
         var nextAction = approvals && approvals.length
             ? '<button class="btn btn-primary" type="button" onclick="openApprovalPopup(' + approvals[0].id + ')">Review approval</button>'
+            : inBacklog && startState === 'default_worker'
+                // One configured worker: Start assigns it and queues the card.
+                ? '<button class="btn btn-primary" type="button" onclick="startTask(' + taskId + ',this,\'default_worker\')">Start</button>'
             : !(task.assignees || []).length
                 ? '<button class="btn btn-primary" type="button" onclick="openAssignModal(' + taskId + ')">Assign work</button>'
                 : stage && stage.dataset.stageKey === 'backlog'

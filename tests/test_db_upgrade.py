@@ -1,8 +1,11 @@
-"""Regression tests for upgrading a private SQLite snapshot before import.
+"""Regression tests for upgrading SQLite databases from earlier releases.
 
 Build historical shapes by removing columns from the current schema. Run the
 frozen upgrade chain in a subprocess and verify existing records, indexes,
-orphan repairs and repeatability. PostgreSQL startup is tested separately.
+orphan repairs and repeatability. The same state machine starts the server on
+SQLite (``db.init_db``) and prepares the private snapshot that
+``kanban-import-sqlite`` copies into PostgreSQL. A real 0.9.0 database dump
+(tests/fixtures/kanban_0_9_0.sql) proves an installed release upgrades in place.
 """
 
 from __future__ import annotations
@@ -15,6 +18,8 @@ import textwrap
 from pathlib import Path
 
 import pytest
+
+import pg_support
 
 # Columns added by migrations v1-v20, keyed by table. Dropping these from a
 # freshly built schema reproduces the pre-migration shape.
@@ -498,8 +503,8 @@ def test_orphan_purge_backs_up_only_when_it_finds_something(tmp_path):
     assert _alembic_versions(clean) == [_head_revision()]
 
 
+@pytest.mark.skipif(not pg_support.IS_POSTGRESQL, reason="imports into PostgreSQL (KANBAN_TEST_BACKEND=postgresql)")
 def test_legacy_import_upgrades_only_snapshot(legacy_db):
-    import pg_support
     from agent_kanban_pm.db_migrations.import_sqlite import import_sqlite
 
     before = legacy_db.read_bytes()
@@ -507,3 +512,111 @@ def test_legacy_import_upgrades_only_snapshot(legacy_db):
     assert result["projects"] == result["tasks"] == 1
     assert result["entities"] == 2
     assert legacy_db.read_bytes() == before
+
+
+# --- An installed 0.9.0 database upgrades in place ---------------------------------------------
+
+FIXTURE_0_9_0 = Path(__file__).resolve().parent / "fixtures" / "kanban_0_9_0.sql"
+NEW_SINCE_0_9_0 = {
+    "agent_approvals": {"prompt_slot", "delivery_state", "delivery_at"},
+    "agent_sessions": {"observed_models"},
+}
+
+
+@pytest.fixture
+def db_0_9_0(tmp_path) -> Path:
+    """A real 0.9.0 database (Alembic head 0003) holding a project, tasks, a session and an approval."""
+    path = tmp_path / "kanban.db"
+    conn = sqlite3.connect(path)
+    try:
+        conn.executescript(FIXTURE_0_9_0.read_text(encoding="utf-8"))
+    finally:
+        conn.close()
+    assert _alembic_versions(path) == ["0003"]
+    assert "server_logs" not in {r[0] for r in _rows(path, "SELECT name FROM sqlite_master WHERE type='table'")}
+    return path
+
+
+async def _start_server_database(path: Path):
+    """Run the server's own start-up (``db.init_db``) against *path*."""
+    from sqlalchemy.ext.asyncio import create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from agent_kanban_pm import db
+
+    engine = create_async_engine(f"sqlite+aiosqlite:///{path}", poolclass=NullPool)
+    previous, db.engine = db.engine, engine
+    try:
+        await db.init_db()
+    finally:
+        db.engine = previous
+        await engine.dispose()
+
+
+async def test_0_9_0_database_upgrades_in_place(db_0_9_0, tmp_path):
+    await _start_server_database(db_0_9_0)
+
+    assert _alembic_versions(db_0_9_0) == [_head_revision()]
+    for table, columns in NEW_SINCE_0_9_0.items():
+        assert columns <= _columns(db_0_9_0, table), table
+    assert _columns(db_0_9_0, "server_logs")
+    assert _rows(db_0_9_0, "PRAGMA foreign_key_check") == []
+    assert _rows(db_0_9_0, "PRAGMA integrity_check") == [("ok",)]
+    assert _rows(db_0_9_0, "PRAGMA journal_mode") == [("wal",)]
+    assert [r[0] for r in _rows(db_0_9_0, "SELECT title FROM tasks ORDER BY id")] == [
+        "Legacy task 0",
+        "Legacy task 1",
+        "Legacy task 2",
+    ]
+    assert _rows(db_0_9_0, "SELECT count(*) FROM comments") == [(1,)]
+    assert _rows(db_0_9_0, "SELECT count(*) FROM agent_approvals") == [(1,)]
+    assert _rows(db_0_9_0, "SELECT count(*) FROM agent_sessions") == [(1,)]
+
+    # The upgraded file has the same columns and unique indexes as a new install.
+    fresh = tmp_path / "fresh.db"
+    assert "INIT_OK" in _run_upgrade(fresh).stdout
+    fresh_schema, upgraded_schema = _schema_snapshot(fresh), _schema_snapshot(db_0_9_0)
+    assert fresh_schema["columns"] == upgraded_schema["columns"]
+    unique = lambda schema: [(n, " ".join(sql.split())) for n, sql in schema["indexes"] if n.startswith("uq_")]  # noqa: E731
+    assert unique(fresh_schema) == unique(upgraded_schema)
+
+
+async def test_0_9_0_rows_read_back_as_aware_utc(db_0_9_0):
+    """0.9.0 stored naive UTC text; the models must hand back aware values that subtract from now()."""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+    from sqlalchemy.pool import NullPool
+
+    from agent_kanban_pm.models import AgentApproval, AgentSession, Task
+
+    await _start_server_database(db_0_9_0)
+    engine = create_async_engine(f"sqlite+aiosqlite:///{db_0_9_0}", poolclass=NullPool)
+    try:
+        async with async_sessionmaker(engine, class_=AsyncSession)() as session:
+            task = (await session.scalars(select(Task).order_by(Task.id))).first()
+            assert task.created_at.utcoffset().total_seconds() == 0
+            assert datetime.now(UTC) - task.created_at  # aware minus aware
+            approval = (await session.scalars(select(AgentApproval))).one()
+            assert approval.requested_at.tzinfo is not None
+            assert approval.prompt_slot is None
+            assert approval.delivery_state is None
+            agent_session = (await session.scalars(select(AgentSession))).one()
+            assert agent_session.observed_models is None
+            assert agent_session.ended_at.tzinfo is not None
+            # And the upgraded file accepts new work.
+            session.add(Task(title="after the upgrade", project_id=task.project_id, stage_id=task.stage_id))
+            await session.commit()
+    finally:
+        await engine.dispose()
+    assert _rows(db_0_9_0, "SELECT count(*) FROM tasks") == [(4,)]
+
+
+async def test_0_9_0_upgrade_is_repeatable(db_0_9_0):
+    await _start_server_database(db_0_9_0)
+    first = _schema_snapshot(db_0_9_0)
+    await _start_server_database(db_0_9_0)
+    assert _schema_snapshot(db_0_9_0) == first
+    assert _alembic_versions(db_0_9_0) == [_head_revision()]
+    assert _rows(db_0_9_0, "SELECT count(*) FROM tasks") == [(3,)]

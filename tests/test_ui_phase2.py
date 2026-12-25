@@ -68,7 +68,13 @@ def test_setup_queues_then_assigns_and_requires_a_real_session(monkeypatch, tmp_
         assert _step_is_complete(backlog_html, "step-configure-worker")
         assert _step_is_complete(backlog_html, "step-create-task")
         assert not _step_is_complete(backlog_html, "step-start-work")
-        assert f"moveToTodo({task_id},this)" in backlog_html
+        # A Backlog card with the lone configured worker starts in one click: the
+        # Start action assigns the worker (/ui/tasks/{id}/assign-role) and queues it.
+        assert 'data-start-state="default_worker"' in backlog_html
+        assert f"startTask({task_id},this)" in backlog_html  # setup checklist "Start"
+        assert f"startTask({task_id}, this, 'default_worker')" in backlog_html  # card "Start"
+        assert f"moveToTodo({task_id},this)" not in backlog_html
+        assert "/ui/tasks/' + taskId + '/assign-role" in client.get("/static/js/board/task-actions.js").text
 
         queued = client.patch(
             f"/ui/tasks/{task_id}/move",

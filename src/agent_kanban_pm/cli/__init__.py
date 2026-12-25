@@ -1,12 +1,14 @@
-"""Kanban CLI — init, agents, daemon, run, and role management commands.
+"""Kanban CLI — start the board, set up agents, and manage roles.
 
 Usage:
-    kanban init               # Interactive setup wizard
+    kanban                    # Start the board (finds your agent CLI, opens the browser)
+    kanban init               # Choose the agent that does your tasks
+    kanban doctor             # Check the assigned agent CLIs can launch
     kanban agents list        # Show installed adapters
     kanban daemon start       # Start manager daemon
     kanban daemon status      # Check daemon status
     kanban daemon stop        # Stop manager daemon
-    kanban run                # Start server + UI + supervisor + agents
+    kanban run                # Same as `kanban`; add --supervisor for standing role sessions
     kanban roles list         # Show role assignments
     kanban roles assign <role> <agent>  # Assign agent to role
     kanban roles start        # Start all role agents
@@ -40,176 +42,119 @@ from agent_kanban_pm.runtime.preferences import (
     AUTONOMY_SUPERVISED,
     PREFERENCES_PATH,
     AgentRole,
-    AutonomyConfig,
     ManagerConfig,
     Preferences,
     RoleAssignment,
     RoleConfig,
-    WorkerConfig,
     load_preferences,
     save_preferences,
 )
 
 
-def cmd_init(args):
-    print("=" * 60)
-    print("KANBAN INITIALIZATION WIZARD")
-    print("=" * 60)
+def _ask(prompt, default=""):
+    """input() that takes the default on an empty answer or a closed stdin (pipes, CI)."""
+    try:
+        answer = input(prompt).strip()
+    except EOFError:
+        return default
+    return answer or default
 
+
+def _resolve_adapter(choice, adapters):
+    """Match a typed number, adapter name or display name; None when nothing matches."""
+    if not choice:
+        return None
+    if choice.isdigit():
+        index = int(choice) - 1
+        return adapters[index] if 0 <= index < len(adapters) else None
+    lowered = choice.lower()
+    return next((a for a in adapters if lowered in (a.name.lower(), a.display_name.lower())), None)
+
+
+_OPTIONAL_ROLES = [
+    ("orchestrator", "Orchestrator", "splits big requests into cards and routes them (used by `kanban chat`)"),
+    ("ui", "UI", "frontend views and UX polish"),
+    ("architecture", "Architecture", "design notes and architectural fit"),
+    ("test", "Test", "writes and runs tests"),
+    ("diff_review", "Diff review", "reviews diffs for risk before they merge"),
+    ("git_pr", "Git/PR", "branches, commits, pushes and opens pull requests"),
+]
+
+
+def cmd_init(args):
+    """Pick the agent that does your tasks. Everything else is optional."""
     from agent_kanban_pm.runtime.adapter_loader import copy_bundled_adapters
+    from agent_kanban_pm.runtime.bootstrap import NO_AGENT_HELP, detect_installed_agents, pick_worker
 
     copy_bundled_adapters()
-
-    all_adapters = load_all_adapters()
-    # Retired CLIs stay loadable for anyone who still has access, but a fresh
-    # setup should never be steered onto one.
-    adapters = [a for a in all_adapters if not a.deprecated]
-    hidden = [a for a in all_adapters if a.deprecated]
+    adapters = [a for a in load_all_adapters() if not a.deprecated]
     if not adapters:
         print("No adapters found. Make sure you have agent YAMLs in ~/.kanban/agents/")
         sys.exit(1)
+    installed = detect_installed_agents(adapters)
+    interactive = not args.yes
 
-    print("\nAvailable agents:")
-    manager_candidates = []
-    for i, a in enumerate(adapters, 1):
-        roles = ", ".join(a.roles)
-        is_mgr = bool({"manager", "orchestrator"} & set(a.roles))
-        marker = " [can be manager]" if is_mgr else ""
-        print(f"  {i}. {a.display_name} (roles: {roles}){marker}")
-        if is_mgr:
-            manager_candidates.append(a)
+    print("Agent Kanban PM setup\n")
+    if not installed:
+        print(NO_AGENT_HELP)
+        print("\nSETUP INCOMPLETE: no worker was assigned.")
+        sys.exit(1)
 
-    if hidden:
-        names = ", ".join(a.display_name for a in hidden)
-        print(f"\n  Hidden (retired upstream): {names}")
-        print("  Assign one explicitly with `kanban roles assign` if you still have access.")
+    print("Agent CLIs found on this machine:")
+    for index, adapter in enumerate(installed, 1):
+        print(f"  {index}. {adapter.display_name} ({adapter.invoke.command})")
+    missing = [a.invoke.command for a in adapters if a not in installed]
+    if missing:
+        print(f"Not installed: {', '.join(missing)}")
 
-    if not manager_candidates:
-        print("\nNo agent declares 'manager' or 'orchestrator' role. Using first agent as fallback.")
-        manager_candidates = adapters[:1]
-
-    print(f"\nSelect orchestrator agent (default: {manager_candidates[0].display_name}):")
-    choice = input(f"Enter number or name [{manager_candidates[0].display_name}]: ").strip()
-    manager = manager_candidates[0]
-    if choice:
-        try:
-            idx = int(choice) - 1
-            if 0 <= idx < len(adapters):
-                manager = adapters[idx]
-        except ValueError:
-            for a in adapters:
-                if choice in (a.name, a.display_name):
-                    manager = a
-                    break
-
-    orchestrator_model = None
-    if manager.models:
-        orchestrator_model = manager.models[0].id
-    model_input = input(f"Model for orchestrator [{orchestrator_model or 'default'}]: ").strip()
-    if model_input:
-        orchestrator_model = model_input
-
-    mode_input = input("Orchestrator mode (supervised/auto/headless) [headless]: ").strip().lower()
-    mode = mode_input if mode_input in ("supervised", "auto", "headless") else "headless"
-
-    role_configs = {}
-    role_defs = [
-        ("orchestrator", "Orchestrator Agent", "Owns board movement, assignment, escalation"),
-        ("ui", "UI Agent", "Frontend views, UX polish"),
-        ("architecture", "Architecture Agent", "Design notes, architectural fit"),
-        ("worker", "Worker Agent(s)", "Bulk implementation code"),
-        ("test", "Test Writer/Checker", "Tests, smoke/regression checks"),
-        ("diff_review", "Diff Checker/Reviewer", "Reviews diffs for behavior risk"),
-        ("git_pr", "Git PR Agent", "Branch, commit, push, PR creation"),
-    ]
-
-    print("\n--- Role Assignments ---")
-    print("For each role, choose an agent or leave blank to skip.\n")
-
-    orchestrator_assignment = RoleAssignment(agent=manager.name, mode=mode, model=orchestrator_model)
-    role_configs["orchestrator"] = orchestrator_assignment
-
-    for role_key, role_label, role_desc in role_defs[1:]:
-        print(f"\n{role_label} — {role_desc}")
-        print(f"  Available agents: {', '.join(a.display_name for a in adapters)}")
-        agent_choice = input(f"  Agent for {role_key} [skip]: ").strip()
-        if not agent_choice:
-            continue
-
-        resolved = None
-        try:
-            idx = int(agent_choice) - 1
-            if 0 <= idx < len(adapters):
-                resolved = adapters[idx]
-        except ValueError:
-            for a in adapters:
-                if agent_choice in (a.name, a.display_name):
-                    resolved = a
-                    break
-
-        if resolved:
-            role_mode = input(f"  Mode for {role_key} (supervised/auto/headless) [headless]: ").strip().lower()
-            role_mode = role_mode if role_mode in ("supervised", "auto", "headless") else "headless"
-            role_configs[role_key] = RoleAssignment(agent=resolved.name, mode=role_mode)
-        else:
-            print(f"  No match found for '{agent_choice}'. Skipping {role_key}.")
-
-    print("\n" + "=" * 60)
-    print("AUTONOMY / APPROVAL MODE")
-    print("=" * 60)
-    print("Agents run SUPERVISED by default: their CLI pauses for approval")
-    print("before file writes, shell commands, git, and network actions, and")
-    print("those prompts land in the Kanban approval queue for a human.")
+    prefs = load_preferences() or Preferences()
+    existing = prefs.get_role_assignments().get("worker")
+    default_worker = next((a for a in installed if existing and a.name == existing.agent), None) or pick_worker(
+        installed
+    )
     print()
-    print("AUTO mode launches every CLI with its bypass flags (e.g. claude")
-    print("--permission-mode bypassPermissions, agy --dangerously-skip-permissions)")
-    print("so agents NEVER pause to ask. Worktrees still isolate git branches,")
-    print("but an agent can then run arbitrary commands without confirmation.")
-    auto_choice = input("\nEnable AUTO mode for all roles? [y/N]: ").strip().lower()
-    global_autonomy = AUTONOMY_AUTO if auto_choice in ("y", "yes") else AUTONOMY_SUPERVISED
-    for ra in role_configs.values():
-        ra.autonomy = global_autonomy
-    if global_autonomy == AUTONOMY_AUTO:
-        print("AUTO mode enabled for all roles — agents will not pause for approval.")
-    else:
-        print("Supervised mode kept — risky actions require approval.")
+    answer = _ask(f"Which agent should do your tasks? [{default_worker.display_name}]: ") if interactive else ""
+    worker = _resolve_adapter(answer, installed) or default_worker
+    if answer and worker is default_worker and _resolve_adapter(answer, installed) is None:
+        print(f"  '{answer}' is not one of the installed agents; using {worker.display_name}.")
 
-    autonomy = AutonomyConfig(
-        require_approval_for=["project_create", "agent_add"] if mode == "supervised" else [],
-        auto_approve=["task_move", "task_assign", "comment"],
-    )
+    autonomy = AUTONOMY_SUPERVISED
+    if interactive:
+        print("\nBy default the agent asks before it writes files or runs commands, and the request")
+        print("appears on the board for you to approve. Automatic mode never asks: it runs with the")
+        print("CLI's bypass flags (worktrees still keep its changes on a separate branch).")
+        if _ask("Let the agent run without asking? [y/N]: ", "n").lower() in ("y", "yes"):
+            autonomy = AUTONOMY_AUTO
 
-    workers = []
-    if "worker" in role_configs:
-        workers.append(WorkerConfig(agent=role_configs["worker"].agent, roles=["worker"]))
+    assigned = {"worker": RoleAssignment(agent=worker.name, mode="headless", autonomy=autonomy)}
+    if interactive and _ask("\nSet up more roles (reviewer, tester, ...)? [y/N]: ", "n").lower() in ("y", "yes"):
+        print("Optional. Press Enter to skip a role.")
+        for role_key, label, description in _OPTIONAL_ROLES:
+            choice = _ask(f"  {label} - {description} [skip]: ")
+            picked = _resolve_adapter(choice, installed)
+            if picked:
+                assigned[role_key] = RoleAssignment(agent=picked.name, mode="headless", autonomy=autonomy)
+            elif choice:
+                print(f"    '{choice}' is not an installed agent; skipping {label}.")
 
-    prefs = Preferences(
-        manager=ManagerConfig(
-            agent=manager.name,
-            model=orchestrator_model or "default",
-            mode=mode,
-        ),
-        workers=workers,
-        roles=RoleConfig(**role_configs) if role_configs else None,
-        autonomy=autonomy,
-    )
-
+    for role_key, chosen in assigned.items():
+        previous = prefs.get_role_assignments().get(role_key)
+        keep = (
+            previous.model_copy(update={"autonomy": autonomy}) if previous and previous.agent == chosen.agent else None
+        )
+        prefs.set_role_assignment(role_key, keep or chosen)
+        assigned[role_key] = keep or chosen
+    if "orchestrator" in assigned:
+        orchestrator = assigned["orchestrator"]
+        prefs.manager = ManagerConfig(agent=orchestrator.agent, model="default", mode=orchestrator.mode)
     save_preferences(prefs)
 
-    print("\n" + "=" * 60)
-    print("SETUP COMPLETE")
-    print("=" * 60)
-    for rk, ra in role_configs.items():
-        display = ra.agent
-        for a in adapters:
-            if a.name == ra.agent:
-                display = a.display_name
-                break
-        print(f"  {rk:16s} -> {display} (mode: {ra.mode}, autonomy: {ra.autonomy})")
-    print(f"  Config: {PREFERENCES_PATH}")
-
-    print("\nStart the full system with: kanban run")
-    print("Or start just the daemon: kanban daemon start")
+    print("\nSETUP COMPLETE")
+    names = {a.name: a.display_name for a in adapters}
+    for role_key, assignment in assigned.items():
+        print(f"  {role_key:<14} {names.get(assignment.agent, assignment.agent)} (approvals: {assignment.autonomy})")
+    print(f"  Saved to {PREFERENCES_PATH}")
+    print("\nNext: run `kanban` to start the board, or `kanban doctor` to check the CLI first.")
 
 
 def cmd_agents_list(args):
@@ -267,16 +212,66 @@ def cmd_daemon_stop(args):
     print(f"{'OK' if result['success'] else 'ERROR'}: {result['message']}")
 
 
+def _database_label(url):
+    """A short, password-free description of where the board keeps its data."""
+    from sqlalchemy.engine import make_url
+
+    parsed = make_url(url)
+    if parsed.get_backend_name() == "sqlite":
+        return f"SQLite ({parsed.database})"
+    where = f"{parsed.host}:{parsed.port}" if parsed.host and parsed.port else (parsed.host or "local socket")
+    return f"PostgreSQL ({where}/{parsed.database})"
+
+
+def _wait_for_server(proc, port, host="127.0.0.1", timeout=40.0):
+    """Poll /health until the server answers. False if it exits or never answers."""
+    import urllib.error
+    import urllib.request
+
+    deadline = time.monotonic() + timeout
+    url = f"http://{host}:{port}/health"
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            return False
+        try:
+            with urllib.request.urlopen(url, timeout=2) as response:
+                if response.status == 200:
+                    return True
+        except (urllib.error.URLError, OSError):
+            time.sleep(0.25)
+    return False
+
+
+def _open_browser(url):
+    """Open the board in the default browser when there is one to open. Never raises."""
+    if os.getenv("KANBAN_NO_BROWSER", "").lower() in {"1", "true", "yes", "on"}:
+        return False
+    if sys.platform.startswith("linux") and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
+        return False  # webbrowser would fall back to a text browser inside this terminal
+    try:
+        import webbrowser
+
+        return webbrowser.open(url)
+    except Exception:
+        return False
+
+
 def cmd_run(args):
-    """Start the server and UI. Agents start per task; standing role sessions are opt-in."""
+    """Start the board: find the agent CLIs, make one the worker, serve the UI and open it."""
     if sys.platform == "win32":
         raise SystemExit("kanban run is supported on Linux and macOS. On Windows, run it inside WSL.")
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(line_buffering=True)  # the banner must appear when piped to a file or `tee`
+    from agent_kanban_pm.db_errors import DatabaseSetupError, preflight
     from agent_kanban_pm.runtime.instance import get_api_base, get_instance_info
 
     host = args.host or "127.0.0.1"
-    info = get_instance_info(host=host)
+    try:
+        info = get_instance_info(host=host)
+        preflight()  # one readable line when the database is unreachable, not a traceback
+    except DatabaseSetupError as exc:
+        raise SystemExit(f"error: {exc}") from None
     default_port = info["port"]
-    info["api_base"]
 
     port = args.port or default_port
     api_base = args.api_base or get_api_base(port)
@@ -284,20 +279,27 @@ def cmd_run(args):
     all_roles = bool(getattr(args, "all_roles", False))
 
     from agent_kanban_pm.runtime.adapter_loader import copy_bundled_adapters
+    from agent_kanban_pm.runtime.bootstrap import NO_AGENT_HELP, ensure_worker
 
     copy_bundled_adapters()
+    bootstrap = ensure_worker()
 
     print("=" * 60)
     print("KANBAN LOCAL RUNTIME")
     print("=" * 60)
-    print(f"Instance:    {info['instance_id']}")
     print(f"Port:        {port}")
-    print(f"API base:    {api_base}")
-    print(f"tmux prefix: {info['tmux_prefix']}")
-    print("Database:    PostgreSQL")
-    if port != 8000:
-        print(f"Note: worktree-detected port (probed {port} as available)")
+    print(f"Database:    {_database_label(info['database_url'])}")
+    if bootstrap.status == "assigned":
+        print(f"Worker:      {bootstrap.agent.display_name} (found `{bootstrap.agent.invoke.command}` on PATH)")
+    elif bootstrap.status == "already_configured" and bootstrap.agent is not None:
+        installed = shutil.which(bootstrap.agent.invoke.command) is not None
+        suffix = "" if installed else f"  <-- `{bootstrap.agent.invoke.command}` is not on PATH; run `kanban doctor`"
+        print(f"Worker:      {bootstrap.agent.display_name}{suffix}")
+    if port != 8000 and not args.port:
+        print(f"Note:        port 8000 is unavailable here (in use, or a secondary git worktree); using {port}")
     print("=" * 60)
+    if bootstrap.status == "no_agent_found":
+        print(NO_AGENT_HELP + "\n")
 
     server_proc = None
     supervisor = None
@@ -333,15 +335,17 @@ def cmd_run(args):
         env=env,
     )
 
-    time.sleep(2)
-
-    if server_proc.poll() is not None:
-        print(f"ERROR: Server failed to start (exit code {server_proc.returncode})")
+    probe_host = "127.0.0.1" if host in {"0.0.0.0", "::"} else host  # noqa: S104  (compared, not bound)
+    if not _wait_for_server(server_proc, port, probe_host):
+        if server_proc.poll() is not None:
+            print(f"ERROR: the server exited during startup (code {server_proc.returncode}). The log above says why.")
+        else:
+            print("ERROR: the server did not answer on /health within 40 seconds.")
+        _cleanup()
         sys.exit(1)
 
+    ui_url = f"http://localhost:{port}"
     print(f"Server started (PID {server_proc.pid})")
-    print(f"API: {api_base}")
-    print(f"UI:  http://localhost:{port}")
 
     if with_supervisor:
         from agent_kanban_pm.runtime.role_supervisor import RoleSupervisor
@@ -363,15 +367,14 @@ def cmd_run(args):
 
         monitor_thread = threading.Thread(target=supervisor.wait, daemon=True)
         monitor_thread.start()
-    else:
-        print("\nAgents start when a task is assigned and started.")
-        print("For a standing orchestrator session, run: kanban run --supervisor")
 
     print(f"\n{'=' * 60}")
-    print("Kanban runtime is ready.")
-    print(f"  UI: http://localhost:{port}")
-    print("  Press Ctrl+C to stop.")
+    print("Kanban is ready.")
+    print(f"  Open: {ui_url}")
+    print("  Create a project, add a task, press Start.  Ctrl+C stops the board.")
     print(f"{'=' * 60}")
+    if not args.no_browser and _open_browser(ui_url):
+        print(f"Opened {ui_url} in your browser.")
 
     try:
         server_proc.wait()
@@ -1033,11 +1036,34 @@ def cmd_handoff_template(args):
     print(STATUS_TEMPLATE.rstrip())
 
 
+def _add_run_arguments(parser):
+    parser.add_argument("--host", default="127.0.0.1", help="Server host")
+    parser.add_argument("--port", type=int, default=None, help="Server port (default: 8000, or the next free port)")
+    parser.add_argument("--api-base", default=None, help="API base URL (default: http://localhost:<port>)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not open the board in a browser")
+    parser.add_argument("--supervisor", action="store_true", help="Also keep a standing orchestrator session open")
+    parser.add_argument(
+        "--all-roles",
+        action="store_true",
+        help="With the supervisor, keep a standing session for every configured role",
+    )
+    parser.add_argument("--no-supervisor", action="store_true", help=argparse.SUPPRESS)
+
+
 def main():
-    parser = argparse.ArgumentParser(prog="kanban", description="Agent Kanban PM CLI")
+    from agent_kanban_pm.runtime._version import __version__
+
+    parser = argparse.ArgumentParser(
+        prog="kanban",
+        description="Agent Kanban PM. Run with no command to start the board.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    _add_run_arguments(parser)
+    parser.set_defaults(func=cmd_run)
     subparsers = parser.add_subparsers(dest="command")
 
-    init_parser = subparsers.add_parser("init", help="Run setup wizard")
+    init_parser = subparsers.add_parser("init", help="Choose the agent that does your tasks")
+    init_parser.add_argument("--yes", "-y", action="store_true", help="Accept the detected defaults without asking")
     init_parser.set_defaults(func=cmd_init)
 
     agents_parser = subparsers.add_parser("agents", help="Manage agents")
@@ -1054,17 +1080,8 @@ def main():
     daemon_sub.add_parser("stop", help="Stop manager daemon").set_defaults(func=cmd_daemon_stop)
     daemon_parser.set_defaults(func=cmd_daemon)
 
-    run_parser = subparsers.add_parser("run", help="Start server + UI + role supervisor")
-    run_parser.add_argument("--host", default="127.0.0.1", help="Server host")
-    run_parser.add_argument("--port", type=int, default=None, help="Server port (default: auto-detected from worktree)")
-    run_parser.add_argument("--api-base", default=None, help="API base URL (default: auto-detected from worktree)")
-    run_parser.add_argument("--supervisor", action="store_true", help="Also keep a standing orchestrator session open")
-    run_parser.add_argument(
-        "--all-roles",
-        action="store_true",
-        help="With the supervisor, keep a standing session for every configured role",
-    )
-    run_parser.add_argument("--no-supervisor", action="store_true", help=argparse.SUPPRESS)
+    run_parser = subparsers.add_parser("run", help="Start the board (the default when no command is given)")
+    _add_run_arguments(run_parser)
     run_parser.set_defaults(func=cmd_run)
 
     roles_parser = subparsers.add_parser("roles", help="Manage role assignments")
@@ -1189,10 +1206,7 @@ def main():
     chat_parser.set_defaults(func=_cmd_chat)
 
     args = parser.parse_args()
-    if hasattr(args, "func"):
-        args.func(args)
-    else:
-        parser.print_help()
+    args.func(args)
 
 
 if __name__ == "__main__":

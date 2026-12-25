@@ -46,7 +46,10 @@ async def test_foreign_keys_on_every_new_connection():
     await init_db()
     for _ in range(3):
         async with async_session_maker() as db:
-            assert await db.scalar(text("SHOW session_replication_role")) == "origin"
+            if db.get_bind().dialect.name == "sqlite":
+                assert await db.scalar(text("PRAGMA foreign_keys")) == 1
+            else:
+                assert await db.scalar(text("SHOW session_replication_role")) == "origin"
 
 
 @pytest.mark.asyncio

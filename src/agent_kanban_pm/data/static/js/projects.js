@@ -6,6 +6,10 @@
         setTimeout(function () { toast.style.display = 'none'; }, 3000);
     }
 
+    function setPathError(message) {
+        setFolderPathError('project-path-error', message);
+    }
+
     function submitCreateProject(e) {
         e.preventDefault();
         var form = e.target;
@@ -15,6 +19,13 @@
             path: form.path.value.trim()
         };
         if (!data.name) { showToast('Project name is required', 'error'); return; }
+        var problem = folderPathProblem(data.path);
+        if (problem) {
+            setPathError(problem);
+            form.path.focus();
+            return;
+        }
+        setPathError('');
         var submitBtn = form.querySelector('button[type="submit"]');
         if (submitBtn && submitBtn.disabled) return;
         if (submitBtn) submitBtn.disabled = true;
@@ -29,7 +40,12 @@
         })
         .catch(function (err) {
             if (submitBtn) submitBtn.disabled = false;
-            showToast('Error: ' + err.message, 'error');
+            if (isFolderPathError(err.message)) {
+                setPathError(err.message);
+                form.path.focus();
+            } else {
+                showToast('Error: ' + err.message, 'error');
+            }
         });
     }
 
@@ -37,6 +53,11 @@
     document.addEventListener('DOMContentLoaded', function () {
         var form = document.querySelector('#create-modal form');
         if (form) form.addEventListener('submit', submitCreateProject);
+        var pathInput = document.getElementById('project-path-input');
+        if (pathInput) {
+            pathInput.addEventListener('input', function () { setPathError(''); });
+            pathInput.addEventListener('change', function () { setPathError(''); });
+        }
     });
 
     function openProjectCard(event, card) {

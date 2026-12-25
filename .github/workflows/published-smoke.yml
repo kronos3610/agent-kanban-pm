@@ -10,13 +10,6 @@ permissions:
 
 jobs:
   smoke:
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: kanban-ci
-        ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
     runs-on: ubuntu-latest
     steps:
     - name: Set up Python
@@ -43,14 +36,10 @@ jobs:
 
     - name: Verify CLI and server boot
       env:
-        DATABASE_URL: postgresql://postgres:kanban-ci@127.0.0.1/postgres
+        # SQLite is the default storage in every release; no server is needed.
+        DATABASE_URL: sqlite+aiosqlite:////tmp/kanban-published-smoke.db
         HOME: /tmp/kanban-published-smoke-home
       run: |
-        # Until the PostgreSQL release is published, smoke-test older wheels
-        # using their own default storage under the isolated HOME.
-        if ! python -c 'import psycopg' 2>/dev/null; then
-          unset DATABASE_URL
-        fi
         kanban --help
         python - <<'PYCODE'
         from fastapi.testclient import TestClient

@@ -51,7 +51,13 @@ async def assign_stage_entry_roles(db, task: Task, stage: Stage, *, skip_agent_i
     return assigned
 
 
-async def enqueue_stage_entry(db, task, stage, *, actor_id=None, source_session_id=None):
+async def enqueue_stage_entry(db, task, stage, *, actor_id=None, source_session_id=None, override_reason=None):
+    """Queue the launches a card's arrival in `stage` calls for.
+
+    `override_reason` is a person's own words for overriding a gate on this move. It travels with
+    the launch so the launch is not blocked by the gate they already chose to override. Nobody
+    else supplies one: automatic moves and retries pass nothing.
+    """
     if stage.key == "to_do":
         ids = (
             await db.execute(select(task_assignments.c.entity_id).where(task_assignments.c.task_id == task.id))
@@ -76,6 +82,7 @@ async def enqueue_stage_entry(db, task, stage, *, actor_id=None, source_session_
                 "role": assignment["role"],
                 "stage_id": stage.id,
                 "source_session_id": source_session_id,
+                **({"override_reason": override_reason} if override_reason else {}),
             },
             project_id=task.project_id,
             entity_id=actor_id,

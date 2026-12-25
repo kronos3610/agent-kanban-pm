@@ -18,11 +18,42 @@
         });
     };
 
-    // --- Start an unambiguous assigned Backlog task ---
+    // Assign the configured global worker to a card that is already in To Do. The
+    // assignment is what queues the launch, so this is where a strict workflow
+    // asks for its "start work" override reason.
+    function assignDefaultWorker(taskId, overrideReason) {
+        return apiFetch('/ui/tasks/' + taskId + '/assign-role', {
+            method: 'POST',
+            headers: window.entityHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ role: 'worker', override_reason: overrideReason || '' })
+        }, 'Failed to assign the worker').then(function() {
+            return true;
+        }).catch(function(err) {
+            if (!overrideReason && err.message.toLowerCase().indexOf('override reason is required') !== -1) {
+                return requestPolicyOverride({
+                    title: 'Start work anyway?',
+                    actionLabel: 'Assign and start anyway',
+                    blocker: err.message.replace(/\.? A human override reason is required to start work$/i, ''),
+                    evidenceLabel: 'Starting this worker is blocked by:',
+                    gates: []
+                }).then(function(decision) {
+                    return decision && decision.proceed ? assignDefaultWorker(taskId, decision.reason) : false;
+                });
+            }
+            showToast('Moved to To Do, but the worker could not be assigned: ' + err.message, 'error');
+            return false;
+        });
+    }
+
+    // --- Start a Backlog task: one click when exactly one agent is, or can be, assigned ---
     window.startTask = function(taskId, btn, startState) {
         var card = document.getElementById('task-card-' + taskId);
         startState = startState || (card && card.dataset.startState) || 'needs_assignment';
-        if (startState !== 'eligible') {
+        if (startState === 'running' || startState === 'queued') {
+            showToast('This task already has an agent on it.', 'info');
+            return;
+        }
+        if (startState !== 'eligible' && startState !== 'default_worker') {
             showToast(
                 startState === 'choose_agent'
                     ? 'Choose one active agent before starting this task.'
@@ -41,11 +72,17 @@
             btn.dataset.originalText = btn.textContent;
             btn.textContent = 'Starting\u2026';
         }
+        var agentName = card.dataset.startAgentName || 'assigned agent';
+        var movedHere = false;
         moveTaskCard(card, todoZone).then(function(moved) {
-            if (!moved) return null;
-            var agentName = card.dataset.startAgentName || 'assigned agent';
+            if (!moved) return false;
+            movedHere = true;
+            // No assignee yet: the configured worker is assigned from To Do, which queues its launch.
+            return startState === 'default_worker' ? assignDefaultWorker(taskId) : true;
+        }).then(function(started) {
+            if (!movedHere) return null;
             return refreshBoardFromServer().then(function() {
-                showToast('Task queued for ' + agentName + '.', 'success');
+                if (started) showToast('Task queued for ' + agentName + '.', 'success');
             });
         }).finally(function() {
             if (btn && btn.isConnected) {
@@ -61,7 +98,7 @@
         apiFetch('/agents/launch-requests/' + requestId + '/retry', {
             method: 'POST',
             headers: window.entityHeaders({'Content-Type': 'application/json'}),
-            body: JSON.stringify({reason: 'Retried from the board'})
+            body: JSON.stringify({})
         }, 'Could not retry the launch')
             .then(function() {
                 showToast('Launch queued again.', 'success');

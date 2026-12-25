@@ -1,4 +1,5 @@
 import asyncio
+import os
 import threading
 from pathlib import Path
 
@@ -88,6 +89,37 @@ async def ui_assign_cli_to_role(
     return await roles._role_assignment_payload(probe=True)
 
 
+@router.get("/ui/api/workflow")
+async def ui_get_workflow():
+    """Whether the board enforces stage gates (strict) or is a plain board (default)."""
+    from agent_kanban_pm.runtime.preferences import STRICT_WORKFLOW_ENV, is_strict_workflow
+
+    return {"strict": await asyncio.to_thread(is_strict_workflow), "forced_by_env": STRICT_WORKFLOW_ENV in os.environ}
+
+
+@router.post("/ui/api/workflow")
+async def ui_set_workflow(
+    request: Request,
+    current_entity: Entity = Depends(get_current_entity),
+):
+    """Switch strict workflow mode on or off."""
+    from agent_kanban_pm.runtime.preferences import STRICT_WORKFLOW_ENV, is_strict_workflow, set_strict_workflow
+
+    if current_entity.entity_type != EntityType.HUMAN:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agents cannot change the workflow mode")
+    body = await request.json()
+    if not isinstance(body, dict) or not isinstance(body.get("strict"), bool):
+        raise HTTPException(status_code=422, detail="strict must be true or false")
+    if STRICT_WORKFLOW_ENV in os.environ:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{STRICT_WORKFLOW_ENV} is set in the server's environment and overrides this setting",
+        )
+    with _assignment_lock:
+        await asyncio.to_thread(set_strict_workflow, body["strict"])
+    return {"strict": await asyncio.to_thread(is_strict_workflow), "forced_by_env": False}
+
+
 _assignment_lock = threading.Lock()
 
 
@@ -162,11 +194,9 @@ def _save_assignment(body):
     ):
         raise HTTPException(status_code=422, detail=f"Model must be one of: {', '.join(adapter_models)}")
 
-    prefs = prefs or Preferences(
-        manager=ManagerConfig(agent=agent, model=model or "default", mode="headless"),
-        roles=RoleConfig(),
-        autonomy=AutonomyConfig(),
-    )
+    # Only an orchestrator assignment creates a manager. Assigning a worker must
+    # not quietly make the same CLI the board's autonomous manager.
+    prefs = prefs or Preferences(roles=RoleConfig(), autonomy=AutonomyConfig())
     if prefs.roles is None:
         prefs.roles = RoleConfig()
 

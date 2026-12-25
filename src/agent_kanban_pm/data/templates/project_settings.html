@@ -28,10 +28,11 @@
     <div class="form-group mb-3">
       <label for="settings-path" style="font-weight:600; font-size:0.85rem; display:block; margin-bottom:0.4rem;">Workspace Folder</label>
       <div style="display:flex; gap:0.5rem; max-width:500px;">
-        <input type="text" id="settings-path" class="form-input" style="flex:1;" value="{{ project.path or '' }}" placeholder="No folder selected">
+        <input type="text" id="settings-path" class="form-input" style="flex:1;" value="{{ project.path or '' }}" placeholder="/home/you/code/my-project" autocomplete="off" spellcheck="false" aria-describedby="settings-path-hint settings-path-error">
         <button type="button" class="btn btn-secondary" onclick="openFolderPicker('settings-path')">Browse</button>
       </div>
-      <small class="text-secondary d-block mt-1">Directory where agent CLIs and Git worktrees run.</small>
+      <small class="text-secondary d-block mt-1" id="settings-path-hint">Paste a full path or click Browse. Directory where agent CLIs and Git worktrees run.</small>
+      <p class="text-danger" id="settings-path-error" role="alert" style="display:none;margin:0.25rem 0 0;font-size:0.85rem;"></p>
     </div>
     <div class="d-flex gap-2 align-items-center">
       <button type="submit" class="btn btn-primary" id="save-settings-btn">Save changes</button>
@@ -87,10 +88,10 @@
 {% endblock %}
 
 {% block extra_js %}
-<script src="/static/js/folder-picker.js?v=7"></script>
+<script src="/static/js/folder-picker.js?v=8"></script>
 <script>
 window.PROJECT_ID = {{ project.id }};
 window.CURRENT_ENTITY_ID = {{ (current_entity.id if current_entity else 'null') }};
 </script>
-<script src="/static/js/project-settings.js?v=7"></script>
+<script src="/static/js/project-settings.js?v=8"></script>
 {% endblock %}

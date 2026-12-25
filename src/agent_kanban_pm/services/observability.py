@@ -14,7 +14,7 @@ from agent_kanban_pm.db import async_session_maker
 from agent_kanban_pm.models import AgentActivity, AgentSession, ServerLog
 from agent_kanban_pm.runtime.concurrency import stats
 from agent_kanban_pm.runtime.transcripts import FILE_NAME, archive_dir, redact
-from agent_kanban_pm.runtime.wakeups import NOTIFY_LOGS
+from agent_kanban_pm.runtime.wakeups import notify_logs
 
 
 def retention_days():
@@ -115,7 +115,7 @@ class LogWriter(logging.Handler):
                 await asyncio.to_thread(_mask, rows)
                 async with async_session_maker() as db:
                     await db.execute(insert(ServerLog), rows)
-                    await db.execute(NOTIFY_LOGS)
+                    await notify_logs(db)
                     await db.commit()
             except Exception:
                 self.dropped += len(rows)

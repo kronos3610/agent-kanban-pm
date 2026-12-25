@@ -9,14 +9,14 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="A Kanban board for Claude Code">
   <meta property="og:description" content="Give Claude Code a durable task board: assign cards, launch sessions from the UI, isolate work in Git worktrees, and review results before merging. Free and local-first.">
-  <meta property="og:url" content="https://raman369ai.github.io/agent-kanban-pm/claude-code-kanban/">
-  <meta property="og:image" content="https://raman369ai.github.io/agent-kanban-pm/assets/og-card.png">
+  <meta property="og:url" content="https://kronos3610.github.io/agent-kanban-pm/claude-code-kanban/">
+  <meta property="og:image" content="https://kronos3610.github.io/agent-kanban-pm/assets/og-card.png">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="canonical" href="https://raman369ai.github.io/agent-kanban-pm/claude-code-kanban/">
+  <link rel="canonical" href="https://kronos3610.github.io/agent-kanban-pm/claude-code-kanban/">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../styles.css">
   <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"Article","headline":"A Kanban board for Claude Code","description":"Give Claude Code a durable task board: assign cards, launch sessions from the UI, isolate work in Git worktrees, and review results before merging. Free and local-first.","dateModified":"2026-09-28","mainEntityOfPage":"https://raman369ai.github.io/agent-kanban-pm/claude-code-kanban/","isAccessibleForFree":true,"author":{"@type":"Organization","name":"Agent Kanban PM contributors"}}
+  {"@context":"https://schema.org","@type":"Article","headline":"A Kanban board for Claude Code","description":"Give Claude Code a durable task board: assign cards, launch sessions from the UI, isolate work in Git worktrees, and review results before merging. Free and local-first.","dateModified":"2026-12-23","mainEntityOfPage":"https://kronos3610.github.io/agent-kanban-pm/claude-code-kanban/","isAccessibleForFree":true,"author":{"@type":"Organization","name":"Agent Kanban PM contributors"}}
   </script>
 </head>
 <body>
@@ -30,7 +30,7 @@
       <nav class="site-nav" aria-label="Main navigation">
         <a href="../getting-started/">Get started</a>
         <a href="../integrations/">Integrations</a>
-        <a href="https://github.com/Raman369AI/agent-kanban-pm">GitHub</a>
+        <a href="https://github.com/kronos3610/agent-kanban-pm">GitHub</a>
       </nav>
     </div>
   </header>
@@ -53,19 +53,16 @@
             <li><strong>Audit trail.</strong> <code>kanban audit</code> shows what agents ran and whether approvals were on.</li>
           </ul>
           <h2>Set it up</h2>
-<pre><code>pip install agent-kanban-pm
-kanban init
-kanban agents discover        # finds local CLIs, including claude
-kanban roles assign worker claude --mode headless
-kanban run                    # server + UI; agents start per task</code></pre>
-          <p>Then open the board, create a card and assign it. The full walkthrough is in the <a href="../getting-started/">getting-started guide</a>.</p>
+<pre><code>claude                        # once: start Claude Code and sign in
+uvx agent-kanban-pm           # or: pip install agent-kanban-pm &amp;&amp; kanban</code></pre>
+          <p>The board finds <code>claude</code> on your <code>PATH</code> and makes it your worker, so there is nothing else to configure. Open the board, create a card for a project folder and press Start. To pick a different agent for the worker, run <code>kanban roles assign worker claude</code> or change it on the Agents &amp; roles page. The full walkthrough is in the <a href="../getting-started/">getting-started guide</a>.</p>
           <h2>Claude Code as worker, orchestrator or reviewer</h2>
-          <p>Roles are assignable, so Claude Code can be the worker on implementation cards while another agent reviews, or the other way round. Claude Code can also talk to the board directly over <a href="../mcp-kanban-server/">MCP</a> to read and update its own cards.</p>
+          <p>Only the worker is required. Roles are optional and assignable, so Claude Code can be the worker on implementation cards while another agent reviews, or the other way round. Claude Code can also talk to the board directly over <a href="../mcp-kanban-server/">MCP</a> to read and update its own cards.</p>
           <h2>Local-first and free</h2>
           <p>The board runs on your machine and stores its data locally. There is no account, hosted workspace or usage fee. Your Claude Code account and network use are unchanged. See the <a href="../coding-agent-kanban/">overview of the plan, run, review loop</a>, or the <a href="../integrations/">other supported agents</a>.</p>
           <div class="page-cta">
             <a class="button button-primary" href="../getting-started/">Start locally <span aria-hidden="true">→</span></a>
-            <a class="button button-quiet" href="https://github.com/Raman369AI/agent-kanban-pm">Explore the source</a>
+            <a class="button button-quiet" href="https://github.com/kronos3610/agent-kanban-pm">Explore the source</a>
           </div>
         </article>
         <aside class="content-aside" aria-label="Related pages">

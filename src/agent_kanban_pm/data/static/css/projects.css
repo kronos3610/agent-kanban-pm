@@ -108,6 +108,13 @@
         font-size: 0.82rem;
     }
 
+    .project-field .field-error {
+        margin-top: 0.4rem;
+        color: var(--danger);
+        font-size: 0.85rem;
+        overflow-wrap: anywhere;
+    }
+
     .project-input,
     .project-textarea {
         width: 100%;
@@ -162,7 +169,6 @@
         padding-left: 4.6rem;
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
         font-size: 0.86rem;
-        cursor: pointer;
     }
 
     .project-modal-actions {

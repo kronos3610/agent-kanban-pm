@@ -9,14 +9,14 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="An MCP Kanban server for coding agents">
   <meta property="og:description" content="Agent Kanban PM exposes a Kanban board to coding agents over the Model Context Protocol, so Claude Code, Codex and others can read, claim and update tasks. Free and local.">
-  <meta property="og:url" content="https://raman369ai.github.io/agent-kanban-pm/mcp-kanban-server/">
-  <meta property="og:image" content="https://raman369ai.github.io/agent-kanban-pm/assets/og-card.png">
+  <meta property="og:url" content="https://kronos3610.github.io/agent-kanban-pm/mcp-kanban-server/">
+  <meta property="og:image" content="https://kronos3610.github.io/agent-kanban-pm/assets/og-card.png">
   <meta name="twitter:card" content="summary_large_image">
-  <link rel="canonical" href="https://raman369ai.github.io/agent-kanban-pm/mcp-kanban-server/">
+  <link rel="canonical" href="https://kronos3610.github.io/agent-kanban-pm/mcp-kanban-server/">
   <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../styles.css">
   <script type="application/ld+json">
-  {"@context":"https://schema.org","@type":"Article","headline":"An MCP Kanban server for coding agents","description":"Agent Kanban PM exposes a Kanban board to coding agents over the Model Context Protocol, so Claude Code, Codex and others can read, claim and update tasks. Free and local.","dateModified":"2026-09-28","mainEntityOfPage":"https://raman369ai.github.io/agent-kanban-pm/mcp-kanban-server/","isAccessibleForFree":true,"author":{"@type":"Organization","name":"Agent Kanban PM contributors"}}
+  {"@context":"https://schema.org","@type":"Article","headline":"An MCP Kanban server for coding agents","description":"Agent Kanban PM exposes a Kanban board to coding agents over the Model Context Protocol, so Claude Code, Codex and others can read, claim and update tasks. Free and local.","dateModified":"2026-12-23","mainEntityOfPage":"https://kronos3610.github.io/agent-kanban-pm/mcp-kanban-server/","isAccessibleForFree":true,"author":{"@type":"Organization","name":"Agent Kanban PM contributors"}}
   </script>
 </head>
 <body>
@@ -30,7 +30,7 @@
       <nav class="site-nav" aria-label="Main navigation">
         <a href="../getting-started/">Get started</a>
         <a href="../integrations/">Integrations</a>
-        <a href="https://github.com/Raman369AI/agent-kanban-pm">GitHub</a>
+        <a href="https://github.com/kronos3610/agent-kanban-pm">GitHub</a>
       </nav>
     </div>
   </header>
@@ -48,16 +48,16 @@
           <p>Without a shared record, each agent session is an island. With the board exposed over the Model Context Protocol, an agent can ask what it is supposed to do, update the card as it works, and hand off with evidence, using the same tools whichever agent CLI you run.</p>
           <h2>Run it</h2>
 <pre><code>pip install agent-kanban-pm
-kanban init
+kanban                        # first run: installs the agent adapters and starts the board
 KANBAN_AGENT_NAME=codex KANBAN_AGENT_ROLE=worker kanban-mcp</code></pre>
           <p>The server identifies the agent through local process identity, so cards record which agent did what. Point your agent's MCP configuration at the <code>kanban-mcp</code> command. Ready-made configurations ship with the package.</p>
           <h2>Not only MCP</h2>
-          <p>The same board is reachable through the web UI, a REST API and the <code>kanban</code> CLI, so agents without MCP support can still participate. Supported agents include Claude Code, Codex, OpenCode, Aider, Antigravity CLI, Cursor and Copilot; see <a href="../integrations/">integrations</a>.</p>
+          <p>The same board is reachable through the web UI, a REST API and the <code>kanban</code> CLI, so agents without MCP support can still participate. Supported agents include Claude Code, Codex, OpenCode, Aider, Antigravity CLI, Cursor, Copilot, Qwen Code, Goose and Droid; see <a href="../integrations/">integrations</a>.</p>
           <h2>Scope</h2>
           <p>It is a single-operator, local tool: one shared token guards the local server, so do not expose it to an untrusted network. For how the pieces fit, read <a href="../coding-agent-kanban/">Local-first Kanban for coding agents</a>.</p>
           <div class="page-cta">
             <a class="button button-primary" href="../getting-started/">Start locally <span aria-hidden="true">→</span></a>
-            <a class="button button-quiet" href="https://github.com/Raman369AI/agent-kanban-pm">Explore the source</a>
+            <a class="button button-quiet" href="https://github.com/kronos3610/agent-kanban-pm">Explore the source</a>
           </div>
         </article>
         <aside class="content-aside" aria-label="Related pages">

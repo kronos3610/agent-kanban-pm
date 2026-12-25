@@ -4,7 +4,8 @@
 
 {% block extra_css %}
 <link rel="stylesheet" href="/static/css/kanban_premium.css?v=7">
-<link rel="stylesheet" href="/static/css/board.css?v=11">
+<link rel="stylesheet" href="/static/css/board.css?v=12">
+<link rel="stylesheet" href="/static/css/role-settings.css?v=1">
 {% endblock %}
 
 {% block content %}
@@ -122,7 +123,7 @@
         <div class="setup-step-top">
           <div class="step-num-indicator">{% if setup_checklist.has_worker %}&#10003;{% else %}2{% endif %}</div>
           <div class="step-content">
-            <div class="step-title">Configure worker</div>
+            <div class="step-title">Pick your worker</div>
             <div class="step-detail">
               {% if setup_checklist.has_worker %}
               <span>Worker: <strong>{{ setup_checklist.worker_name }}</strong> ({{ setup_checklist.worker_agent }})</span>
@@ -131,7 +132,7 @@
               {% elif setup_checklist.worker_configured %}
               <span class="text-warning">Configured worker CLI is not on PATH. Install it or choose an available agent.</span>
               {% else %}
-              <span class="text-warning">Missing prerequisite: Assign an available CLI to the worker role.</span>
+              <span class="text-warning">Missing prerequisite: pick the agent CLI that will do your tasks.</span>
               {% endif %}
             </div>
           </div>
@@ -168,7 +169,7 @@
         <div class="setup-step-top">
           <div class="step-num-indicator">{% if setup_checklist.has_started %}&#10003;{% else %}4{% endif %}</div>
           <div class="step-content">
-            <div class="step-title">Start work</div>
+            <div class="step-title">Start</div>
             <div class="step-detail">
               {% if setup_checklist.has_started %}
               <span class="{% if 'failed' in setup_checklist.execution_message or 'blocked' in setup_checklist.execution_message %}text-warning{% else %}text-success{% endif %}">{{ setup_checklist.execution_message }}</span>
@@ -181,13 +182,17 @@
               {% elif not setup_checklist.has_tasks %}
               <span class="text-muted">Prerequisite: create a task first.</span>
               {% elif setup_checklist.first_todo_unassigned_task_id %}
-              <span class="text-warning">A task is queued in To Do. Assign the configured worker to launch it.</span>
+              <span class="text-warning">A task is waiting in To Do. Assign the worker to launch it.</span>
               {% elif setup_checklist.first_todo_assigned_task_id %}
               <span class="text-warning">Task assigned; waiting for an agent session. Check Activity for blockers.</span>
+              {% elif setup_checklist.first_backlog_task_id and setup_checklist.first_backlog_start_state == 'default_worker' %}
+              <span class="text-warning">Ready: Start queues your task for {{ setup_checklist.worker_name }}.</span>
+              {% elif setup_checklist.first_backlog_task_id and setup_checklist.first_backlog_start_state in ('eligible', 'choose_agent') %}
+              <span class="text-warning">Ready: Start queues your task for its assigned agent.</span>
               {% elif setup_checklist.first_backlog_task_id %}
               <span class="text-warning">Move a Backlog task to To Do, then assign the worker.</span>
               {% else %}
-              <span class="text-warning">No agent session yet. Queue a task in To Do and assign the worker.</span>
+              <span class="text-warning">No agent session yet. Create a task, then press Start.</span>
               {% endif %}
             </div>
           </div>
@@ -205,6 +210,8 @@
           <button class="btn btn-sm btn-primary" type="button" onclick="assignRoleToTask({{ setup_checklist.first_todo_unassigned_task_id }},'worker',this)">Assign worker</button>
           {% elif setup_checklist.first_todo_assigned_task_id %}
           <a class="btn btn-sm btn-secondary" href="/ui/projects/{{ project.id }}/workbench">View Activity</a>
+          {% elif setup_checklist.first_backlog_task_id and setup_checklist.first_backlog_start_state in ('default_worker', 'eligible', 'choose_agent') %}
+          <button class="btn btn-sm btn-primary" type="button" onclick="startTask({{ setup_checklist.first_backlog_task_id }},this)">Start</button>
           {% elif setup_checklist.first_backlog_task_id %}
           <button class="btn btn-sm btn-primary" type="button" onclick="moveToTodo({{ setup_checklist.first_backlog_task_id }},this)">Move to To Do</button>
           {% else %}
@@ -340,11 +347,11 @@
               {% endif %}
               {% if start_state %}
               <div class="task-start-row">
-                {% if start_state.state in ('eligible', 'needs_assignment', 'choose_agent') %}
-                <button class="btn btn-sm {% if start_state.state == 'eligible' %}btn-primary{% else %}btn-secondary{% endif %} task-start-button"
+                {% if start_state.state in ('eligible', 'needs_assignment', 'choose_agent', 'default_worker') %}
+                <button class="btn btn-sm {% if start_state.state in ('eligible', 'default_worker') %}btn-primary{% else %}btn-secondary{% endif %} task-start-button"
                   type="button" onclick="event.stopPropagation();startTask({{ task.id }}, this, '{{ start_state.state }}')"
                   aria-label="{{ start_state.label }} for task {{ task.title }}"
-                  title="{% if start_state.state == 'eligible' %}Move to To Do and queue {{ start_state.agent_name }}{% elif start_state.state == 'choose_agent' %}Choose one agent before starting{% else %}Assign an agent before starting{% endif %}">
+                  title="{% if start_state.state == 'default_worker' %}Queue this task for {{ start_state.agent_name }}{% elif start_state.state == 'eligible' %}Move to To Do and queue {{ start_state.agent_name }}{% elif start_state.state == 'choose_agent' %}Choose one agent before starting{% else %}Assign an agent before starting{% endif %}">
                   {{ start_state.label }}
                 </button>
                 {% else %}
@@ -706,10 +713,11 @@
     <div class="form-group">
       <label>Project Folder</label>
       <div style="display:flex;gap:0.5rem;">
-        <input type="text" id="project-form-path" class="form-input" value="{{ project.path or '' }}" placeholder="Choose a local folder" readonly>
+        <input type="text" id="project-form-path" class="form-input" value="{{ project.path or '' }}" placeholder="/home/you/code/my-project" autocomplete="off" spellcheck="false" aria-describedby="project-form-path-hint project-form-path-error" oninput="clearProjectPathError()" onchange="clearProjectPathError()">
         <button type="button" class="btn" onclick="openFolderPicker('project-form-path')">Browse</button>
       </div>
-      <small class="text-secondary">CLI agent sessions and hooks use this as the workspace path.</small>
+      <small class="text-secondary d-block" id="project-form-path-hint">Paste a full path or click Browse. CLI agent sessions and hooks use this as the workspace path.</small>
+      <p class="text-danger" id="project-form-path-error" role="alert" style="display:none;margin:0.25rem 0 0;font-size:0.85rem;"></p>
     </div>
     <div class="form-actions">
       <button class="btn" onclick="closeModal('project-modal')">Cancel</button>
@@ -777,7 +785,7 @@
     </p>
     <div id="team-list" class="entity-list role-settings-list"></div>
     <div class="modal-footer" style="padding-top: 1rem; border-top: 1px solid var(--border-color); margin-top: 1rem;">
-      <small class="text-secondary">Assign CLI tools to roles. Discovered CLIs are candidates only; role assignment is the working team.</small>
+      <small class="text-secondary">Only agent CLIs found on this machine can be chosen.</small>
     </div>
   </div>
 </div>
@@ -793,17 +801,17 @@
     var CURRENT_ENTITY_ID = {{ current_entity.id if current_entity else 'null' }};
     var PLAN_STAGE_ID = {{ new_task_default_stage.id if new_task_default_stage else 'null' }};
 </script>
-<script src="/static/js/role-settings.js?v=9"></script>
+<script src="/static/js/role-settings.js?v=10"></script>
 <script src="/static/js/terminal-feed.js?v=7"></script>
-<script src="/static/js/folder-picker.js?v=7"></script>
+<script src="/static/js/folder-picker.js?v=8"></script>
 <script src="/static/js/board/notifications.js?v=11"></script>
-<script src="/static/js/board/task-panel.js?v=11"></script>
+<script src="/static/js/board/task-panel.js?v=12"></script>
 <script src="/static/js/board/card-panels.js?v=11"></script>
 <script src="/static/js/board/review.js?v=11"></script>
 <script src="/static/js/board/ui.js?v=11"></script>
 <script src="/static/js/board/dragdrop.js?v=11"></script>
-<script src="/static/js/board/task-actions.js?v=11"></script>
-<script src="/static/js/board/assign-project.js?v=11"></script>
+<script src="/static/js/board/task-actions.js?v=12"></script>
+<script src="/static/js/board/assign-project.js?v=12"></script>
 <script src="/static/js/board/plan-filters.js?v=11"></script>
 <script src="/static/js/board/realtime.js?v=11"></script>
 <script src="/static/js/board/init.js?v=11"></script>

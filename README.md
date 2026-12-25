@@ -1,683 +1,181 @@
 # Agent Kanban PM
 
-Local-first Kanban project management for humans and headless CLI agents.
+A local-first Kanban board that runs your coding-agent CLIs for you. Put a task
+on a card, press **Start**, and the board launches Claude Code, Codex, OpenCode
+or another CLI in its own Git worktree, streams its terminal output, and waits
+for you to review the diff and accept it or send it back. Everything runs on
+your machine: no account, hosted service or paid plan. MIT licensed.
 
-[Website](https://raman369ai.github.io/agent-kanban-pm/) ·
-[Getting started](https://raman369ai.github.io/agent-kanban-pm/getting-started/) ·
-[PyPI](https://pypi.org/project/agent-kanban-pm/)
+[Website](https://kronos3610.github.io/agent-kanban-pm/) ·
+[Getting started](https://kronos3610.github.io/agent-kanban-pm/getting-started/) ·
+[PyPI](https://pypi.org/project/agent-kanban-pm/) ·
+[Docs](docs/README.md) ·
+[Changelog](CHANGELOG.md)
 
-Status: stable release (`0.9.0`) for local, single-user development.
-The local runtime, board UI, per-task agent sessions, and MCP surface work and
-are covered by tests, including a database upgrade path. It is a single-operator
-tool by design: one shared token guards the local server, so do not expose it to
-an untrusted network or share an instance with people you would not give shell
-access.
+Status: `0.10.0` release candidate for local, single-user development. The
+latest release published on PyPI is `0.9.0`; see the [changelog](CHANGELOG.md)
+for what changed. It is a single-operator tool by design: one token guards the
+local server, so do not expose it to an untrusted network.
 
-Agent Kanban PM is free forever and open source under the MIT license. There is
-no paid plan, hosted dependency, account requirement, or usage fee.
-
-The version in this checkout can be newer than the latest published package;
-use the matching Git tag when you need to reproduce a particular release.
-
-The server stores state, starts assigned local agents, streams terminal output,
-and advances cards through the standard execution/review handoff. The selected
-orchestrator agent still owns planning, task splitting, assignment strategy,
-and escalation decisions. See [ARCHITECTURE.md](ARCHITECTURE.md) for the
-system diagram.
-
-## Requirements
-
-- Python ≥ 3.11
-- PostgreSQL (local installation or Docker Compose)
-- Linux or macOS. On Windows, use WSL; the local process runtime relies on
-  Unix PTY/process semantics.
-- `git`
-- Recommended: `tmux` for detachable terminal sessions. If `tmux` is not
-  available, the runtime uses its native PTY subprocess fallback.
-- At least one CLI agent (Claude Code, Antigravity CLI, Codex, OpenCode, Aider, etc.)
-- Optional: `gh` for GitHub PR/issue/review sync
-
-| Platform | Status |
-|---|---|
-| Linux | CI-tested on Python 3.11, 3.12, and 3.13 |
-| macOS | CI-tested on Python 3.12 |
-| Windows | Use WSL; native Windows is not supported |
-
-## Set up PostgreSQL
-
-This checkout requires a dedicated PostgreSQL database per running instance.
-Use a database you own with permission to create tables and types. The default
-`postgresql:///kanban` uses the current OS account and a local Unix socket.
-With a configured local PostgreSQL installation, run `createdb kanban` once.
-
-Alternatively, from a source checkout, start the bundled [Compose service](compose.yaml).
-Generate a password once and retain it privately for the life of the volume.
+## Quickstart
 
 ```bash
-export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
-export DATABASE_URL="postgresql://kanban:${POSTGRES_PASSWORD}@127.0.0.1:55432/kanban"
-docker compose up -d --wait postgres
+uvx agent-kanban-pm                  # nothing to install except uv
+# or: pipx run agent-kanban-pm
+# or: pip install agent-kanban-pm && kanban
 ```
 
-Keep these variables in your shell or a private, untracked `.env` in the
-launch directory. Use the same `DATABASE_URL` for the server, CLI and MCP.
-Use a separate URL for concurrent worktrees. The Compose port binds to
-loopback. `docker compose down` retains the database volume.
-
-### Upgrade an existing SQLite installation
-
-Stop the previous server and any writers first. Keep the original database
-and a backup. Install the new code with the migration extra. **Import before
-starting the new server** because startup creates tables in an empty schema.
-
-```bash
-pip install -e ".[migration]"
-kanban-import-sqlite --dry-run /path/to/kanban.db
-kanban-import-sqlite /path/to/kanban.db
-kanban run
-```
-
-The importer opens the source read-only, upgrades a temporary snapshot,
-copies application rows, restores task relationships and ID sequences, and
-checks row counts. It refuses a populated destination. A dry run rolls back
-all PostgreSQL changes. Legacy snapshot upgrades apply the historical
-orphan cleanup rules. Check the board, approvals and usage before resuming work.
-
-To roll back before new writes, stop the server and restart the previous
-release against the original SQLite database. After new writes, preserve
-PostgreSQL data first. There is no automatic reverse migration.
-
-## Install
-
-```bash
-pip install agent-kanban-pm
-kanban init
-```
-
-For an isolated CLI installation:
-
-```bash
-pipx install agent-kanban-pm
-kanban init
-kanban run
-```
-
-Or run from an ephemeral environment without installing the CLI:
-
-```bash
-uvx --from agent-kanban-pm kanban init
-uvx --from agent-kanban-pm kanban run
-```
-
-From source:
-
-```bash
-git clone https://github.com/Raman369AI/agent-kanban-pm.git
-cd agent-kanban-pm
-pip install -e ".[dev]"
-kanban init
-```
-
-## Run
-
-```bash
-kanban run                # server + UI; an agent starts when you start a task
-kanban run --supervisor   # also keep a standing orchestrator session open
-kanban doctor             # check that each assigned agent CLI can be launched
-```
-
-`kanban run` does not open any agent session by itself. Add `--supervisor` for
-a standing orchestrator, and `--all-roles` with it for one session per role.
-
-- UI: `http://localhost:8000/ui/projects`
-- API docs: `http://localhost:8000/docs`
-
-## Using the UI
-
-1. Open **Projects**, create a project, and choose its workspace folder in
-   the setup guide.
-2. Open **Agents & roles** to configure an available worker. Use **New task**
-   to create one card, assign one active agent, then choose **Start**. The card
-   shows the latest agent activity while **Activity** provides the full session
-   and whether execution is queued, running, blocked, or failed.
-3. Open a task card to read its description, change its stage, inspect output,
-   or answer a pending approval. The dashboard's **Needs attention** list and
-   the board's **Needs me** filter take you directly to tasks waiting for a
-   decision.
-4. After a verified handoff, move the card to Review if required. Open its **Reviews** tab,
-   read the diff, then choose **Accept and merge** or write a note and choose
-   **Send back**.
-5. Use **Plan work** to add several cards at once: one line per card. A single
-   line becomes a single card. Review and edit the proposed cards,
-   remove or deselect any you do not want, then choose **Create selected
-   tasks**. Canceling the preview creates nothing.
-
-## Board controls
-
-Click a card to open its task panel. Its link includes the task ID, so it
-can be shared or bookmarked; browser Back closes the panel. Overview shows the
-current task and execution state, while the other tabs contain approvals,
-activity, terminal output, logs, and reviews. The task's terminal preview and
-the Activity workbench show a short, de-duplicated Focused view by default;
-the workbench's **Raw output** button reveals the recent captured entries.
-Live output keeps your scroll position while you read. An edit draft stays
-intact during a live refresh; if someone else changes the task, saving reports
-the conflict.
-
-The bell lists all pending approvals in request order. New requests wait
-while you review the current one. Resolving it opens the next request.
-Closing a dialog keeps its note in this tab until you reload or the request
-is resolved. Reconnecting refreshes the queue from the server.
-
-For interactive terminals, the supervisor checks the prompt again before
-sending a decision. Notes stay in the approval record. Acknowledgement means
-the prompt cleared after a reply, which cannot prove the command succeeded.
-If a write is uncertain or the same prompt remains after 20 seconds, check
-the terminal before responding to the new request. A standing role waits
-for a single matching active session to avoid guessing across projects.
-
-Search by task title, ID, or #ID. Filters for **Needs me**, **Blocked**,
-**Running**, **Unassigned**, agent, and priority use pending approvals and the
-latest durable agent session where relevant. Matching counts and **Clear
-filters** distinguish an empty project from a filter with no results. The
-connection label shows when data is refreshing or reconnecting and returns to
-**Live** after a successful refresh.
-
-Cards can be moved by drag-and-drop, the stage selector in the task panel,
-or keyboard. Press `Tab` until a card is focused, then use `Left Arrow` or
-`Right Arrow` to move it to the adjacent stage. Dialogs keep focus inside,
-close with `Escape`, and restore focus to their opener.
-
-**Board view** and **List view** are remembered across reloads. Choose
-**White** or **Night** and set density under **Appearance**. A rejected move
-returns the card to its original stage and shows the server's reason.
-
-##  CLI
-
-```bash
-kanban roles list                                 # show role assignments
-kanban roles assign worker opencode --mode headless # assign a role
-kanban agents discover                            # find local CLIs
-kanban sheet                                      # compact status
-kanban audit                                      # what agents ran, and how
-kanban audit --auto --commands                    # only unsupervised runs
-kanban handoff status --workspace .               # inspect worktree state
-kanban doctor                                     # are the agent CLIs launchable?
-kanban worktrees list                             # task worktrees, size and state
-kanban worktrees prune                            # delete those whose task is done
-```
-
-`kanban doctor` runs each assigned CLI's `--version` and `--help` (it never
-sends a prompt) and warns when an adapter passes a flag the CLI no longer
-lists. `kanban worktrees prune` asks before deleting, keeps anything with
-uncommitted changes, and leaves folders it cannot tie to this database alone
-unless you pass `--force`.
-
-A launch that cannot start (no workspace folder, no adapter, a role that does
-not run in the task's stage, or five failed attempts) stops as **failed** and
-shows its reason on the card with a **Retry** button. Waiting for a free slot
-is not a failure and keeps its place in the queue.
-
-## Per-task execution
-
-Each Kanban task that's assigned to an agent runs in its own background process
-session. `tmux` is used when available; otherwise the runtime falls back to a
-native PTY subprocess manager. Terminal output is captured into `AgentActivity`
-so the board workbench can show live progress without attaching to the shell.
-
-For git projects, each task runs in an isolated worktree under
-`~/.kanban/worktrees/project-{id}/task-{id}-{agent}` on a branch named
-`kanban/task-{id}-{agent}`. The branch is started from the project's detected
-base ref (`origin/HEAD`, then `origin/main`/`origin/master`, then a local
-`main`/`master`).
-
-Before each session starts the launcher:
-
-1. Fetches the base ref when an `origin` remote exists.
-2. Rebases the task branch onto the base so parallel tasks don't drift from
-   mainline.
-3. Records the result (`rebased onto ...`, `skipped (uncommitted changes)`,
-   `aborted (conflicts)`, etc.) as an `AgentActivity` you can audit from the
-   board.
-
-If the project directory is not a git worktree, the agent runs in the project
-folder directly with no git isolation.
-
-## Stage handoff
-
-The default board stages are Backlog, To Do, In Progress, Review, and Done.
-A worker assignment can start from To Do or In Progress. A successful run
-requires a verified handoff through `POST /agents/sessions/{id}/handoff` or
-`STATUS.md`. A zero process exit alone leaves the card in place and the run
-is marked failed. Commit implementation changes before handing off.
-
-New projects require an explicit human or orchestrator move into Review and
-Done. For automatic transitions, disable `requires_orchestrator_move` on each
-destination you want to automate. Required outputs, independent review and
-critical-change decisions still apply. Entering Review queues its configured
-roles when assigned in `~/.kanban/preferences.yaml`. The default Review roles
-are `test`, `diff_review` and `git_pr`.
-
-An open GitHub PR can finish the Git/PR session while the task stays in Review.
-The server waits 60 seconds between polling passes. It verifies the destination
-and reviewed revision again before recording a merge. Automatic completion
-requires all gates to pass. Request Git/PR again if the PR is rejected.
-
-Task worktrees remain available after a session ends so reviewers and Git
-handoffs can inspect uncommitted changes. Automatic cleanup never removes a
-dirty worktree.
-
-Open a task's **Reviews** tab to inspect its Git changes file by file. The
-preview includes committed, staged, unstaged, and untracked text changes from
-the task worktree. If the worktree is gone, it shows committed task-branch
-changes or a saved review snapshot when available. An empty task branch cannot
-reconstruct uncommitted changes from a removed worktree. Pending saved reviews
-have **Approve** and **Reject** actions with optional notes. That decision
-records an opinion on the saved patch only.
-
-**Your decision**, at the top of the same tab, is what finishes a task:
-
-- **Accept and merge** uses the latest implementation preview. Refresh it
-  after changes to the task, branch or destination. The server commits pending
-  implementation changes, excluding runtime files, then merges the reviewed
-  revision into the displayed destination. It preserves existing merge work
-  and keeps the task worktree if there are ignored or staged files left.
-  Cleanup runs after the board records completion. A merge conflict leaves
-  the task branch available for resolution. For a task without a Git branch,
-  choose **Mark done without merging** when available, or move the card manually with a reason.
-- **Send back** needs a note. The note is added to the task, the card returns
-  to In Progress, and the agent that did the work is started again with the
-  note in its prompt.
-
-Both are refused while an agent session is still running on the task.
-
-Handoff follows each stage's `workflow_key` (`backlog`, `to_do`,
-`in_progress`, `review`, `done`), not its label, so stages can be renamed
-freely: a Done column relabelled "Shipped" still completes the tasks moved into
-it. The key is derived from the name when a stage is created and is kept when it
-is renamed; pass `workflow_key` when creating a custom stage to give it workflow
-meaning. Stages with no recognised key leave a moved task's status unchanged.
-
-The database session is the durable handoff source of truth. `STATUS.md` is
-an optional, agent-readable input and can be deleted with the worktree after
-its verified contents are recorded. The streamer checks for a submitted
-handoff before it handles an exited process. An exit without a verified
-handoff records an error and leaves the card in its current stage. The assignment launcher runs one agent session at a time in a
-non-Git workspace so tasks cannot overwrite a shared handoff.
-
-Chat planning records its decisions and cards in the database without writing
-to `STATUS.md`.
-
-An explicit handoff uses `POST /agents/sessions/{id}/handoff` with
-`project_id`, `task_id`, the session's `run_token`, `state`, and a
-non-empty `summary`, plus the named `outputs` produced by the run. The
-`run_token` is what ties the handoff to its session.
-
-## Bundled agent adapters
-
-Each adapter is a YAML file describing how to launch one CLI. `kanban init`
-copies the bundled set into `~/.kanban/agents/`, and you can drop your own
-file there without touching Python.
-
-| Adapter | Command | Status |
-|---|---|---|
-| `claude` | `claude` | Supported |
-| `copilot` | `copilot` | Supported |
-| `cursor` | `cursor-agent` | Supported |
-| `antigravity` | `agy` | Supported — Google's current CLI |
-| `codex` | `codex` | Supported |
-| `opencode` | `opencode` | Supported |
-| `aider` | `aider` | Supported |
-| `qwen` | `qwen` | New — flags from the published reference, not yet run live |
-| `goose` | `goose run` / `goose session` | New — as above; approvals follow `GOOSE_MODE` |
-| `droid` | `droid` | New — as above; supervised only |
-
-### Token dashboard and fallback routing
-
-The project Activity workbench includes a **Usage** tab with per-agent input,
-output, reasoning, cache, cost, and account-quota headroom. Agents or local
-collectors report cumulative counters to `POST /agents/sessions/{id}/usage`
-and account quota to `POST /agents/quota`; repeat reports update the same
-ledger row instead of double-counting it. Usage and quota endpoints never
-store prompts or response content.
-
-Dashboard and workbench cards list **Observed** model IDs from session
-telemetry, including switches during a run. **CLI default** comes from readable
-local CLI settings at refresh time. **Configured** and **Requested** reflect
-role choices and session requests. These settings never substitute for an
-observed model when calculating cost. A CLI that reports no model and has no
-readable preference shows “Model unreported”.
-
-Collectors check running sessions about every 30 seconds, retry shortly after
-exit and scan up to 30 missed sessions on startup. The dashboard shows coverage.
-New managed Codex jobs carry a public correlation ID in the prompt. Claude jobs
-use a session UUID. Workspace and time matches are approximate. Ambiguous matches
-stay unavailable. A repeated external ID is updated in place. When multiple
-sources describe a session, explicit token reports take precedence. Among local
-observations, exact attribution wins, followed by database, transcript and
-terminal sources. Include cache tokens in input and reasoning tokens in output. Use one stable external ID
-per component or the default `session` for an overall total.
-
-#### Telemetry API
-
-Use the existing Kanban instance authentication. Managed tasks receive
-`KANBAN_USAGE_URL`, `KANBAN_AGENT_ID`, `KANBAN_SESSION_ID` and `KANBAN_API_BASE`.
-Set `X-Entity-ID` to the agent ID when reporting. The run token is separate
-from API authentication. Never include prompts, commands or credentials in a report.
-
-| Endpoint | Purpose |
-|---|---|
-| `GET /clis/models` | List known CLI tools, installation status, discovery results and editable choices |
-| `GET /clis/{cli}/models` | Get one catalog by tool name or command, such as `antigravity` or `agy` |
-| `PUT /clis/{cli}/models` | Replace human-configured model IDs for a tool, preserving discovered and adapter IDs |
-| `GET /agents/{agent_id}/models` | Available, observed, requested, role-configured, CLI default and adapter-declared models |
-| `GET /agents/{agent_id}/capabilities` | Roles, modes, capabilities, model selection and available telemetry |
-| `POST /agents/sessions/{session_id}/usage` | Cumulative snapshot or one immutable usage event |
-| `GET /agents/usage` | Current totals, coverage, model IDs, quota and costs |
-| `GET /agents/usage/stream` | Server-sent `usage` events containing complete snapshots |
-| `POST /agents/quota`, `GET /agents/quota` | Account quota observations and latest windows |
-| `GET /pricing` | Dated standard USD rates per million tokens, including applicable context tiers |
-
-### Configure CLI models
-
-Open **Agents & roles → Configure CLI models**, select a tool, and enter
-one custom model ID per line. Save the list, then open **Configure roles**
-to pin a model for a role. **CLI default** lets the CLI choose the model.
-You can configure tools before installation or their first session.
-
-Codex and Claude read local model caches. Antigravity and OpenCode use
-`agy models` and `opencode models` with a 60-second cache. Other tools
-use adapter declarations and the IDs you enter. Availability depends on
-the provider account. The catalog does not test a model by sending a prompt.
-
-The authenticated CLI endpoints work without an agent ID. For example,
-send the following JSON to `PUT /clis/claude/models` to replace its custom
-list. Send `{"custom_models":[]}` to clear it.
-
-```json
-{"custom_models": ["sonnet", "opus"]}
-```
-
-When no native flag is known, include `"model_flag":"--model"` or
-`"model_flag":"-m"` only if the CLI supports that argument. The flag and
-custom list are replaced together. This setting applies to future launches.
-A catalog update never rewrites an existing role assignment.
-
-The CLI catalog's `models` includes the default option. On the usage and
-agent model endpoints, `models` means observed IDs. `available_models` lists
-named options separately from usage and pricing.
-
-Usage totals and the stream accept `agent_id`, `project_id` and `task_id` filters.
-Model discovery accepts project and task filters. Each new stream starts with a
-snapshot. Replace the previous snapshot on receipt. Dashboard and project
-WebSockets signal `agent_usage_updated` after a write commits. Clients refetch
-the ledger on that signal, on reconnect and periodically for reconciliation.
-
-For a CLI hook that reports one provider request at a time, send a JSON body
-like this to `KANBAN_USAGE_URL` using the provider request ID as `event_id`.
-
-```json
-{"mode":"delta","event_id":"turn-42","model":"gpt-5.4","input_tokens":120,"cache_read_tokens":30,"output_tokens":25,"reasoning_tokens":5}
-```
-
-The example contributes 145 tokens. Replaying it returns the original row with
-`changed: false`. Reusing that ID with different data returns HTTP 409.
-For cumulative snapshots omit `mode` and `event_id`. Cumulative token counts
-cannot decrease. Choose one reporting mode per session. Include `cost_usd`
-when available. The server estimates supported model costs otherwise.
-
-| CLI | Local telemetry |
-|---|---|
-| Codex, Claude | JSONL usage events. Codex also reports quota windows. |
-| Antigravity (agy) | Read-only conversation metadata and `agy usage --json`. The tightest reported bucket represents CLI-wide quota. |
-| OpenCode | Local session counters and reported cost |
-| Copilot | Shutdown events with model metrics |
-| Goose | Accumulated counters where available |
-| Crush, Aider | Cumulative session cost where available |
-| Cursor, Continue, other CLIs | Structured terminal result with usage or explicit session report |
-
-The app keeps reported USD separate from estimates. The bundled
-[price table](src/agent_kanban_pm/runtime/pricing.py) uses standard short-context
-text rates checked on 2026-12-20 against [OpenAI](https://developers.openai.com/api/docs/pricing/),
-[Anthropic](https://platform.claude.com/docs/en/about-claude/pricing),
-[Gemini](https://ai.google.dev/gemini-api/docs/pricing) and
-[Google Cloud](https://cloud.google.com/model-garden/pricing). The table is
-local and updates with the code. Individual request telemetry can account for
-supported long-context rates and one-hour Claude cache writes. Session totals
-alone use short-context rates and five-minute cache writes. Estimates exclude
-subscriptions, discounts, premium tiers, media, tools and taxes. A session with
-an unsupported model and no reported charge stays unpriced.
-A missing report never implies free usage.
-
-Fallback routing is opt-in per role in `~/.kanban/preferences.yaml`:
+<!-- Remove this note when 0.10.0 final is on PyPI. -->
+> **Release candidate.** PyPI's newest *stable* release is still `0.9.0`, which
+> has no `agent-kanban-pm` command. To run `0.10.0rc1`, add `--prerelease allow`
+> to `uvx` (`pip install --pre`, `pipx run --pip-args=--pre`) once it is
+> published there, or install from a checkout:
+>
+> ```bash
+> git clone https://github.com/kronos3610/agent-kanban-pm.git
+> cd agent-kanban-pm && pip install -e . && kanban
+> ```
+
+You need Python 3.11+, `git`, and **one agent CLI that is installed and signed
+in**, for example [Claude Code](https://claude.com/claude-code). Kanban never
+signs in for you: start the CLI once in an ordinary terminal and finish its
+sign-in there. Linux and macOS are supported; on Windows use WSL. `tmux` is
+optional (without it, agents run in a built-in pseudo-terminal), and `gh` is
+only needed for GitHub pull-request sync.
+
+On first run `kanban` does this for you, with no database server and no setup
+wizard:
+
+1. Looks for installed agent CLIs on your `PATH` (`claude`, `codex`, `opencode`,
+   `cursor-agent`, `copilot`, `qwen`, `goose`, `droid`, `aider`, `agy`, in that
+   order of preference) and, if no worker is set, assigns the best one as the
+   `worker`. An assignment you already made is never changed.
+2. Creates the SQLite database and starts the server (default port `8000`, the
+   next free port if that is taken).
+3. Waits for the server's `/health` check, then opens the board in your
+   browser. On a headless Linux machine, or with `--no-browser` /
+   `KANBAN_NO_BROWSER=1`, it only prints the URL.
+
+Then, in the browser (`http://localhost:8000`):
+
+1. **Create a project** and choose its folder. Type or paste the path; a Git
+   repository works best.
+2. The setup checklist shows your **worker**. Change it under **Agents & roles**
+   if you want a different CLI.
+3. **Add a task**: a title and what you want done.
+4. Press **Start** on the card. Watch the live output on the card, then review.
+
+## How it works
+
+- **Cards are tasks.** Each card has a description, stage, activity feed and
+  history. Move cards by drag and drop, the stage selector or the keyboard.
+- **Start launches a session.** The assigned CLI runs in the background under
+  `tmux` or a built-in PTY. Output is captured onto the card, so you can close
+  the browser and come back.
+- **One worktree per task.** In a Git project each task runs on its own branch
+  (`kanban/task-<id>-<agent>`) in its own worktree under `~/.kanban/worktrees`,
+  so parallel tasks do not overwrite each other. A folder that is not a Git
+  repository is used directly, without isolation.
+- **Review and accept.** When the agent hands off, the card moves to Review.
+  Open its **Reviews** tab, read the diff, then **Accept and merge** or **Send
+  back** with a note that goes to the agent.
+- **Supervised by default.** The CLI keeps its approval prompts, and risky
+  actions appear in the board's approval queue (the bell). Auto mode, which
+  never asks, is an explicit per-role opt-in.
+
+## Strict workflow and optional roles
+
+The board is **plain by default**: you move cards freely, and only the worker is
+needed. Six more roles (`orchestrator`, `ui`, `architecture`, `test`,
+`diff_review`, `git_pr`) are optional labels for routing work to other agents;
+they live under **Agents & roles → Advanced** and can stay empty.
+
+**Strict workflow** is an opt-in for teams that want gates: stages then require
+their outputs (plan, acceptance criteria, test plan, review evidence), moves
+into some stages are limited to a human or the orchestrator, and a human who
+overrides a gate must give a reason. Turn it on with any one of:
 
 ```yaml
-roles:
-  worker:
-    agent: claude
-    model: default
-    fallbacks:
-      - agent: copilot
-        model: default
-      - agent: codex
-        model: default
-    routing:
-      strategy: ordered       # ordered or headroom
-      min_headroom_percent: 10
+# ~/.kanban/preferences.yaml
+workflow:
+  strict: true
 ```
 
-Only listed fallbacks are eligible. With `ordered`, the primary stays selected
-until its reported headroom is below the threshold. With `headroom`, the agent
-with the most reported capacity is selected. If the primary's quota is unknown,
-it remains selected; missing telemetry never causes a silent switch. Routing
-decisions are written to the task log and orchestration decision trail.
+the **Strict workflow** switch in **Agents & roles → Advanced**, or the
+environment variable `KANBAN_STRICT_WORKFLOW=1` (which wins over the file; `0`
+forces it off). Details: [configuration](docs/configuration.md#strict-workflow).
 
-### Gemini CLI is retired
+## Database
 
-Google shut Gemini CLI down for consumer accounts on 2026-06-18 and replaced
-it with **Antigravity CLI** (`agy`). The `gemini` adapter has been removed;
-if a role still names it, reassign that role:
+Data lives in **SQLite**, with nothing to set up. The default file is
+`<data home>/instances/<instance-id>/kanban.db`; the data home is `~/.kanban`
+(or `$KANBAN_DATA_HOME`). The instance id comes from the folder you start
+`kanban` in (its Git repository root, otherwise the folder itself), so run it
+from the same place each time, or pin the file with `DATABASE_URL`. A
+`kanban.db` already present in the working directory is still used.
+
+PostgreSQL is optional:
 
 ```bash
-kanban roles assign worker antigravity --mode headless
+pip install "agent-kanban-pm[postgres]"
+export DATABASE_URL="postgresql://user:password@localhost/kanban"   # an empty database
+kanban
 ```
 
-One behaviour worth knowing: `agy --print` writes nothing when its stdout is a
-pipe, so the orchestrator chat runs it on a pseudo-terminal
-(`chat_designer.requires_tty: true` in the adapter). Task sessions were
-already unaffected, since they run under tmux or a PTY.
+To move an existing SQLite board into PostgreSQL, use `kanban-import-sqlite`
+before starting the server. Steps, backups and Docker Compose:
+[docs/database.md](docs/database.md).
 
-## Autonomy & approval
+## Troubleshooting
 
-Agents run **supervised** by default: the CLI keeps its approval prompts, and
-risky actions (file writes, shell commands, git, network) surface in the
-Kanban approval queue for a human or the orchestrator. Selectable CLI menus
-also enter the queue. For Claude's optional browser setup, **Approve** opens
-the extension installation page; **Reject** continues without browser tools.
-The agent stays blocked until the request is resolved.
+- **"`claude` is not signed in…" on the card.** The CLI exited asking you to
+  log in. Open a terminal, run that CLI once, finish its sign-in, then press
+  **Retry** on the card. The card shows the CLI's own last output.
+- **Check your setup:** `kanban doctor` verifies `git`, `tmux` and that each
+  assigned CLI is on `PATH` and starts with the flags the adapter passes. It
+  never sends a prompt and cannot tell whether you are signed in.
+- **"No supported agent CLI was found".** Install one of the CLIs above (or run
+  `kanban agents discover`), then restart `kanban`, or assign one later under
+  **Agents & roles**. `kanban init` is an optional wizard for the same choice.
+- **Port in use.** `kanban` takes the next free port and prints the URL. Force
+  one with `kanban --port 8123` or `KANBAN_PORT=8123`.
+- **Database errors** print one line saying what to fix (a missing PostgreSQL
+  driver, an unreachable server, a locked or unwritable SQLite file).
+- **The board looks empty.** The default database belongs to the folder you
+  started `kanban` in. Start it from the same folder, or set `DATABASE_URL`.
+- **Logs.** Server output appears in the terminal running `kanban`. The board's
+  **Logs** page (`/ui/logs`) searches activity, approvals and server events and
+  exports them. Terminal transcripts are gzip text under
+  `<data home>/transcripts`; `kanban audit` lists what each agent ran.
 
-Auto mode is an explicit per-role opt-in. Set `autonomy: auto` on a role in
-`~/.kanban/preferences.yaml` (or answer `y` at the autonomy prompt in
-`kanban init`, or pass `--autonomy auto` to `kanban roles assign`). The
-launcher then appends the adapter's bypass flags — `claude
---permission-mode bypassPermissions`, `agy --dangerously-skip-permissions`,
-`codex --dangerously-bypass-approvals-and-sandbox`, `opencode --auto`,
-`aider --yes-always`, declared as `task_command.auto_args` in the adapter YAML
-— so the agent never pauses to ask. A per-task worktree isolates the task's
-repository files; the database activity log records the launched command and
-session, while a verified `STATUS.md` can supply a handoff summary.
-Critical review and approval records can still be created through the
-REST/MCP surfaces when an agent or human needs an explicit audit gate.
+## Documentation
 
-## Auditing what agents did
-
-Every agent start is written to an append-only activity log with the resolved
-command line, the workspace and branch, and the autonomy the session ran under.
-When an agent does something surprising, that record is what tells you what
-actually executed.
-
-```bash
-kanban audit                        # recent activity, oldest first
-kanban audit --task 42              # one task's trail
-kanban audit --auto                 # only sessions that ran with approvals off
-kanban audit --commands             # only entries that recorded a command
-kanban audit --since 24 --json      # last 24h, machine readable
-```
-
-`kanban audit` reads the database directly, so it still works when the server
-is not running. The same data is available over HTTP at `GET /agents/activity`
-(filters: `agent_id`, `project_id`, `task_id`, `session_id`, `activity_type`,
-`has_command`, `limit`), which requires the Kanban token like every other API
-route.
-
-### Logs and terminal transcripts
-
-Open **Logs** at `/ui/logs` to search activity, task history, approval requests
-and resolutions, decisions, checkpoints and server diagnostics. Pause live
-updates to inspect older events. Export NDJSON includes every matching event.
-Use **Terminal transcripts** to download compressed text from new managed
-tmux and PTY runs. Only the session filter applies to these downloads.
-Earlier runs retain whatever history was already recorded.
-
-Transcripts live under `$KANBAN_DATA_HOME/transcripts` (normally
-`~/.kanban/transcripts`, or `$XDG_DATA_HOME/agent-kanban-pm/transcripts`).
-Set these environment variables before starting Kanban.
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `KANBAN_TRANSCRIPTS` | 1 | Set to 0 to disable new transcript files. |
-| `KANBAN_LOG_RETENTION_DAYS` | 0 | Positive days expire server events and agent activity, including CLI audit entries. |
-| `KANBAN_TRANSCRIPT_RETENTION_DAYS` | 0 | Positive days expire transcript files by last modification. |
-
-Check `GET /logs/runtime` as a human operator for worker activity, queue
-depth, notification status and event loop lag. See the
-[concurrency and recovery guide](ARCHITECTURE.md#concurrency-and-recovery)
-for worker limits and fallback intervals.
-
-Zero days keeps history indefinitely. Cleanup runs at startup and hourly.
-Task logs, approval records, decisions and checkpoints are independent of this
-cleanup. Common credentials are masked in the viewer, exports, new server
-events and transcripts. Redaction is best effort. Treat files and downloads
-as sensitive. Existing database records are unchanged by masking.
-
-## UI & token security
-
-The server binds to loopback and authenticates every non-page request with a
-per-instance token (`~/.kanban/token`, owner-only `0600`). Browser pages
-receive the token as an `HttpOnly`, `SameSite=strict` cookie; mutations
-authenticated by that cookie must also send the `X-CSRF-Token` header
-embedded in each page (wired automatically via a `fetch` wrapper in
-`base.html`). CLI and supervisor processes use the `X-Kanban-Token` header,
-which does not need the CSRF token. Requests with a non-loopback `Host`
-header are rejected before routing (DNS-rebinding defense); extend with
-`KANBAN_ALLOWED_HOSTS` if you deliberately serve a LAN hostname.
-
-## MCP Identity
-
-CLI agents connect through `agent_kanban_pm.mcp.server` using local process identity:
-
-```bash
-KANBAN_AGENT_NAME=codex KANBAN_AGENT_ROLE=worker kanban-mcp
-```
-
-`KANBAN_AGENT_NAME` must match an adapter entity loaded from
-`~/.kanban/agents/`.
-
-Task agents are shown a short tool list (read the task, comment, report
-status, request approval, move the task, request a diff review). The
-orchestrator also gets the planning and assignment tools. Set
-`KANBAN_MCP_TOOLS=all` to list every tool; unlisted tools remain callable.
-
-## Identity
-
-- The human who runs the install is the caller of every request by default.
-- An agent process calling HTTP may send `X-Entity-ID` so its actions are
-  attributed to it.
-- Roles are labels that route work to an agent. They are not permission
-  levels; the per-instance token is the only gate. One rule remains: an agent
-  cannot approve its own approval request or its own diff review.
-- Agents: `KANBAN_AGENT_NAME` env var
-- Local-first, single-user. No auth server.
-
-## Roles and adapters
-
-Adapters are YAML files in `~/.kanban/agents/`. Adding a tool requires no
-Python changes. Role assignments live in `~/.kanban/preferences.yaml`; the
-standard roles are `orchestrator`, `ui`, `architecture`, `worker`, `test`,
-`diff_review`, and `git_pr`.
-
-Roles can also be edited from the board under **Advanced → Team roles**: each
-role, custom roles included, has its own agent, model, session mode, and
-approval setting, and saving one role leaves the others' unsaved edits alone.
-Options the editor does not show, such as `owns` or `prompt_flag`, are kept on
-save. The chosen model is passed to task and role sessions through the
-adapter's `model_flag`; `default` and `<adapter>-default` mean the CLI's own
-default, so no flag is sent.
+[docs/README.md](docs/README.md) is the index. The main pages:
+[using the board](docs/using-the-board.md) ·
+[CLI reference](docs/cli.md) ·
+[configuration and environment variables](docs/configuration.md) ·
+[agent adapters, models and routing](docs/agents.md) ·
+[database](docs/database.md) ·
+[stage handoff protocol](docs/handoff-protocol.md) ·
+[security and audit](docs/security-and-audit.md) ·
+[telemetry API](docs/telemetry-api.md) ·
+[development](docs/development.md) ·
+[architecture](ARCHITECTURE.md).
 
 ## Development
 
-Tests create and remove random schemas in `KANBAN_TEST_DATABASE_URL`
-(default `postgresql:///postgres`). Use a test database with schema creation
-privileges. For the Compose service use the separate `postgres` database
-with the same credentials. The suite ignores the application database URL.
-
-Install the regular development tools and run the fast checks:
-
-```bash
-pip install -e ".[dev]"
-ruff check src tests && ruff format --check src tests
-pre-commit install            # once: run the checks on every commit
-pytest
-python -m build
-twine check dist/*
-```
-
-Browser regressions are an optional extra. They start an isolated local server
-and cover drag-and-drop, keyboard movement, task editing, detailed error toasts,
-dialog focus, approval resolution, board layout preferences, renamed stages, and
-the role editor in Chromium:
-
-```bash
-pip install -e ".[dev,e2e]"
-python -m playwright install chromium
-pytest tests/e2e
-```
-
-Task creation and lifecycle updates shared by REST, browser UI, and MCP belong
-in `agent_kanban_pm/services/tasks.py`. Routers should retain only transport
-concerns such as authentication, response formatting, commits, and event
-publication. This keeps stage/parent validation and transition rules consistent
-across every interface.
-
-Board behaviour and styling live in `data/static/js/board/*.js` (classic scripts loaded in order),
-`data/static/js/role-settings.js`, and `data/static/css/board.css`; the
-shared application polish layer lives in `data/static/css/app-polish.css`, and
-the `kanban_board.html` template holds markup only.
-
-Package data is served from `agent_kanban_pm/data/`; the historical root-level
-`agents/`, `mcp_configs/`, `static/`, and `templates/` folders are not part of
-the packaged runtime.
-
-## Roadmap
-
-Version `0.9.0` gives Review an ending (Accept and merge, or Send back with a
-note), removes the role-based permission layer, stops launches that cannot
-start instead of retrying them, and adds `kanban doctor` and
-`kanban worktrees`. Schema changes are now Alembic revisions.
-The next architectural work is to review service boundaries for projects,
-sessions, approvals, and transitions, and to retire coordination tables that
-nothing acts on.
-
-Usage accounting, quota-aware model routing, and cross-CLI task continuation
-are planned separately in [usage-routing.md](docs/plans/usage-routing.md).
-
-## Security
-
-See [SECURITY.md](SECURITY.md) for the supported threat model and private vulnerability reporting.
+`pip install -e ".[dev]"` then `pytest` runs the suite on SQLite with no
+database server. See [docs/development.md](docs/development.md).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Release maintainers should also follow [RELEASING.md](RELEASING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md). Release maintainers should also follow
+[RELEASING.md](RELEASING.md).
+
+## Security
+
+See [SECURITY.md](SECURITY.md) for the supported threat model and private
+vulnerability reporting.
 
 ## License
 

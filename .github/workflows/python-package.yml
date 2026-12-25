@@ -11,23 +11,36 @@ permissions:
 
 jobs:
   test:
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: kanban-ci
-        ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
+    # SQLite is the default storage and runs on every Python version; PostgreSQL
+    # is opt-in and runs once, against a server container started below.
     env:
+      KANBAN_TEST_BACKEND: ${{ matrix.backend }}
       KANBAN_TEST_DATABASE_URL: postgresql://postgres:kanban-ci@127.0.0.1/postgres
-    name: Test (Python ${{ matrix.python-version }})
+    name: Test (Python ${{ matrix.python-version }}, ${{ matrix.backend }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
+        backend: ["sqlite"]
+        include:
+        - python-version: "3.12"
+          backend: "postgresql"
 
     steps:
+    - name: Start PostgreSQL
+      if: matrix.backend == 'postgresql'
+      run: |
+        docker run -d --name kanban-postgres -e POSTGRES_PASSWORD=kanban-ci -p 5432:5432 \
+          --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30 \
+          postgres:17
+        for attempt in {1..30}; do
+          if [ "$(docker inspect -f '{{.State.Health.Status}}' kanban-postgres)" = healthy ]; then exit 0; fi
+          sleep 2
+        done
+        docker logs kanban-postgres
+        exit 1
+
     - uses: actions/checkout@v4
 
     - name: Set up Python ${{ matrix.python-version }}
@@ -49,20 +62,9 @@ jobs:
       run: pytest -v --timeout=60 --timeout-method=thread
 
   test-macos:
-    name: Test (macOS, Python 3.12)
+    name: Test (macOS, Python 3.12, sqlite)
     runs-on: macos-latest
-    env:
-      KANBAN_TEST_DATABASE_URL: postgresql://localhost/postgres
     steps:
-    - name: Start PostgreSQL
-      run: |
-        brew install postgresql@17
-        brew services start postgresql@17
-        for attempt in {1..30}; do
-          "$(brew --prefix postgresql@17)/bin/pg_isready" -h localhost && exit 0
-          sleep 1
-        done
-        exit 1
     - uses: actions/checkout@v4
 
     - name: Set up Python
@@ -108,15 +110,6 @@ jobs:
       run: pre-commit run --all-files --show-diff-on-failure
 
   e2e:
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: kanban-ci
-        ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      KANBAN_TEST_DATABASE_URL: postgresql://postgres:kanban-ci@127.0.0.1/postgres
     name: Browser workflows (Chromium)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -139,15 +132,6 @@ jobs:
       run: python -m pytest tests/e2e -v --timeout=120 --timeout-method=thread
 
   locked:
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: kanban-ci
-        ports: ["5432:5432"]
-        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-timeout 5s --health-retries 30
-    env:
-      KANBAN_TEST_DATABASE_URL: postgresql://postgres:kanban-ci@127.0.0.1/postgres
     name: Locked install (uv.lock)
     runs-on: ubuntu-latest
 
@@ -174,6 +158,9 @@ jobs:
       run: uv run --locked --extra dev python -m pytest -q --timeout=60 --timeout-method=thread
 
   build-and-smoke:
+    # The wheel is smoke-tested twice: with SQLite in a venv that has no
+    # PostgreSQL driver (the default install), then with the postgres extra
+    # against a server.
     services:
       postgres:
         image: postgres:17
@@ -213,11 +200,9 @@ jobs:
     - name: Smoke test - kanban --help
       run: /tmp/wheel-venv/bin/kanban --help
 
-    - name: Smoke test - server boots, serves UI, and enforces auth
-      env:
-        DATABASE_URL: postgresql://postgres:kanban-ci@127.0.0.1/postgres
+    - name: Write the server smoke test
       run: |
-        /tmp/wheel-venv/bin/python - <<'PY'
+        cat > /tmp/server_smoke.py <<'PY'
         from fastapi.testclient import TestClient
         from agent_kanban_pm.app import app
 
@@ -252,4 +237,21 @@ jobs:
             check(client.get("/health"), 400, "GET /health with foreign Host")
         print("server boot smoke OK")
         PY
+
+    - name: Smoke test - SQLite default, no PostgreSQL driver installed
+      env:
+        DATABASE_URL: sqlite:////tmp/kanban-smoke.db
+      run: |
+        /tmp/wheel-venv/bin/python -c "import importlib.util as u; assert u.find_spec('psycopg') is None, 'psycopg must stay an optional extra'"
+        /tmp/wheel-venv/bin/python /tmp/server_smoke.py
+      working-directory: /tmp
+
+    - name: Smoke test - PostgreSQL with the postgres extra
+      env:
+        DATABASE_URL: postgresql://postgres:kanban-ci@127.0.0.1/postgres
+      run: |
+        python -m venv /tmp/wheel-venv-pg
+        /tmp/wheel-venv-pg/bin/pip install --upgrade pip
+        /tmp/wheel-venv-pg/bin/pip install "$(ls "$GITHUB_WORKSPACE"/dist/*.whl)[postgres]"
+        /tmp/wheel-venv-pg/bin/python /tmp/server_smoke.py
       working-directory: /tmp

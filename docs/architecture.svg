@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1320 1110" width="1320" height="1110" role="img" aria-labelledby="title desc">
+<title id="title">Agent Kanban PM architecture</title>
+<desc id="desc">Browser and agent clients reach shared services through FastAPI or MCP. PostgreSQL holds durable state. Only FastAPI runs the scheduler, observer and review workers. Local CLI agents use tmux or PTY and Git worktrees. Terminal approvals and review gates are separate.</desc>
+<defs>
+  <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto-start-reverse"><path d="M0 0L7 3.5L0 7Z" fill="#516980"/></marker>
+  <style>text {font-family:"DejaVu Sans",Arial,sans-serif} .wire {fill:none;stroke:#516980;stroke-width:2;marker-end:url(#arrow)}</style>
+</defs>
+<rect width="1320" height="1110" fill="#f6f8fb"/>
+<text x="40" y="51" font-size="36" font-weight="700" fill="#112c46" text-anchor="start">Agent Kanban PM</text>
+<text x="1280" y="48" font-size="15" font-weight="700" fill="#46637d" text-anchor="end">SYSTEM ARCHITECTURE    /    SINGLE HOST</text>
+<text x="40" y="91" font-size="14" font-weight="700" fill="#46637d" text-anchor="start">01    CLIENTS AND ENTRY POINTS</text>
+<rect x="40" y="110" width="590" height="89" rx="14" fill="#ffffff" stroke="#cdd9e8" stroke-width="1.5"/>
+<rect x="60" y="131" width="5" height="21" rx="2" fill="#1554a4" stroke="none" stroke-width="1.5"/>
+<text x="76" y="149" font-size="21" font-weight="700" fill="#1554a4" text-anchor="start">Operator dashboard</text>
+<text x="60" y="180" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Board, role settings, approvals, usage and live logs</text>
+<rect x="690" y="110" width="590" height="89" rx="14" fill="#ffffff" stroke="#cdd9e8" stroke-width="1.5"/>
+<rect x="710" y="131" width="5" height="21" rx="2" fill="#1554a4" stroke="none" stroke-width="1.5"/>
+<text x="726" y="149" font-size="21" font-weight="700" fill="#1554a4" text-anchor="start">Orchestrator and specialist CLIs</text>
+<text x="710" y="180" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Assign tasks, report progress and submit handoffs</text>
+<path class="wire" d="M240 205V254" marker-start="url(#arrow)"/>
+<text x="256" y="236" font-size="16" font-weight="400" fill="#40556b" text-anchor="start">HTTP · WebSocket · SSE</text>
+<path class="wire" d="M1080 205V254" marker-start="url(#arrow)"/>
+<text x="1064" y="236" font-size="16" font-weight="400" fill="#40556b" text-anchor="end">MCP tools</text>
+<path class="wire" d="M740 205V227H560V254"/>
+<text x="650" y="220" font-size="14" font-weight="700" fill="#46637d" text-anchor="middle">REST</text>
+<rect x="40" y="260" width="590" height="91" rx="14" fill="#ffffff" stroke="#cdd9e8" stroke-width="1.5"/>
+<rect x="60" y="281" width="5" height="21" rx="2" fill="#1554a4" stroke="none" stroke-width="1.5"/>
+<text x="76" y="299" font-size="21" font-weight="700" fill="#1554a4" text-anchor="start">FastAPI server</text>
+<text x="60" y="330" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">HTTP routes, authentication and live updates</text>
+<rect x="690" y="260" width="590" height="91" rx="14" fill="#ffffff" stroke="#cdd9e8" stroke-width="1.5"/>
+<rect x="710" y="281" width="5" height="21" rx="2" fill="#1554a4" stroke="none" stroke-width="1.5"/>
+<text x="726" y="299" font-size="21" font-weight="700" fill="#1554a4" text-anchor="start">MCP server</text>
+<text x="710" y="330" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Tool handlers and agent identity checks</text>
+<path class="wire" d="M335 357V385" marker-start="url(#arrow)"/>
+<path class="wire" d="M985 357V385" marker-start="url(#arrow)"/>
+<rect x="40" y="391" width="1240" height="60" rx="14" fill="#e3efff" stroke="#aec9ec" stroke-width="1.5"/>
+<text x="62" y="429" font-size="20" font-weight="700" fill="#164b87" text-anchor="start">Shared application services</text>
+<text x="425" y="429" font-size="18" font-weight="400" fill="#254a72" text-anchor="start">Task changes  ·  assignments  ·  approvals  ·  handoffs  ·  usage records</text>
+<path class="wire" d="M660 457V486" marker-start="url(#arrow)"/>
+<rect x="40" y="492" width="1240" height="110" rx="14" fill="#102f4c" stroke="none" stroke-width="1.5"/>
+<text x="64" y="534" font-size="26" font-weight="700" fill="#ffffff" text-anchor="start">PostgreSQL</text>
+<text x="64" y="570" font-size="17" font-weight="400" fill="#a9d2f9" text-anchor="start">Durable state</text>
+<rect x="279" y="514" width="1" height="65" rx="0" fill="#45637e" stroke="none" stroke-width="1.5"/>
+<text x="297" y="533" font-size="18" font-weight="700" fill="#b2dcff" text-anchor="start">Work queue</text>
+<text x="297" y="568" font-size="16" font-weight="400" fill="#ffffff" text-anchor="start">Outbox · launches · leases</text>
+<rect x="604" y="514" width="1" height="65" rx="0" fill="#45637e" stroke="none" stroke-width="1.5"/>
+<text x="622" y="533" font-size="18" font-weight="700" fill="#b2dcff" text-anchor="start">Execution history</text>
+<text x="622" y="568" font-size="16" font-weight="400" fill="#ffffff" text-anchor="start">Sessions · approvals · reviews</text>
+<rect x="956" y="514" width="1" height="65" rx="0" fill="#45637e" stroke="none" stroke-width="1.5"/>
+<text x="974" y="533" font-size="18" font-weight="700" fill="#b2dcff" text-anchor="start">Observability</text>
+<text x="974" y="568" font-size="16" font-weight="400" fill="#ffffff" text-anchor="start">Usage · costs · server logs</text>
+<path class="wire" d="M237 608V680" marker-start="url(#arrow)"/>
+<path class="wire" d="M660 608V680" marker-start="url(#arrow)"/>
+<path class="wire" d="M1083 608V680" marker-start="url(#arrow)"/>
+<rect x="40" y="624" width="1240" height="38" rx="0" fill="#f6f8fb" stroke="none" stroke-width="1.5"/>
+<text x="40" y="648" font-size="14" font-weight="700" fill="#46637d" text-anchor="start">02    BACKGROUND WORKERS IN FASTAPI</text>
+<text x="1280" y="648" font-size="16" font-weight="400" fill="#40556b" text-anchor="end">LISTEN / NOTIFY wakes workers after commit  ·  Polling catches missed signals</text>
+<rect x="40" y="686" width="394" height="148" rx="14" fill="#ecfaf6" stroke="#a1d9cf" stroke-width="1.5"/>
+<rect x="60" y="707" width="5" height="21" rx="2" fill="#006b62" stroke="none" stroke-width="1.5"/>
+<text x="76" y="725" font-size="21" font-weight="700" fill="#006b62" text-anchor="start">Dispatcher and scheduler</text>
+<text x="60" y="756" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Claim events and check capacity.</text>
+<text x="60" y="780" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Up to 4 independent launches.</text>
+<text x="60" y="804" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Shared resources run in order.</text>
+<rect x="463" y="686" width="394" height="148" rx="14" fill="#ecfaf6" stroke="#a1d9cf" stroke-width="1.5"/>
+<rect x="483" y="707" width="5" height="21" rx="2" fill="#006b62" stroke="none" stroke-width="1.5"/>
+<text x="499" y="725" font-size="21" font-weight="700" fill="#006b62" text-anchor="start">Session monitor and usage</text>
+<text x="483" y="756" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Observe up to 8 sessions at once.</text>
+<text x="483" y="780" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Recheck prompts before replying.</text>
+<text x="483" y="804" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Collect usage with 4 workers.</text>
+<rect x="886" y="686" width="394" height="148" rx="14" fill="#ecfaf6" stroke="#a1d9cf" stroke-width="1.5"/>
+<rect x="906" y="707" width="5" height="21" rx="2" fill="#006b62" stroke="none" stroke-width="1.5"/>
+<text x="922" y="725" font-size="21" font-weight="700" fill="#006b62" text-anchor="start">Review and PR checks</text>
+<text x="906" y="756" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Match evidence to the revision.</text>
+<text x="906" y="780" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Check policy and required reviews.</text>
+<text x="906" y="804" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Verify GitHub merges when required.</text>
+<path class="wire" d="M237 840V899"/>
+<path class="wire" d="M660 840V899" marker-start="url(#arrow)"/>
+<path class="wire" d="M1083 840V899" marker-start="url(#arrow)"/>
+<text x="253" y="873" font-size="15" font-weight="400" fill="#40556b" text-anchor="start">Launch</text>
+<text x="676" y="873" font-size="15" font-weight="400" fill="#40556b" text-anchor="start">Observe</text>
+<text x="1099" y="873" font-size="15" font-weight="400" fill="#40556b" text-anchor="start">Verify</text>
+<rect x="40" y="905" width="394" height="112" rx="14" fill="#f7f1fe" stroke="#d9c8ea" stroke-width="1.5"/>
+<rect x="60" y="926" width="5" height="21" rx="2" fill="#704298" stroke="none" stroke-width="1.5"/>
+<text x="76" y="944" font-size="21" font-weight="700" fill="#704298" text-anchor="start">CLI runners</text>
+<text x="60" y="975" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">tmux or native PTY</text>
+<text x="60" y="999" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Adapter and selected model</text>
+<rect x="463" y="905" width="394" height="112" rx="14" fill="#f7f1fe" stroke="#d9c8ea" stroke-width="1.5"/>
+<rect x="483" y="926" width="5" height="21" rx="2" fill="#704298" stroke="none" stroke-width="1.5"/>
+<text x="499" y="944" font-size="21" font-weight="700" fill="#704298" text-anchor="start">Agent session</text>
+<text x="483" y="975" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Terminal output and handoff</text>
+<text x="483" y="999" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Local compressed transcripts</text>
+<rect x="886" y="905" width="394" height="112" rx="14" fill="#f7f1fe" stroke="#d9c8ea" stroke-width="1.5"/>
+<rect x="906" y="926" width="5" height="21" rx="2" fill="#704298" stroke="none" stroke-width="1.5"/>
+<text x="922" y="944" font-size="21" font-weight="700" fill="#704298" text-anchor="start">Git worktree and GitHub</text>
+<text x="906" y="975" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Implementation and test artifacts</text>
+<text x="906" y="999" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Commit revision and pull request</text>
+<path class="wire" d="M437 960H459"/>
+<path class="wire" d="M860 960H882"/>
+<text x="40" y="1062" font-size="18" font-weight="700" fill="#006b62" text-anchor="start">Terminal approval</text>
+<text x="40" y="1090" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Authorizes a response to the current terminal prompt.</text>
+<text x="690" y="1062" font-size="18" font-weight="700" fill="#006b62" text-anchor="start">Review decision</text>
+<text x="690" y="1090" font-size="17" font-weight="400" fill="#40556b" text-anchor="start">Determines whether the current revision can advance.</text>
+</svg>

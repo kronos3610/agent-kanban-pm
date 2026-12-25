@@ -621,16 +621,7 @@
   .assignee-overflow { font-size: 0.75rem; color: var(--text-secondary); }
   .kanban-task-revamp.expanded .assignee-overflow { display: none; }
 
-  .role-settings-modal { width: min(720px, calc(100vw - 2rem)); max-width: 720px; background: var(--bg-secondary); }
-  .role-settings-modal > .modal-header, .role-settings-modal > .modal-footer { flex-shrink: 0; }
-  .role-settings-modal > .modal-footer { padding: 0.75rem 1rem; }
-  .role-settings-list { min-height: 0; max-height: 65vh; overflow: auto; overscroll-behavior: contain; }
-  .role-settings-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem; padding: 1rem; border-bottom: 1px solid var(--border-color); }
-  .role-settings-row > strong, .role-feedback { grid-column: 1 / -1; }
-  .role-field { display: flex; flex-direction: column; gap: 0.3rem; min-width: 0; font-size: 0.85rem; }
-  .role-field .form-input { width: 100%; min-width: 0; }
-  .role-feedback { margin: 0; overflow-wrap: anywhere; }
-  @media (max-width: 480px) { .role-settings-row { grid-template-columns: 1fr; } }
+  /* Role settings panel styles live in role-settings.css. */
   .task-assignees-revamp .badge-assignee {
     font-size: 0.6rem;
     padding: 0.1rem 0.4rem;

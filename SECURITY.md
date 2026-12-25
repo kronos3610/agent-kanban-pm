@@ -28,7 +28,7 @@ security boundary.
 Please do not open a public issue for a suspected vulnerability. Use GitHub's
 private vulnerability reporting for this repository:
 
-https://github.com/Raman369AI/agent-kanban-pm/security/advisories/new
+https://github.com/kronos3610/agent-kanban-pm/security/advisories/new
 
 Include the affected version, deployment conditions, reproduction steps,
 impact, and any suggested mitigation. If private reporting is unavailable,

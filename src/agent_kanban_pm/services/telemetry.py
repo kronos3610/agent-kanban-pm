@@ -54,7 +54,7 @@ async def changes(project_id):
 
 
 async def write_usage(db, sid, cli, source, external_id, values, *, models=(), quotas=(), local=False):  # noqa: PLR0913
-    """Serialize by session with a PostgreSQL row lock before checking report identity."""
+    """Serialize by session with a row lock (SQLite: the write lock, see ``db``) before checking report identity."""
     session = await db.get(AgentSession, sid, populate_existing=True, with_for_update=True)
     if not session:
         raise UsageConflictError("Session no longer exists")
