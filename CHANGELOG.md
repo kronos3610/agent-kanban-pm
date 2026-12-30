@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-This is the `0.10.0` release candidate (`0.10.0rc1`).
+## [0.10.0] — 2026-12-30
 
 ### Upgrading from 0.9.0
 
