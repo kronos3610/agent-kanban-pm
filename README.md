@@ -12,10 +12,10 @@ your machine: no account, hosted service or paid plan. MIT licensed.
 [Docs](docs/README.md) ·
 [Changelog](CHANGELOG.md)
 
-Status: `0.10.0` release candidate for local, single-user development. The
-latest release published on PyPI is `0.9.0`; see the [changelog](CHANGELOG.md)
-for what changed. It is a single-operator tool by design: one token guards the
-local server, so do not expose it to an untrusted network.
+Status: `0.10.0`, for local, single-user development; see the
+[changelog](CHANGELOG.md) for what changed since `0.9.0`. It is a
+single-operator tool by design: one token guards the local server, so do not
+expose it to an untrusted network.
 
 ## Quickstart
 
@@ -24,17 +24,6 @@ uvx agent-kanban-pm                  # nothing to install except uv
 # or: pipx run agent-kanban-pm
 # or: pip install agent-kanban-pm && kanban
 ```
-
-<!-- Remove this note when 0.10.0 final is on PyPI. -->
-> **Release candidate.** PyPI's newest *stable* release is still `0.9.0`, which
-> has no `agent-kanban-pm` command. To run `0.10.0rc1`, add `--prerelease allow`
-> to `uvx` (`pip install --pre`, `pipx run --pip-args=--pre`) once it is
-> published there, or install from a checkout:
->
-> ```bash
-> git clone https://github.com/kronos3610/agent-kanban-pm.git
-> cd agent-kanban-pm && pip install -e . && kanban
-> ```
 
 You need Python 3.11+, `git`, and **one agent CLI that is installed and signed
 in**, for example [Claude Code](https://claude.com/claude-code). Kanban never

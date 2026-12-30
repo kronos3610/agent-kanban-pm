@@ -62,8 +62,6 @@
 # (headless machine: open the URL printed in the terminal)</code></pre>
           <p>On first run it looks for the coding agents installed on your <code>PATH</code> (Claude Code, Codex, OpenCode, Cursor, Copilot, Qwen Code, Goose, Droid, Aider, Antigravity), makes the best one your <em>worker</em> if none is set, creates a local SQLite database, starts the server on port 8000 (or the next free port) and opens the board. Pass <code>--no-browser</code> to skip the browser.</p>
           <p>Your board, tasks, agent sessions, and review evidence stay local. The server is designed for one trusted operator; do not expose it to an untrusted network.</p>
-          <!-- Remove this note when 0.10.0 final is published to PyPI. -->
-          <p><strong>Release candidate.</strong> The newest stable release on PyPI may be older than this guide. While 0.10 is a release candidate, add <code>--prerelease allow</code> to <code>uvx</code> (<code>pip install --pre</code>), or <a href="https://github.com/kronos3610/agent-kanban-pm#quickstart">install from a checkout</a>.</p>
 
           <h2>Install a persistent command</h2>
           <p>If you want the command available every day, install it with <code>uv tool</code>, <code>pipx</code> or <code>pip</code>. <code>kanban</code> and <code>agent-kanban-pm</code> are the same command:</p>
